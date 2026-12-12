@@ -14,6 +14,7 @@ BUCKET_EXISTING = "EXISTING"
 BUCKET_EXACT_MATCH = "EXACT_MATCH"
 BUCKET_NEEDS_RECOLOR = "NEEDS_RECOLOR"
 BUCKET_MISSING_MASTER = "MISSING_MASTER"
+BUCKET_UNMAPPED_TEXT = "UNMAPPED_TEXT"
 BUCKET_SPECIAL_STYLE = "SPECIAL_STYLE_REVIEW"
 
 
@@ -55,6 +56,13 @@ class TriageDecision:
     name_source: str = ""
     unmapped_tokens: tuple[str, ...] = ()
     extra_notes: list[str] = field(default_factory=list)
+    # Optional Serif-specific fields (unused / empty in Name module)
+    unit_id: Optional[int] = None
+    variant: str = ""
+    variant_label: str = ""
+    source_text_jp: str = ""
+    target_text_en: str = ""
+    text_source: str = ""
 
 
 @dataclass
