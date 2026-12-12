@@ -1,0 +1,394 @@
+"""Headless CLI entry point for Quria: PriconneRe:TL Texture Studio (by Cornelia)."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shlex
+import sys
+from collections import Counter
+from pathlib import Path
+from typing import Iterable, Optional
+
+from quria import APP_BRANDING, __version__
+from quria.core.config import QuriaConfig, SourceSpec, init_default_config, load_config
+from quria.core.plugin import (
+    BUCKET_EXACT_MATCH,
+    BUCKET_EXISTING,
+    BUCKET_MISSING_MASTER,
+    BUCKET_NEEDS_RECOLOR,
+    BUCKET_SPECIAL_STYLE,
+)
+from quria.modules import create_default_registry
+
+
+def _parse_id_list(values: Optional[Iterable[str]]) -> list[int]:
+    result: list[int] = []
+    if not values:
+        return result
+    for raw in values:
+        for token in re.split(r"[\s,;]+", str(raw).strip()):
+            if token:
+                result.append(int(token))
+    return result
+
+
+def _apply_source_override(spec: SourceSpec, value: Optional[str]) -> None:
+    if not value:
+        return
+    cleaned = value.strip()
+    if cleaned.startswith(("http://", "https://")):
+        spec.cdn_url = cleaned
+        spec.prefer = "cdn_only"
+    else:
+        spec.local_path = cleaned
+        spec.prefer = "local_then_cdn"
+
+
+def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
+    cfg_path: Optional[Path] = getattr(args, "config", None)
+    if cfg_path is not None:
+        config = load_config(cfg_path)
+    elif Path("config.json").is_file():
+        config = load_config(Path("config.json"))
+    else:
+        config = QuriaConfig()
+
+    if getattr(args, "module", None):
+        config.active_module = args.module.strip().lower()
+
+    _apply_source_override(config.sources.master_db, getattr(args, "master_db", None))
+    _apply_source_override(config.sources.jp_textures, getattr(args, "jp_dir", None))
+    _apply_source_override(config.sources.name_dictionary, getattr(args, "name_dict", None))
+    _apply_source_override(config.sources.va_dictionary, getattr(args, "va_dict", None))
+    _apply_source_override(config.sources.unit_names_fallback, getattr(args, "unit_names", None))
+
+    if getattr(args, "name_overrides", None):
+        config.sources.name_overrides = str(args.name_overrides)
+    if getattr(args, "font", None):
+        config.sources.font_path = str(args.font)
+    if getattr(args, "active_en_dir", None):
+        config.outputs.active_en_dir = str(args.active_en_dir)
+    if getattr(args, "work_dir", None):
+        config.outputs.work_dir = str(args.work_dir)
+    if getattr(args, "global_subdir", None):
+        config.outputs.global_subdir = str(args.global_subdir)
+    if getattr(args, "recolor_subdir", None):
+        config.outputs.recolor_subdir = str(args.recolor_subdir)
+    if getattr(args, "reimage_subdir", None):
+        config.outputs.reimage_subdir = str(args.reimage_subdir)
+    if getattr(args, "manual_subdir", None):
+        config.outputs.manual_subdir = str(args.manual_subdir)
+
+    if getattr(args, "no_pad_canvas", False):
+        config.options.pad_canvas = False
+    if getattr(args, "strict_palette", False):
+        config.options.strict_palette = True
+    if getattr(args, "include_excluded", False):
+        config.options.include_excluded_dirs = True
+    if getattr(args, "exclude_draft_ids", None) is not None:
+        config.options.excluded_draft_ids = _parse_id_list(args.exclude_draft_ids)
+
+    embed_flag = getattr(args, "embed_images", None)
+    if embed_flag is not None:
+        config.options.embed_gallery_images = bool(embed_flag)
+
+    return config
+
+
+def build_cli_command(
+    config: QuriaConfig,
+    *,
+    subcommand: str = "run",
+    apply_stage: bool = False,
+    recolor: bool = False,
+    render_drafts: Optional[bool] = None,
+    embed_images: Optional[bool] = None,
+) -> str:
+    """Build an equivalent reproducible `quria` CLI command string (shared with GUI)."""
+    parts = ["quria", subcommand]
+    if config.config_path is not None:
+        parts.extend(["--config", str(config.config_path)])
+    if config.active_module and config.active_module != "name":
+        parts.extend(["--module", config.active_module])
+
+    if config.config_path is None:
+        if config.sources.master_db.local_path:
+            parts.extend(["--master-db", config.sources.master_db.local_path])
+        elif config.sources.master_db.cdn_url:
+            parts.extend(["--master-db", config.sources.master_db.cdn_url])
+        if config.sources.jp_textures.local_path:
+            parts.extend(["--jp-dir", config.sources.jp_textures.local_path])
+        elif config.sources.jp_textures.cdn_url:
+            parts.extend(["--jp-dir", config.sources.jp_textures.cdn_url])
+        if config.outputs.active_en_dir:
+            parts.extend(["--active-en-dir", config.outputs.active_en_dir])
+        if config.outputs.work_dir:
+            parts.extend(["--work-dir", config.outputs.work_dir])
+
+    if subcommand == "run":
+        if apply_stage:
+            parts.append("--apply")
+        if recolor:
+            parts.append("--recolor")
+        if render_drafts is True:
+            parts.append("--render-drafts")
+        elif render_drafts is False:
+            parts.append("--no-render-drafts")
+        if not config.options.pad_canvas:
+            parts.append("--no-pad-canvas")
+        if config.options.strict_palette:
+            parts.append("--strict-palette")
+        effective_embed = config.options.embed_gallery_images if embed_images is None else embed_images
+        parts.append("--embed-images" if effective_embed else "--no-embed-images")
+    elif subcommand == "preview":
+        effective_embed = config.options.embed_gallery_images if embed_images is None else embed_images
+        parts.append("--embed-images" if effective_embed else "--no-embed-images")
+    elif subcommand == "promote":
+        if apply_stage:
+            parts.append("--apply")
+
+    return " ".join(shlex.quote(p) for p in parts)
+
+
+def _add_common_source_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--config", type=Path, default=None, help="Path to config.json.")
+    parser.add_argument("--module", type=str, default=None, help="Texture module to run (name | serif).")
+    parser.add_argument("--master-db", type=str, default=None, help="Override master.db local path or CDN URL.")
+    parser.add_argument("--jp-dir", type=str, default=None, help="Override JP textures local folder or CDN zip URL.")
+    parser.add_argument("--active-en-dir", type=str, default=None, help="Override active EN textures root folder.")
+    parser.add_argument("--work-dir", type=str, default=None, help="Override staging & reports work folder.")
+    parser.add_argument("--name-dict", type=str, default=None, help="Override 1_Names.txt local path or CDN URL.")
+    parser.add_argument("--va-dict", type=str, default=None, help="Override 2_Voice Actress.txt local path or CDN URL.")
+    parser.add_argument("--unit-names", type=str, default=None, help="Override unit_names.txt fallback path or CDN URL.")
+    parser.add_argument("--name-overrides", type=str, default=None, help="Override name_overrides.json path.")
+    parser.add_argument("--font", type=str, default=None, help="Override TrueType/OpenType font path for draft rendering.")
+    parser.add_argument("--global-subdir", type=str, default=None, help="Override Global subdir name (default: Global).")
+    parser.add_argument("--recolor-subdir", type=str, default=None, help="Override Re_Color subdir name (default: Re_Color).")
+    parser.add_argument("--reimage-subdir", type=str, default=None, help="Override Re_Image subdir name (default: Re_Image).")
+    parser.add_argument("--manual-subdir", type=str, default=None, help="Override Manual subdir name (default: Manual).")
+    parser.add_argument("--offline", action="store_true", help="Disable network CDN fetching (use local files/cache only).")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="quria",
+        description=f"{APP_BRANDING} (v{__version__})",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # init-config
+    init_p = sub.add_parser("init-config", help="Generate starter config.json and default name_overrides.json.")
+    init_p.add_argument("--output", type=Path, default=Path("config.json"), help="Target config.json path.")
+    init_p.add_argument("--overrides", type=Path, default=None, help="Target name_overrides.json path.")
+    init_p.add_argument("--force", action="store_true", help="Overwrite existing config/overrides files.")
+
+    # run
+    run_p = sub.add_parser(
+        "run",
+        help="Run preflight, schema-adaptive triage, staging (Staged_Exact_Match / Needs_Review_Recolored / Draft_Rendered), and report generation.",
+    )
+    _add_common_source_flags(run_p)
+    run_p.add_argument(
+        "--apply",
+        action="store_true",
+        help="Stage verified EXACT_MATCH clones & padded canvases into work_dir/Staged_Exact_Match/ (never mutates Global/Manual/Re_Color/Re_Image).",
+    )
+    run_p.add_argument(
+        "--recolor",
+        action="store_true",
+        help="Stage 2D LUT Pink <-> Golden recolors in work_dir/Needs_Review_Recolored/ (also enables drafts unless --no-render-drafts).",
+    )
+    run_p.add_argument("--render-drafts", action="store_true", help="Render Round 6A two-line drafts into work_dir/reports/Draft_Rendered/.")
+    run_p.add_argument("--no-render-drafts", action="store_true", help="Disable draft rendering even when --recolor is passed.")
+    run_p.add_argument("--no-pad-canvas", action="store_true", help="Disable 256x128 -> 512x128 transparent canvas padding.")
+    run_p.add_argument("--strict-palette", action="store_true", help="Route JP palette/rarity mismatches to SPECIAL_STYLE_REVIEW.")
+    run_p.add_argument("--include-excluded", action="store_true", help="Include release-excluded dirs as active EN templates.")
+    run_p.add_argument("--exclude-draft-ids", action="append", default=None, help="Texture IDs excluded from draft rendering (default: 1185).")
+    embed_grp = run_p.add_mutually_exclusive_group()
+    embed_grp.add_argument("--embed-images", dest="embed_images", action="store_true", default=None, help="Embed Base64 PNGs inside gallery.html (default ON).")
+    embed_grp.add_argument("--no-embed-images", dest="embed_images", action="store_false", help="Use lightweight relative image links with jp_ref/ copy.")
+
+    # preview
+    prev_p = sub.add_parser("preview", help="Build/rebuild portable gallery.html and PNG contact sheets from manifest.csv.")
+    _add_common_source_flags(prev_p)
+    prev_p.add_argument("--output-html", type=Path, default=None, help="Optional custom output path for gallery.html.")
+    prev_embed = prev_p.add_mutually_exclusive_group()
+    prev_embed.add_argument("--embed-images", dest="embed_images", action="store_true", default=True, help="Embed PNGs as Base64 data URIs (default ON).")
+    prev_embed.add_argument("--no-embed-images", dest="embed_images", action="store_false", help="Write lightweight relative-path HTML + jp_ref/ copies.")
+
+    # validate
+    val_p = sub.add_parser("validate", help="Run fail-fast QA validation on active EN tree and staged outputs.")
+    _add_common_source_flags(val_p)
+    val_p.add_argument("--no-git-check", action="store_true", help="Skip git status check on protected folders.")
+
+    # promote
+    promo_p = sub.add_parser(
+        "promote",
+        help="Promote approved staged assets (Staged_Exact_Match->Global add-only, Recolor->Re_Color, Drafts->Re_Image; Manual strictly read-only).",
+    )
+    _add_common_source_flags(promo_p)
+    promo_p.add_argument("--from-exact-dir", type=Path, default=None, help="Override Staged_Exact_Match directory.")
+    promo_p.add_argument("--from-recolor-dir", type=Path, default=None, help="Override Needs_Review_Recolored directory.")
+    promo_p.add_argument("--from-draft-dir", type=Path, default=None, help="Override Draft_Rendered directory.")
+    promo_p.add_argument("--apply", action="store_true", help="Execute file copies/moves (dry-run by default).")
+    promo_p.add_argument("--no-fan-out", action="store_true", help="Do not clone promoted masters to matching alts.")
+    promo_p.add_argument("--move", action="store_true", help="Move approved files out of staging instead of copying.")
+
+    # gui
+    gui_p = sub.add_parser("gui", help="Launch the PySide6 desktop GUI studio.")
+    gui_p.add_argument("--config", type=Path, default=None, help="Optional config.json to pre-load.")
+
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "init-config":
+        try:
+            cfg_path, ovr_path = init_default_config(
+                config_path=args.output,
+                overrides_path=args.overrides,
+                force=args.force,
+            )
+        except FileExistsError as err:
+            print(f"[quria] {err}", file=sys.stderr)
+            return 2
+        print(f"[quria] Created config template : {cfg_path}")
+        print(f"[quria] Created name overrides  : {ovr_path}")
+        return 0
+
+    if args.command == "gui":
+        from quria.gui.main_window import launch_gui
+
+        return launch_gui(config_path=args.config)
+
+    registry = create_default_registry()
+    try:
+        config = _load_and_override_config(args)
+        module = registry.get(config.active_module)
+    except Exception as err:
+        print(f"[quria] Configuration error: {err}", file=sys.stderr)
+        return 2
+
+    allow_network = not getattr(args, "offline", False)
+
+    if args.command == "run":
+        report = module.preflight(config)
+        if not report.ok:
+            print(f"[quria] Preflight check failed for module '{module.module_id}':", file=sys.stderr)
+            for line in report.summary_lines():
+                print(f"  {line}", file=sys.stderr)
+            return 2
+
+        if args.no_render_drafts:
+            render_drafts_opt: Optional[bool] = False
+        elif args.render_drafts:
+            render_drafts_opt = True
+        else:
+            render_drafts_opt = None
+
+        try:
+            res = module.run(
+                config,
+                apply_stage=args.apply,
+                recolor=args.recolor,
+                render_drafts=render_drafts_opt,
+                embed_images=args.embed_images,
+                allow_network=allow_network,
+            )
+        except NotImplementedError as err:
+            print(f"[quria] {err}", file=sys.stderr)
+            return 3
+
+        counts = Counter(d.bucket for d in res.decisions)
+        mode = "STAGE-EXACT" if args.apply else "DRY-RUN"
+        print(f"[quria] {APP_BRANDING} — {module.display_name} ({mode})")
+        print(f"  - DB Schema Detected   : {res.schema_kind}")
+        print(f"  - Total JP Textures    : {len(res.decisions)}")
+        for bucket in (
+            BUCKET_EXISTING,
+            BUCKET_EXACT_MATCH,
+            BUCKET_NEEDS_RECOLOR,
+            BUCKET_MISSING_MASTER,
+            BUCKET_SPECIAL_STYLE,
+        ):
+            print(f"  - {bucket:22s}: {counts[bucket]}")
+        if res.unmapped_count > 0:
+            print(
+                f"  ! WARNING: {res.unmapped_count} unmapped JP character name(s) detected — "
+                f"see {res.reports.get('unmapped_names')}"
+            )
+        print(f"  - Coverage Report      : {res.reports['coverage_report']}")
+        print(f"  - Visual Gallery       : {res.reports['gallery']}")
+        return 0
+
+    if args.command == "preview":
+        try:
+            res = module.build_previews(
+                config,
+                embed_images=args.embed_images,
+                output_html=args.output_html,
+                allow_network=allow_network,
+            )
+        except NotImplementedError as err:
+            print(f"[quria] {err}", file=sys.stderr)
+            return 3
+        mode = "Base64 self-contained" if res["embed_images"] else f"Relative links ({res['jp_ref_copied']} jp_ref)"
+        total_sheets = sum(len(v) for v in res.get("sheets", {}).values())
+        print(f"[quria] Built gallery ({mode}): {res['gallery']}")
+        print(f"[quria] Generated {total_sheets} PNG contact sheet(s).")
+        return 0
+
+    if args.command == "validate":
+        try:
+            summary = module.validate(
+                config,
+                check_git_clean=not args.no_git_check,
+                allow_network=allow_network,
+            )
+        except NotImplementedError as err:
+            print(f"[quria] {err}", file=sys.stderr)
+            return 3
+        print("[quria] QA validation passed:")
+        print(f"  - Unique active filenames : {summary.unique_active_filenames}")
+        print(f"  - VA-parity pairs checked : {summary.va_parity_checked}")
+        print(f"  - Staged exact clones     : {summary.staged_exact_count} ({summary.staged_exact_padded} padded)")
+        print(f"  - Staged recolors         : {summary.staged_recolor_count} ({summary.staged_recolor_padded} padded)")
+        print(f"  - Missing-master copies   : {summary.missing_master_count}")
+        print(f"  - Draft-rendered PNGs     : {summary.draft_rendered_count}")
+        print(f"  - Unmapped JP guardrail   : {summary.unmapped_jp_count}")
+        return 0
+
+    if args.command == "promote":
+        try:
+            res = module.promote(
+                config,
+                apply_changes=args.apply,
+                fan_out=not args.no_fan_out,
+                move_files=args.move,
+                from_exact_dir=args.from_exact_dir,
+                from_recolor_dir=args.from_recolor_dir,
+                from_draft_dir=args.from_draft_dir,
+                allow_network=allow_network,
+            )
+        except NotImplementedError as err:
+            print(f"[quria] {err}", file=sys.stderr)
+            return 3
+        mode = "APPLY" if args.apply else "DRY-RUN"
+        print(f"[quria] Promote ({mode}):")
+        print(f"  - Global/ (add-only)   : {len(res.promoted_global)}")
+        print(f"  - Re_Color/            : {len(res.promoted_recolor)}")
+        print(f"  - Re_Image/            : {len(res.promoted_reimage)}")
+        print(f"  - Alt fan-out          : {len(res.fanned_out)}")
+        print(f"  - Skipped              : {len(res.skipped)}")
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

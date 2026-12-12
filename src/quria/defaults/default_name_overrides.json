@@ -1,0 +1,29 @@
+{
+  "_comment": "Quria locked fan-TL overrides (by Cornelia). Priority 1 in the deterministic JP->EN resolver chain.",
+  "jp_to_en": {
+    "ルルィ": "Lului",
+    "クリア": "Quria",
+    "ホウオウ": "Ho-oh",
+    "ルイズマリー": "Louise Marie",
+    "キョウカ": "Kyouka",
+    "ミソギ＆ミミ＆キョウカ": "Misogi & Mimi & Kyouka",
+    "ネフィ＝ネラ": "Nephi Nela",
+    "アン＆グレア": "Anne & Grea",
+    "ハツネ＆シオリ": "Hatsune & Shiori",
+    "アキノ＆サレン": "Akino & Saren",
+    "シズル＆リノ": "Shizuru & Rino"
+  },
+  "en_canonical": {
+    "rurui": "Lului",
+    "ho-oh": "Ho-oh",
+    "misogi & mimi & kyoka": "Misogi & Mimi & Kyouka",
+    "misogi&mimi&kyouka": "Misogi & Mimi & Kyouka",
+    "qulia": "Quria",
+    "louise-marie": "Louise Marie",
+    "kyoka": "Kyouka"
+  },
+  "jp_suffix_to_en": {
+    "ガルパン": "Garupan",
+    "デレマス": "IM@S CG"
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "active_module": "name",
+  "sources": {
+    "master_db": {
+      "local_path": "",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "jp_textures": {
+      "local_path": "",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "name_dictionary": {
+      "local_path": "",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "va_dictionary": {
+      "local_path": "",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "unit_names_fallback": {
+      "local_path": "",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "name_overrides": "name_overrides.json",
+    "font_path": ""
+  },
+  "outputs": {
+    "active_en_dir": "",
+    "global_subdir": "Global",
+    "recolor_subdir": "Re_Color",
+    "reimage_subdir": "Re_Image",
+    "manual_subdir": "Manual",
+    "work_dir": "_work/quria_name"
+  },
+  "options": {
+    "pad_canvas": true,
+    "strict_palette": false,
+    "include_excluded_dirs": false,
+    "embed_gallery_images": true,
+    "excluded_draft_ids": [
+      1185
+    ],
+    "excluded_release_dirs": [
+      "New folder",
+      "[Dump]",
+      "Template"
+    ]
+  }
+}

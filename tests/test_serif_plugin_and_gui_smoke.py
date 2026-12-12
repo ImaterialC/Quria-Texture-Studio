@@ -1,0 +1,91 @@
+"""Offline tests for Serif plugin scaffold and offscreen PySide6 desktop GUI smoke test."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from fixtures import populate_sample_workspace
+from quria.core.config import save_config
+from quria.modules import SerifTextureModule, create_default_registry
+
+try:
+    import PySide6  # noqa: F401
+
+    PYSIDE6_AVAILABLE = True
+except ImportError:
+    PYSIDE6_AVAILABLE = False
+
+
+class TestSerifPluginAndGuiSmoke(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_serif_module_scaffold_contract_and_preflight(self) -> None:
+        cfg = populate_sample_workspace(self.root, raw_jp_db=False)
+        registry = create_default_registry()
+        serif = registry.get("serif")
+        self.assertIsInstance(serif, SerifTextureModule)
+        self.assertFalse(serif.is_implemented)
+        self.assertEqual(SerifTextureModule.parse_serif_filename("chara_serif_100101_03.png"), (100101, 3))
+        self.assertEqual(SerifTextureModule.parse_serif_filename("chara_serif_100101.png"), (100101, None))
+        self.assertIsNone(SerifTextureModule.parse_serif_filename("chara_name_1001.png"))
+
+        report = serif.preflight(cfg)
+        by_key = {item.key: item for item in report.items}
+        self.assertIn("serif_catch_copy", by_key)
+        self.assertEqual(by_key["serif_catch_copy"].status, "OK")
+
+        with self.assertRaises(NotImplementedError):
+            serif.run(cfg)
+
+    @unittest.skipUnless(PYSIDE6_AVAILABLE, "PySide6 is not installed in this interpreter")
+    def test_pyside6_gui_offscreen_smoke(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from quria.gui.main_window import QuriaMainWindow
+
+        cfg = populate_sample_workspace(self.root, raw_jp_db=True, include_unmapped_jp_png=True)
+        cfg_path = self.root / "config.json"
+        save_config(cfg, cfg_path)
+
+        app = QApplication.instance() or QApplication([])
+        window = QuriaMainWindow(config_path=cfg_path)
+        try:
+            self.assertIn("Quria: PriconneRe:TL Texture Studio — by Cornelia", window.windowTitle())
+            self.assertIn("Ready", window.preflight_pill.text())
+            self.assertIn("quria run", window.cli_strip.text())
+            self.assertIn("--embed-images", window.cli_strip.text())
+
+            # Switch Mode Switcher to Serif and back to Name
+            window._switch_mode("serif")
+            self.assertEqual(window.center_stack.currentIndex(), 1)
+            self.assertIn("--module serif", window.cli_strip.text())
+
+            window._switch_mode("name")
+            self.assertEqual(window.center_stack.currentIndex(), 0)
+
+            # Execute synchronous Name run and populate GUI table + preview
+            name_mod = window.registry.get("name")
+            run_res = name_mod.run(cfg, apply_stage=True, recolor=True, render_drafts=True, allow_network=False)
+            window.decisions = run_res.decisions
+            window._update_badges_and_table()
+            self.assertGreater(window.table.rowCount(), 10)
+            window.table.selectRow(0)
+            app.processEvents()
+        finally:
+            window.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

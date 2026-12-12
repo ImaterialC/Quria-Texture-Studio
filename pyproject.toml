@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quria-texture-studio"
+version = "0.1.0"
+description = "Quria: PriconneRe:TL Texture Studio — Modular localization pipeline and desktop studio for Princess Connect! Re:Dive textures."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "Cornelia" }
+]
+license = { text = "MIT" }
+dependencies = [
+    "Pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+gui = [
+    "PySide6>=6.6.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "PySide6>=6.6.0",
+]
+
+[project.scripts]
+quria = "quria.cli.main:main"
+quria-gui = "quria.gui.main_window:launch_gui"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"quria.defaults" = ["*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
