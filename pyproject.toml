@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quria-texture-studio"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Quria: PriconneRe:TL Texture Studio — Modular localization pipeline and desktop studio for Princess Connect! Re:Dive textures."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -31,6 +31,9 @@ quria-gui = "quria.gui.main_window:launch_gui"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
+
+[tool.setuptools.dynamic]
+version = {attr = "quria.version.VERSION"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
