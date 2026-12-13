@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from quria import APP_BRANDING, __version__
+from quria.core.name_paths import require_name_textures
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -409,8 +410,14 @@ def build_previews_from_manifest(
 
     with manifest_path.open("r", encoding="utf-8-sig", newline="") as stream:
         rows = list(csv.DictReader(stream))
+    if not rows:
+        raise ValueError("The pipeline manifest contains 0 assets. Correct JP/EN Name folders and run the pipeline before exporting HTML.")
 
     jp_dir = jp_dir.resolve()
+    name_sources = ({path.name.casefold(): path for path in require_name_textures(jp_dir).values()}
+                    if module_label == "Name" else {})
+    def source_for(filename: str) -> Path:
+        return name_sources.get(filename.casefold(), jp_dir / filename)
     jp_ref_dir = reports_dir / "jp_ref"
     copied_count = 0
 
@@ -420,7 +427,7 @@ def build_previews_from_manifest(
         jp_ref_dir.mkdir(parents=True, exist_ok=True)
         for row in rows:
             fname = row.get("filename", "")
-            src = jp_dir / fname
+            src = source_for(fname)
             if fname and src.is_file():
                 shutil.copy2(src, jp_ref_dir / fname)
                 copied_count += 1
@@ -428,7 +435,7 @@ def build_previews_from_manifest(
     gallery_items: list[dict[str, Any]] = []
     for row in rows:
         fname = row.get("filename", "")
-        jp_path = (jp_ref_dir / fname) if (not embed_images and (jp_ref_dir / fname).is_file()) else (jp_dir / fname)
+        jp_path = (jp_ref_dir / fname) if (not embed_images and (jp_ref_dir / fname).is_file()) else source_for(fname)
         item = dict(row)
         item["jp_path"] = str(jp_path)
         gallery_items.append(item)
@@ -453,7 +460,7 @@ def build_previews_from_manifest(
     for row in rows:
         texture_id = row.get("texture_id", "")
         filename = row.get("filename", "")
-        jp_path = jp_dir / filename
+        jp_path = source_for(filename)
         name = row.get("unit_name") or f"(Unmapped: {row.get('unit_name_jp', '')})"
         padded = is_truthy(row.get("padded"))
         pad_offset = row.get("padding_offset", "")
