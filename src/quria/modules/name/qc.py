@@ -39,8 +39,8 @@ CHOICES = ("KEEP", "PROPOSE_QURIA")
 
 def _qc_root(config: QuriaConfig) -> Path:
     """Prevent a misconfigured work_dir from changing any active provenance folder."""
-    qc_root = (config.work_path / "reports" / "QC").resolve()
-    active = config.active_en_path
+    qc_root = (config.work_path_for("name") / "reports" / "QC").resolve()
+    active = config.active_en_path_for("name")
     if active is not None:
         for folder in (
             config.outputs.global_subdir, "Crunchyroll", config.outputs.manual_subdir,
@@ -174,7 +174,7 @@ def build_name_qc(
     embed_images: bool = True,
 ) -> dict[str, Any]:
     """Render independent candidate images for existing official Name textures only."""
-    en_dir = config.active_en_path
+    en_dir = config.active_en_path_for("name")
     if en_dir is None or not en_dir.is_dir():
         raise FileNotFoundError(f"Active EN Name directory not found: {en_dir}")
     issue = name_root_issue(en_dir, (config.outputs.global_subdir, config.outputs.manual_subdir,
