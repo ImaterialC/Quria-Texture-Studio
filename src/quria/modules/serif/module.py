@@ -48,7 +48,7 @@ class SerifTextureModule(TextureModule):
         ]
 
     def preflight(self, config: QuriaConfig) -> PreflightReport:
-        base_report = run_preflight(config)
+        base_report = run_preflight(config, module_id="serif")
         items = list(base_report.items)
 
         # Probe unit_profile.catch_copy availability if local master.db exists
