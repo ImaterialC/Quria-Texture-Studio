@@ -236,6 +236,17 @@ def build_parser() -> argparse.ArgumentParser:
     promo_p.add_argument("--no-fan-out", action="store_true", help="Do not clone promoted masters to matching alts.")
     promo_p.add_argument("--move", action="store_true", help="Move approved files out of staging instead of copying.")
 
+    # qc: explicitly render existing official assets for same-ID visual tempering
+    qc_p = sub.add_parser(
+        "qc", help="Generate independent official-vs-Quria Name/VA candidates and portable QC HTML."
+    )
+    _add_common_source_flags(qc_p)
+    qc_p.add_argument("--ids", type=str, default="", help="Optional comma-separated texture IDs (blank = all).")
+    qc_p.add_argument(
+        "--no-embed-images", action="store_true",
+        help="Use relative PNG paths in QC HTML instead of portable Base64 images.",
+    )
+
     # gui
     gui_p = sub.add_parser("gui", help="Launch the PySide6 desktop GUI studio.")
     gui_p.add_argument("--config", type=Path, default=None, help="Optional config.json to pre-load.")
@@ -275,6 +286,32 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
 
     allow_network = not getattr(args, "offline", False)
+
+    if args.command == "qc":
+        if module.module_id != "name":
+            print("[quria] QC is currently available for the Name module only.", file=sys.stderr)
+            return 2
+        try:
+            from quria.modules.name.qc import build_name_qc
+
+            raw_ids = (args.ids or "").strip()
+            ids = {int(part.strip()) for part in raw_ids.split(",")} if raw_ids else None
+            if ids is not None and (not ids or any(item <= 0 for item in ids)):
+                raise ValueError("--ids must contain positive numeric texture IDs")
+            res = build_name_qc(
+                config,
+                module._resolve_inputs(config, allow_network=allow_network),
+                texture_ids=ids,
+                embed_images=not args.no_embed_images,
+            )
+        except (ValueError, FileNotFoundError, RuntimeError) as err:
+            print(f"[quria] Name QC failed: {err}", file=sys.stderr)
+            return 2
+        print(f"[quria] Name QC: {res['rendered']}/{res['total']} candidates rendered")
+        print(f"[quria] QC HTML: {res['gallery']}")
+        print(f"[quria] QC manifest: {res['manifest']}")
+        print("[quria] Active official assets unchanged; choices are proposals only.")
+        return 0
 
     if args.command == "run":
         report = module.preflight(config)
