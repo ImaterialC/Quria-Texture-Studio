@@ -494,6 +494,7 @@ class QuriaMainWindow(QMainWindow):
                 QMessageBox.warning(self, "QC ID filter", "Enter comma-separated positive numeric IDs.")
                 return
         cfg = self.config
+        embed_images = self.chk_embed_html.isChecked()
         module = self.registry.get("name")
         assert isinstance(module, NameTextureModule)
         self._start_worker(
@@ -502,7 +503,7 @@ class QuriaMainWindow(QMainWindow):
                 cfg,
                 module._resolve_inputs(cfg, allow_network=True),
                 texture_ids=ids,
-                embed_images=self.chk_embed_html.isChecked(),
+                embed_images=embed_images,
             ),
         )
 
