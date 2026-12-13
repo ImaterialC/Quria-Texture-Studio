@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSplitter,
     QStackedWidget,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -52,6 +53,7 @@ from quria.gui.theme import COLOR_GOLD, COLOR_GREEN, COLOR_MUTED, COLOR_PINK, CO
 from quria.gui.widgets import CheckerboardImageWidget, SourcePickerRow, SummaryBadgeButton
 from quria.gui.workers import TaskWorker
 from quria.modules import NameTextureModule, SerifTextureModule, create_default_registry
+from quria.modules.name.qc import build_name_qc, render_qc_html, set_qc_selection
 
 
 class QuriaMainWindow(QMainWindow):
@@ -68,6 +70,7 @@ class QuriaMainWindow(QMainWindow):
         self._filtered_decisions: list[TriageDecision] = []
         self._active_filter: str = "ALL"
         self._worker: Optional[TaskWorker] = None
+        self.qc_rows: list[dict[str, str]] = []
 
         self._build_ui()
         self.setStyleSheet(QURIA_STYLESHEET)
@@ -219,7 +222,10 @@ class QuriaMainWindow(QMainWindow):
 
         # Center Stacked Workspace (0 = Name Active, 1 = Serif Ready)
         self.center_stack = QStackedWidget()
-        self.center_stack.addWidget(self._build_name_workspace())
+        self.name_tabs = QTabWidget()
+        self.name_tabs.addTab(self._build_name_workspace(), "Name Pipeline")
+        self.name_tabs.addTab(self._build_qc_workspace(), "QC · Official vs Quria")
+        self.center_stack.addWidget(self.name_tabs)
         self.center_stack.addWidget(self._build_serif_workspace())
         splitter.addWidget(self.center_stack)
         splitter.setSizes([370, 1010])
@@ -296,6 +302,7 @@ class QuriaMainWindow(QMainWindow):
             self.btn_promote_all,
             self.btn_export_html,
             self.btn_export_light_html,
+            self.btn_qc_generate,
         ):
             actions.addWidget(btn)
         actions.addStretch(1)
@@ -405,6 +412,139 @@ class QuriaMainWindow(QMainWindow):
         vsplit.setSizes([340, 290])
         layout.addWidget(vsplit, 1)
         return panel
+
+    def _build_qc_workspace(self) -> QWidget:
+        """Independent official-vs-Quria Name/VA comparison, never a promotion."""
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        notice = QLabel(
+            "QC renders a fresh Name + VA for existing Crunchyroll/Global PNG IDs, "
+            "even when the normal pipeline categorizes them as EXISTING. "
+            "No source files are deleted or replaced."
+        )
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+
+        controls = QHBoxLayout()
+        self.qc_id_filter = QLineEdit()
+        self.qc_id_filter.setPlaceholderText("Optional IDs, e.g. 1070,1182; blank = all official")
+        self.btn_qc_generate = QPushButton("Generate QC + HTML")
+        self.btn_qc_generate.setObjectName("PrimaryBtn")
+        self.btn_qc_generate.clicked.connect(self._generate_qc_async)
+        controls.addWidget(self.qc_id_filter, 1)
+        controls.addWidget(self.btn_qc_generate)
+        layout.addLayout(controls)
+
+        self.qc_table = QTableWidget(0, 6)
+        self.qc_table.setHorizontalHeaderLabels(["ID", "Name", "VA", "Style", "Status", "Decision"])
+        self.qc_table.setAlternatingRowColors(True)
+        self.qc_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.qc_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.qc_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.qc_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.qc_table.itemSelectionChanged.connect(self._on_qc_row_selected)
+
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.addWidget(self.qc_table)
+        previews = QGroupBox("Same-ID comparison (transparent checkerboard)")
+        preview_layout = QVBoxLayout(previews)
+        pics = QHBoxLayout()
+        left = QVBoxLayout()
+        left.addWidget(QLabel("Official Crunchyroll / Global"))
+        self.qc_official_preview = CheckerboardImageWidget("Select a QC row")
+        left.addWidget(self.qc_official_preview, 1)
+        right = QVBoxLayout()
+        right.addWidget(QLabel("Quria freshly rendered candidate"))
+        self.qc_candidate_preview = CheckerboardImageWidget("Generate QC first")
+        right.addWidget(self.qc_candidate_preview, 1)
+        pics.addLayout(left, 1)
+        pics.addLayout(right, 1)
+        preview_layout.addLayout(pics, 1)
+
+        actions = QHBoxLayout()
+        self.btn_qc_keep = QPushButton("Keep Official")
+        self.btn_qc_keep.clicked.connect(lambda: self._set_qc_choice("KEEP"))
+        self.btn_qc_propose = QPushButton("Propose Quria Replacement")
+        self.btn_qc_propose.setObjectName("PinkBtn")
+        self.btn_qc_propose.clicked.connect(lambda: self._set_qc_choice("PROPOSE_QURIA"))
+        self.btn_qc_keep.setEnabled(False)
+        self.btn_qc_propose.setEnabled(False)
+        actions.addWidget(self.btn_qc_keep)
+        actions.addWidget(self.btn_qc_propose)
+        actions.addStretch(1)
+        preview_layout.addLayout(actions)
+        self.qc_status_lbl = QLabel("QC has not been generated.")
+        preview_layout.addWidget(self.qc_status_lbl)
+        split.addWidget(previews)
+        split.setSizes([300, 300])
+        layout.addWidget(split, 1)
+        return panel
+
+    def _generate_qc_async(self) -> None:
+        self._sync_config_from_fields()
+        raw = self.qc_id_filter.text().strip()
+        ids = None
+        if raw:
+            try:
+                ids = {int(token.strip()) for token in raw.split(",")}
+                if not ids or any(value <= 0 for value in ids):
+                    raise ValueError()
+            except ValueError:
+                QMessageBox.warning(self, "QC ID filter", "Enter comma-separated positive numeric IDs.")
+                return
+        cfg = self.config
+        module = self.registry.get("name")
+        assert isinstance(module, NameTextureModule)
+        self._start_worker(
+            "name_qc",
+            lambda: build_name_qc(
+                cfg,
+                module._resolve_inputs(cfg, allow_network=True),
+                texture_ids=ids,
+                embed_images=self.chk_embed_html.isChecked(),
+            ),
+        )
+
+    def _fill_qc_table(self) -> None:
+        self.qc_table.setRowCount(len(self.qc_rows))
+        for i, record in enumerate(self.qc_rows):
+            for j, value in enumerate((
+                record["texture_id"], record["display_name"], record["voice_en"],
+                record["target_style"], record["status"], record["selection"],
+            )):
+                self.qc_table.setItem(i, j, QTableWidgetItem(value))
+        self.qc_status_lbl.setText(f"{len(self.qc_rows)} official assets indexed; use the HTML for batch review.")
+
+    def _on_qc_row_selected(self) -> None:
+        row = self.qc_table.currentRow()
+        if not (0 <= row < len(self.qc_rows)):
+            self.qc_official_preview.set_image_path(None)
+            self.qc_candidate_preview.set_image_path(None)
+            self.btn_qc_keep.setEnabled(False)
+            self.btn_qc_propose.setEnabled(False)
+            return
+        record = self.qc_rows[row]
+        reference = Path(record["reference_path"])
+        candidate = Path(record["candidate_path"]) if record["candidate_path"] else None
+        self.qc_official_preview.set_image_path(reference)
+        self.qc_candidate_preview.set_image_path(candidate)
+        self.btn_qc_keep.setEnabled(True)
+        self.btn_qc_propose.setEnabled(record["status"] == "RENDERED")
+
+    def _set_qc_choice(self, choice: str) -> None:
+        row = self.qc_table.currentRow()
+        if not (0 <= row < len(self.qc_rows)):
+            return
+        record = self.qc_rows[row]
+        try:
+            path = set_qc_selection(self.config, int(record["texture_id"]), choice)
+        except Exception as err:
+            QMessageBox.critical(self, "QC decision failed", str(err))
+            return
+        record["selection"] = choice
+        self.qc_table.item(row, 5).setText(choice)
+        self._log(f"QC {record['texture_id']}: {choice} recorded at {path} (no active files touched).")
 
     def _build_serif_workspace(self) -> QWidget:
         panel = QWidget()
@@ -691,7 +831,19 @@ class QuriaMainWindow(QMainWindow):
         self.progress_bar.setFormat(f"Completed: {task_name}")
         self._set_action_buttons_enabled(True)
 
-        if task_name == "run" and isinstance(result, RunResult):
+        if task_name == "name_qc" and isinstance(result, dict):
+            self.qc_rows = result["rows"]
+            self._fill_qc_table()
+            self._log(
+                f"Name QC generated: {result['rendered']}/{result['total']} candidate(s), "
+                f"HTML: {result['gallery']}"
+            )
+            QMessageBox.information(
+                self, "QC ready",
+                f"Same-ID official vs Quria HTML:\\n{result['gallery']}\\n"
+                "Original assets were not modified.",
+            )
+        elif task_name == "run" and isinstance(result, RunResult):
             self.decisions = result.decisions
             self._update_badges_and_table()
             self._log(
