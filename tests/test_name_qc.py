@@ -109,6 +109,7 @@ class TestNameQc(unittest.TestCase):
     def test_cli_qc_with_ids(self) -> None:
         from quria.core.config import save_config
         cfg_path = self.root / "config.json"
+        self.config.sources.jp_textures.local_path = ""  # QC does not depend on a JP image source.
         save_config(self.config, cfg_path)
         self.assertEqual(
             cli_main(["qc", "--config", str(cfg_path), "--ids", "1058", "--offline"]),
