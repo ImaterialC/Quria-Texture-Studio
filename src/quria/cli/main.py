@@ -300,7 +300,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 raise ValueError("--ids must contain positive numeric texture IDs")
             res = build_name_qc(
                 config,
-                module._resolve_inputs(config, allow_network=allow_network),
+                module._resolve_inputs(config, allow_network=allow_network, require_jp=False),
                 texture_ids=ids,
                 embed_images=not args.no_embed_images,
             )
