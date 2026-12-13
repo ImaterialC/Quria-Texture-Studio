@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QGroupBox,
     QHBoxLayout,
+    QGridLayout,
+    QSizePolicy,
     QHeaderView,
     QInputDialog,
     QLabel,
@@ -73,6 +75,8 @@ class QuriaMainWindow(QMainWindow):
         self._worker: Optional[TaskWorker] = None
         self.qc_rows: list[dict[str, str]] = []
         self.qc_gallery_path: Optional[Path] = None
+        self.name_gallery_path: Optional[Path] = None
+        self._drawer_width = 350
 
         self._build_ui()
         self.setStyleSheet(QURIA_STYLESHEET)
@@ -128,6 +132,11 @@ class QuriaMainWindow(QMainWindow):
         header_layout.addWidget(self.btn_mode_name)
         header_layout.addWidget(self.btn_mode_serif)
 
+        self.btn_toggle_drawer = QPushButton("Hide Sources")
+        self.btn_toggle_drawer.setCheckable(True)
+        self.btn_toggle_drawer.setChecked(True)
+        self.btn_toggle_drawer.clicked.connect(self._toggle_sources_drawer)
+        header_layout.addWidget(self.btn_toggle_drawer)
         header_layout.addStretch(1)
 
         self.preflight_pill = QLabel("Preflight: Checking...")
@@ -150,13 +159,17 @@ class QuriaMainWindow(QMainWindow):
 
         # 2. Main Splitter (Left Config Drawer | Center Workspace)
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(2)
+        splitter.setHandleWidth(8)
+        self.workspace_splitter = splitter
+        splitter.setChildrenCollapsible(False)
 
         # Left Panel (Scrollable Sources & Outputs)
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
-        left_scroll.setMinimumWidth(330)
-        left_scroll.setMaximumWidth(430)
+        left_scroll.setMinimumWidth(180)
+        left_scroll.setMaximumWidth(560)
+        self.sources_drawer = left_scroll
+        left_scroll.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         left_container = QWidget()
         left_layout = QVBoxLayout(left_container)
         left_layout.setContentsMargins(12, 10, 10, 10)
@@ -195,8 +208,10 @@ class QuriaMainWindow(QMainWindow):
 
         self.lock_global_lbl = QLabel("🔒 Global/ — Read-Only (run) • Add-Only (promote)")
         self.lock_global_lbl.setObjectName("LockBadge")
+        self.lock_global_lbl.setWordWrap(True)
         self.lock_manual_lbl = QLabel("🔒 Manual/ — Strictly Read-Only (all ops)")
         self.lock_manual_lbl.setObjectName("LockBadge")
+        self.lock_manual_lbl.setWordWrap(True)
         out_l.addWidget(self.lock_global_lbl)
         out_l.addWidget(self.lock_manual_lbl)
         left_layout.addWidget(out_group)
@@ -230,7 +245,9 @@ class QuriaMainWindow(QMainWindow):
         self.center_stack.addWidget(self.name_tabs)
         self.center_stack.addWidget(self._build_serif_workspace())
         splitter.addWidget(self.center_stack)
-        splitter.setSizes([370, 1010])
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([350, 1030])
 
         main_layout.addWidget(splitter, 1)
 
@@ -268,6 +285,16 @@ class QuriaMainWindow(QMainWindow):
 
         main_layout.addWidget(bottom)
 
+    def _toggle_sources_drawer(self, visible: bool) -> None:
+        if not visible:
+            self._drawer_width = max(180, self.sources_drawer.width())
+            self.sources_drawer.hide()
+        else:
+            self.sources_drawer.show()
+            total = max(self.workspace_splitter.width(), self._drawer_width + 300)
+            self.workspace_splitter.setSizes([self._drawer_width, total - self._drawer_width])
+        self.btn_toggle_drawer.setText("Hide Sources" if visible else "Show Sources")
+
     def _build_name_workspace(self) -> QWidget:
         panel = QWidget()
         layout = QVBoxLayout(panel)
@@ -275,7 +302,7 @@ class QuriaMainWindow(QMainWindow):
         layout.setSpacing(8)
 
         # Action Toolbar
-        actions = QHBoxLayout()
+        actions = QGridLayout()
         self.btn_preflight = QPushButton("Preflight Check")
         self.btn_preflight.clicked.connect(self.refresh_preflight)
 
@@ -297,20 +324,18 @@ class QuriaMainWindow(QMainWindow):
         self.btn_export_light_html = QPushButton("Rebuild Relative HTML")
         self.btn_export_light_html.clicked.connect(lambda: self._run_export_html_async(embed=False))
 
-        for btn in (
-            self.btn_preflight,
-            self.btn_run,
-            self.btn_validate,
-            self.btn_promote_all,
-            self.btn_export_html,
-            self.btn_export_light_html,
-        ):
-            actions.addWidget(btn)
-        actions.addStretch(1)
+        self.btn_open_name_html = QPushButton("Open Gallery")
+        self.btn_open_name_html.setEnabled(False)
+        self.btn_open_name_html.clicked.connect(lambda: self._open_report(self.name_gallery_path))
+        for index, btn in enumerate((
+            self.btn_preflight, self.btn_run, self.btn_validate, self.btn_promote_all,
+            self.btn_export_html, self.btn_export_light_html, self.btn_open_name_html,
+        )):
+            actions.addWidget(btn, index // 4, index % 4)
         layout.addLayout(actions)
 
         # Triage Summary Badges + Search
-        badges_row = QHBoxLayout()
+        badges_row = QGridLayout()
         self.badge_buttons: dict[str, SummaryBadgeButton] = {}
         for key, label in (
             ("ALL", "All"),
@@ -324,15 +349,14 @@ class QuriaMainWindow(QMainWindow):
         ):
             btn = SummaryBadgeButton(key, label, self._set_bucket_filter)
             self.badge_buttons[key] = btn
-            badges_row.addWidget(btn)
+            index = len(self.badge_buttons) - 1
+            badges_row.addWidget(btn, index // 4, index % 4)
         self.badge_buttons["ALL"].set_active(True)
-        badges_row.addStretch(1)
-
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Filter ID, EN/JP name, VA, folder...")
-        self.search_input.setFixedWidth(220)
+        self.search_input.setMinimumWidth(120)
         self.search_input.textChanged.connect(self._apply_table_filter)
-        badges_row.addWidget(self.search_input)
+        badges_row.addWidget(self.search_input, 2, 0, 1, 4)
         layout.addLayout(badges_row)
 
         # Vertical Splitter: Triage Table | Live Checkerboard Side-by-Side Preview
@@ -512,9 +536,28 @@ class QuriaMainWindow(QMainWindow):
             ),
         )
 
+    def _open_report(self, path: Optional[Path]) -> None:
+        if path is None or not path.is_file():
+            QMessageBox.warning(self, "HTML unavailable", "Generate the report first.")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
+            QMessageBox.warning(self, "Open HTML failed", f"Open this file manually:\n{path}")
+
+    def _show_report_dialog(self, title: str, path: Path, detail: str) -> None:
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Information)
+        dialog.setText(detail)
+        dialog.setInformativeText(str(path))
+        open_button = dialog.addButton("Open HTML", QMessageBox.ButtonRole.AcceptRole)
+        dialog.addButton(QMessageBox.StandardButton.Close)
+        dialog.setDefaultButton(open_button)
+        dialog.exec()
+        if dialog.clickedButton() == open_button:
+            self._open_report(path)
+
     def _open_qc_html(self) -> None:
-        if self.qc_gallery_path is not None and self.qc_gallery_path.is_file():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.qc_gallery_path)))
+        self._open_report(self.qc_gallery_path)
 
     def _fill_qc_table(self) -> None:
         self.qc_table.setRowCount(len(self.qc_rows))
@@ -680,6 +723,7 @@ class QuriaMainWindow(QMainWindow):
                 f"Serif DB Check: [{by_key['serif_catch_copy'].status}] {by_key['serif_catch_copy'].detail}"
             )
 
+        self.preflight_pill.setToolTip("\n".join(report.summary_lines()))
         if report.ok:
             self.preflight_pill.setText("Preflight: Ready")
             self.preflight_pill.setStyleSheet(
@@ -687,7 +731,7 @@ class QuriaMainWindow(QMainWindow):
             )
         else:
             missing_n = len(report.missing_required)
-            self.preflight_pill.setText(f"Preflight: {missing_n} Missing Path(s)")
+            self.preflight_pill.setText(f"Preflight: {missing_n} Input Issue(s)")
             self.preflight_pill.setStyleSheet(
                 f"padding: 4px 10px; border-radius: 10px; background: #4A1920; color: {COLOR_RED}; font-weight: 600;"
             )
@@ -832,6 +876,10 @@ class QuriaMainWindow(QMainWindow):
         self._sync_config_from_fields()
         module = self.registry.get("name")
         cfg = self.config
+        report = module.preflight(cfg)
+        if not report.ok:
+            QMessageBox.warning(self, "Invalid Name inputs", "\n".join(report.summary_lines()))
+            return
         label = "Self-Contained Base64 HTML" if embed else "Lightweight Relative HTML"
         self._log(f"Exporting {label} + contact sheets...")
         self._start_worker("preview", lambda: module.build_previews(cfg, embed_images=embed))
@@ -851,13 +899,14 @@ class QuriaMainWindow(QMainWindow):
                 f"Name QC generated: {result['rendered']}/{result['total']} candidate(s), "
                 f"HTML: {result['gallery']}"
             )
-            QMessageBox.information(
-                self, "QC ready",
-                f"Same-ID official vs Quria HTML:\n{result['gallery']}\n"
-                "Original assets were not modified.",
+            self._show_report_dialog(
+                "QC ready", self.qc_gallery_path,
+                f"Rendered {result['rendered']} of {result['total']} official assets. Original files unchanged.",
             )
         elif task_name == "run" and isinstance(result, RunResult):
             self.decisions = result.decisions
+            self.name_gallery_path = Path(result.reports["gallery"])
+            self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
             self._update_badges_and_table()
             self._log(
                 f"Run complete ({result.schema_kind}) — {len(result.decisions)} textures scanned, "
@@ -886,12 +935,11 @@ class QuriaMainWindow(QMainWindow):
             )
             self.refresh_preflight()
         elif task_name == "preview" and isinstance(result, dict):
-            self._log(f"Exported gallery HTML: {result.get('gallery')}")
-            QMessageBox.information(
-                self,
-                "Gallery Exported",
-                f"Portable review gallery written to:\n{result.get('gallery')}",
-            )
+            self.name_gallery_path = Path(result["gallery"])
+            self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
+            self._log(f"Exported gallery HTML: {self.name_gallery_path}")
+            self._show_report_dialog("Gallery Exported", self.name_gallery_path,
+                                     "Name pipeline review gallery is ready.")
 
     def _on_worker_error(self, task_name: str, error_msg: str) -> None:
         self.progress_bar.setRange(0, 1)
