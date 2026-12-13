@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import csv
 import html
+import json
 import shutil
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -16,7 +19,7 @@ from quria import APP_BRANDING, __version__
 from quria.core.config import QuriaConfig
 from quria.core.database import STYLE_GOLDEN, STYLE_PINK, detect_known_collab_names, load_master_db
 from quria.core.gallery import _rel_url, encode_png_data_uri
-from quria.core.guards import ProtectedFolderGuard, ProtectedPathError
+from quria.core.guards import ProtectedFolderGuard, ProtectedPathError, sha256_file
 from quria.core.name_paths import name_root_issue
 from quria.core.name_resolver import (
     NameResolver,
@@ -25,6 +28,7 @@ from quria.core.name_resolver import (
     translate_va_name,
 )
 from quria.core.recolor import PIL_AVAILABLE
+from quria.core import typography
 from quria.core.typography import render_draft_png, resolve_draft_font
 from quria.modules.name.assets import (
     assert_reference_isolated, scan_en_name_tree, select_global_references,
@@ -34,7 +38,8 @@ from quria.modules.name.identity import format_draft_display_name, make_identity
 QC_FIELDS = (
     "texture_id", "filename", "unit_name", "display_name", "voice_en",
     "target_style", "dimensions", "reference_path", "reference_origin", "active_en_path", "candidate_path",
-    "status", "selection",
+    "status", "selection", "run_id", "reference_snapshot", "reference_sha256", "candidate_sha256",
+    "alpha_iou_pct", "pixel_mae_pct", "reference_bounds", "candidate_bounds",
 )
 CHOICES = ("KEEP", "PROPOSE_QURIA")
 
@@ -72,6 +77,30 @@ def _image_source(path: Path, html_path: Path, embed_images: bool) -> str:
     return _rel_url(path, html_path.parent)
 
 
+def measure_qc_pair(reference: Path, candidate: Path) -> dict[str, str]:
+    """Compare exact-size RGBA images; ignore RGB hidden behind zero alpha."""
+    from PIL import Image, ImageChops, ImageStat
+
+    with Image.open(reference) as ref_im, Image.open(candidate) as gen_im:
+        ref = ref_im.convert("RGBA")
+        gen = gen_im.convert("RGBA")
+        if ref.size != gen.size:
+            raise ValueError("QC images must have identical dimensions")
+        ref_alpha, gen_alpha = ref.getchannel("A"), gen.getchannel("A")
+        ref_mask = ref_alpha.point(lambda x: 255 if x >= 128 else 0)
+        gen_mask = gen_alpha.point(lambda x: 255 if x >= 128 else 0)
+        intersection = ImageChops.multiply(ref_mask, gen_mask).histogram()[255]
+        union = ImageChops.lighter(ref_mask, gen_mask).histogram()[255]
+        diff = ImageChops.difference(ref.convert("RGBa"), gen.convert("RGBa"))
+        mae = sum(ImageStat.Stat(diff).mean) / 4 / 255 * 100
+        return {
+            "alpha_iou_pct": f"{100 * intersection / union if union else 100:.3f}",
+            "pixel_mae_pct": f"{mae:.3f}",
+            "reference_bounds": str(ref_mask.getbbox()),
+            "candidate_bounds": str(gen_mask.getbbox()),
+        }
+
+
 def render_qc_html(
     rows: list[dict[str, str]],
     gallery_path: Path,
@@ -90,7 +119,7 @@ def render_qc_html(
         search = f"{tex_id} {name} {row['voice_en']} {row['target_style']} {status}".lower()
         origin = row.get("reference_origin", "REPO_GLOBAL_FALLBACK")
         reference_label = "Original Global datamine" if origin == "EXTERNAL_GLOBAL" else "Repository Crunchyroll / Global (fallback; may be edited)"
-        ref = Path(row["reference_path"])
+        ref = Path(row.get("reference_snapshot") or row["reference_path"])
         candidate = Path(row["candidate_path"]) if row["candidate_path"] else None
         reference_src = _image_source(ref, gallery_path, embed_images) if ref.is_file() else ""
         candidate_src = (
@@ -105,6 +134,15 @@ def render_qc_html(
             f'<img src="{html.escape(candidate_src, quote=True)}" alt="Quria candidate" loading="lazy">'
             if candidate_src else f'<p class="empty">Not generated: {html.escape(status)}</p>'
         )
+        metrics = ""
+        if row.get("alpha_iou_pct"):
+            metrics = (
+                '<p class="metrics">Alpha overlap (IoU): <strong>'
+                + html.escape(row["alpha_iou_pct"]) + '%</strong> | Pixel MAE: <strong>'
+                + html.escape(row["pixel_mae_pct"]) + '%</strong><br>Bounds (alpha ≥ 128): '
+                + html.escape(row["reference_bounds"]) + ' → '
+                + html.escape(row["candidate_bounds"]) + '</p>'
+            )
         disabled = ' disabled' if not candidate_src else ""
         cards.append(
             f'<article class="card" data-id="{html.escape(tex_id)}" '
@@ -116,7 +154,7 @@ def render_qc_html(
             f'<div class="pair"><section><h3>{html.escape(reference_label)}</h3>'
             f'<div class="image">{reference_img}</div></section>'
             f'<section><h3>Quria (new rendering)</h3><div class="image">{candidate_img}</div></section></div>'
-            f'<div class="decision"><label>Decision: <select data-choice="{html.escape(tex_id)}"{disabled}>'
+            f'{metrics}<div class="decision"><label>Decision: <select data-choice="{html.escape(tex_id)}"{disabled}>'
             f'<option value="KEEP"{" selected" if selection == "KEEP" else ""}>Keep official</option>'
             f'<option value="PROPOSE_QURIA"{" selected" if selection == "PROPOSE_QURIA" else ""}>Propose Quria replacement</option>'
             f'</select></label><small>Review only; no active files are modified.</small></div></article>'
@@ -145,7 +183,10 @@ background-color:#202b38;background-image:linear-gradient(45deg,#364253 25%,tran
 small{color:#a9b5c8}
 </style></head><body>
 <h1>Quria Name QC</h1><p>Original Global datamine (or repository Crunchyroll / Global fallback) vs fresh Quria Name + VA rendering for the SAME texture ID.
-All choices are proposals. Export CSV for review; nothing is deleted or promoted.</p>
+All choices are proposals. Export CSV for review; nothing is deleted or promoted.
+Alpha overlap (IoU) uses alpha ≥ 128; higher means more silhouette overlap.
+Pixel MAE uses premultiplied RGBA on the full canvas; lower means fewer pixel differences.
+These are measurements, not aesthetic scores. Bounds are left, top, right, bottom (exclusive).</p>
 <div class="toolbar"><input id="search" type="search" placeholder="Search ID, name, VA, style or status">
 <label><input id="ready" type="checkbox" style="width:auto"> Rendered only</label>
 <span id="count"></span><button id="export">Download QC selections CSV</button></div>
@@ -167,6 +208,10 @@ const blob=new Blob([csv],{type:"text/csv;charset=utf-8"}),url=URL.createObjectU
 const a=document.createElement("a");a.href=url;a.download="quria_qc_selections.csv";a.click();URL.revokeObjectURL(url)});
 </script></body></html>"""
     gallery_path.parent.mkdir(parents=True, exist_ok=True)
+    run_id = rows[0].get("run_id", "") if rows else ""
+    run_info = f'<p>Benchmark run: {html.escape(run_id)}</p>' if run_id else ""
+    if run_info:
+        prefix = prefix.replace('<div class="toolbar">', run_info + '<div class="toolbar">', 1)
     gallery_path.write_text(prefix + "\n".join(cards) + suffix, encoding="utf-8")
     return gallery_path
 
@@ -193,14 +238,13 @@ def build_name_qc(
         raise RuntimeError("Name QC rendering requires Pillow")
 
     qc_root = _qc_root(config)
-    render_root = qc_root / "Rendered"
     manifest_path = qc_root / "qc_manifest.csv"
     gallery_path = qc_root / "qc.html"
     selection_path = qc_root / "selections.csv"
     guard = ProtectedFolderGuard(
         en_dir, global_subdir=config.outputs.global_subdir, manual_subdir=config.outputs.manual_subdir
     )
-    for path in (qc_root, render_root, manifest_path, gallery_path, selection_path):
+    for path in (qc_root, manifest_path, gallery_path, selection_path):
         guard.assert_run_writable(path)
 
     active, _, preferred_folders, collab_ids = scan_en_name_tree(
@@ -239,10 +283,19 @@ def build_name_qc(
     if selected and font is None:
         raise FileNotFoundError("No compatible bold font found for Name QC (set sources.font_path).")
 
-    # Only QC staging is regenerated. The selections ledger is preserved.
-    if render_root.exists():
-        shutil.rmtree(render_root)
-    render_root.mkdir(parents=True, exist_ok=True)
+    # Each run gets its own immutable evidence folder. Never overwrite earlier runs.
+    runs_root = qc_root / "runs"
+    guard.assert_run_writable(runs_root)
+    if not runs_root.resolve().is_relative_to(qc_root):
+        raise ProtectedPathError("QC history must remain inside its work directory.")
+    runs_root.mkdir(parents=True, exist_ok=True)
+    run_root = Path(tempfile.mkdtemp(prefix=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-"),
+                                    dir=runs_root))
+    run_id = run_root.name
+    render_root = run_root / "Generated"
+    reference_root = run_root / "Original"
+    render_root.mkdir()
+    reference_root.mkdir()
     choices = _read_choices(selection_path)
     rows: list[dict[str, str]] = []
     count = 0
@@ -262,12 +315,18 @@ def build_name_qc(
         elif not va or contains_japanese_script(va.replace("・", "").replace("･", "")):
             status = "UNMAPPED_VA"
         candidate = render_root / asset.path.name
+        snapshot = reference_root / asset.path.name
+        shutil.copy2(asset.path, snapshot)
+        if sha256_file(snapshot) != asset.sha256:
+            raise RuntimeError(f"Reference changed during QC: {asset.path}")
+        metrics = {}
         if status == "RENDERED":
             assert font is not None and record is not None
             render_draft_png(
                 text=display, width=asset.width, height=asset.height,
                 style=record.target_style, font_path=font, dst_path=candidate, va_text=va,
             )
+            metrics = measure_qc_pair(snapshot, candidate)
             count += 1
         rows.append({
             "texture_id": str(tex_id),
@@ -283,13 +342,29 @@ def build_name_qc(
             "candidate_path": str(candidate) if status == "RENDERED" else "",
             "status": status,
             "selection": choices.get(tex_id, "KEEP") if status == "RENDERED" else "KEEP",
+            "run_id": run_id,
+            "reference_snapshot": str(snapshot),
+            "reference_sha256": asset.sha256,
+            "candidate_sha256": sha256_file(candidate) if status == "RENDERED" else "",
+            **metrics,
         })
 
-    qc_root.mkdir(parents=True, exist_ok=True)
-    with manifest_path.open("w", encoding="utf-8-sig", newline="") as stream:
+    # Publish the completed archival report before updating the latest aliases.
+    archived_manifest = run_root / "qc_manifest.csv"
+    with archived_manifest.open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=QC_FIELDS)
         writer.writeheader()
         writer.writerows(rows)
+    render_qc_html(rows, run_root / "qc.html", embed_images=embed_images, choices=choices)
+    metadata = {
+        "run_id": run_id, "quria_version": __version__,
+        "renderer_sha256": sha256_file(Path(typography.__file__)),
+        "font": str(font), "font_sha256": sha256_file(font) if font else "",
+        "master_db_sha256": sha256_file(master_db),
+        "reference_origin": reference_origin, "total": len(rows), "rendered": count,
+    }
+    (run_root / "run.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    shutil.copy2(archived_manifest, manifest_path)
     render_qc_html(rows, gallery_path, embed_images=embed_images, choices=choices)
 
     return {
@@ -301,6 +376,8 @@ def build_name_qc(
         "skipped": len(rows) - count,
         "embed_images": embed_images,
         "reference_origin": reference_origin,
+        "run_id": run_id,
+        "run_dir": run_root,
     }
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from collections import Counter
+from copy import deepcopy
 from pathlib import Path
 from typing import Optional
 
@@ -249,7 +250,7 @@ class QuriaMainWindow(QMainWindow):
         self.center_stack = QStackedWidget()
         self.name_tabs = QTabWidget()
         self.name_tabs.addTab(self._build_name_workspace(), "Name Pipeline")
-        self.name_tabs.addTab(self._build_qc_workspace(), "QC · Official vs Quria")
+        self.name_tabs.addTab(self._build_qc_workspace(), "Quality Control (QC)")
         self.center_stack.addWidget(self.name_tabs)
         self.center_stack.addWidget(self._build_serif_workspace())
         splitter.addWidget(self.center_stack)
@@ -335,9 +336,14 @@ class QuriaMainWindow(QMainWindow):
         self.btn_open_name_html = QPushButton("Open Gallery")
         self.btn_open_name_html.setEnabled(False)
         self.btn_open_name_html.clicked.connect(lambda: self._open_report(self.name_gallery_path))
+        self.btn_run_quality_control = QPushButton("Run Quality Control (QC)")
+        self.btn_run_quality_control.setObjectName("PrimaryBtn")
+        self.btn_run_quality_control.setToolTip("Render every original Global Name + VA from scratch and generate comparison HTML.")
+        self.btn_run_quality_control.clicked.connect(self._run_quality_control_all)
         for index, btn in enumerate((
             self.btn_preflight, self.btn_run, self.btn_validate, self.btn_promote_all,
             self.btn_export_html, self.btn_export_light_html, self.btn_open_name_html,
+            self.btn_run_quality_control,
         )):
             actions.addWidget(btn, index // 4, index % 4)
         layout.addLayout(actions)
@@ -466,10 +472,10 @@ class QuriaMainWindow(QMainWindow):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(12, 10, 12, 10)
         notice = QLabel(
-            "QC renders a fresh Name + VA for original Global datamine IDs, "
-            "or repository Global assets when the original source is empty. "
-            "QC needs the Name EN root, master.db and dictionaries; JP textures are not required. "
-            "No source files are deleted or replaced."
+            "RENDERER BENCHMARK: independently generate Name + VA for the same original Global IDs "
+            "and compare at identical dimensions. No exact-copy or recolor, no pipeline required. "
+            "Repeat after renderer changes; each completed run is saved for comparison. "
+            "Repository Global is used only as a labelled fallback. No active assets are modified."
         )
         notice.setWordWrap(True)
         layout.addWidget(notice)
@@ -477,7 +483,7 @@ class QuriaMainWindow(QMainWindow):
         controls = QHBoxLayout()
         self.qc_id_filter = QLineEdit()
         self.qc_id_filter.setPlaceholderText("Optional IDs, e.g. 1070,1182; blank = all official")
-        self.btn_qc_generate = QPushButton("Generate QC + HTML")
+        self.btn_qc_generate = QPushButton("Generate / Regenerate QC + HTML")
         self.btn_qc_generate.setObjectName("PrimaryBtn")
         self.btn_qc_generate.clicked.connect(self._generate_qc_async)
         controls.addWidget(self.qc_id_filter, 1)
@@ -486,10 +492,13 @@ class QuriaMainWindow(QMainWindow):
         self.btn_qc_open_html.setEnabled(False)
         self.btn_qc_open_html.clicked.connect(self._open_qc_html)
         controls.addWidget(self.btn_qc_open_html)
+        self.btn_qc_history = QPushButton("QC History")
+        self.btn_qc_history.clicked.connect(self._open_qc_history)
+        controls.addWidget(self.btn_qc_history)
         layout.addLayout(controls)
 
-        self.qc_table = QTableWidget(0, 6)
-        self.qc_table.setHorizontalHeaderLabels(["ID", "Name", "VA", "Style", "Status", "Decision"])
+        self.qc_table = QTableWidget(0, 8)
+        self.qc_table.setHorizontalHeaderLabels(["ID", "Name", "VA", "Style", "Status", "Decision", "Alpha IoU %", "Pixel MAE %"])
         self.qc_table.setAlternatingRowColors(True)
         self.qc_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.qc_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
@@ -503,7 +512,8 @@ class QuriaMainWindow(QMainWindow):
         preview_layout = QVBoxLayout(previews)
         pics = QHBoxLayout()
         left = QVBoxLayout()
-        left.addWidget(QLabel("Official Crunchyroll / Global"))
+        self.qc_reference_label = QLabel("Original Global / labelled fallback")
+        left.addWidget(self.qc_reference_label)
         self.qc_official_preview = CheckerboardImageWidget("Select a QC row")
         left.addWidget(self.qc_official_preview, 1)
         right = QVBoxLayout()
@@ -533,6 +543,18 @@ class QuriaMainWindow(QMainWindow):
         layout.addWidget(split, 1)
         return panel
 
+    def _run_quality_control_all(self) -> None:
+        self.name_tabs.setCurrentIndex(1)
+        self.qc_id_filter.clear()
+        self._generate_qc_async()
+
+    def _open_qc_history(self) -> None:
+        root = self.config.work_path_for("name") / "reports" / "QC" / "runs"
+        if not root.is_dir():
+            QMessageBox.information(self, "QC History", "Generate a QC run first.")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(root.resolve())))
+
     def _generate_qc_async(self) -> None:
         self._sync_config_from_fields()
         raw = self.qc_id_filter.text().strip()
@@ -545,10 +567,12 @@ class QuriaMainWindow(QMainWindow):
             except ValueError:
                 QMessageBox.warning(self, "QC ID filter", "Enter comma-separated positive numeric IDs.")
                 return
-        cfg = self.config
+        cfg = deepcopy(self.config)
         embed_images = self.chk_embed_html.isChecked()
         module = self.registry.get("name")
         assert isinstance(module, NameTextureModule)
+        self.btn_qc_keep.setEnabled(False)
+        self.btn_qc_propose.setEnabled(False)
         self._start_worker(
             "name_qc",
             lambda: build_name_qc(
@@ -588,9 +612,13 @@ class QuriaMainWindow(QMainWindow):
             for j, value in enumerate((
                 record["texture_id"], record["display_name"], record["voice_en"],
                 record["target_style"], record["status"], record["selection"],
+                record.get("alpha_iou_pct", ""), record.get("pixel_mae_pct", ""),
             )):
                 self.qc_table.setItem(i, j, QTableWidgetItem(value))
-        self.qc_status_lbl.setText(f"{len(self.qc_rows)} official assets indexed; use the HTML for batch review.")
+        self.qc_status_lbl.setText(f"{len(self.qc_rows)} reference IDs; metrics describe differences, not visual approval.")
+        if self.qc_rows:
+            self.qc_table.selectRow(0)
+            self._on_qc_row_selected()
 
     def _on_qc_row_selected(self) -> None:
         row = self.qc_table.currentRow()
@@ -601,7 +629,9 @@ class QuriaMainWindow(QMainWindow):
             self.btn_qc_propose.setEnabled(False)
             return
         record = self.qc_rows[row]
-        reference = Path(record["reference_path"])
+        reference = Path(record.get("reference_snapshot") or record["reference_path"])
+        self.qc_reference_label.setText("Original Global datamine" if record.get("reference_origin") == "EXTERNAL_GLOBAL"
+                                        else "Repository Global fallback (may be edited)")
         candidate = Path(record["candidate_path"]) if record["candidate_path"] else None
         self.qc_official_preview.set_image_path(reference)
         self.qc_candidate_preview.set_image_path(candidate)
@@ -861,6 +891,7 @@ class QuriaMainWindow(QMainWindow):
             self.btn_export_html,
             self.btn_export_light_html,
             self.btn_qc_generate,
+            self.btn_run_quality_control,
             self.btn_mode_name,
             self.btn_mode_serif,
         ):
@@ -950,7 +981,8 @@ class QuriaMainWindow(QMainWindow):
             )
             self._show_report_dialog(
                 "QC ready", self.qc_gallery_path,
-                f"Rendered {result['rendered']} of {result['total']} official assets. Original files unchanged.",
+                f"Rendered {result['rendered']} of {result['total']} reference assets. "
+                f"Archived run: {result['run_id']}. Original files unchanged.",
             )
         elif task_name == "run" and isinstance(result, RunResult):
             self.decisions = result.decisions

@@ -45,6 +45,25 @@ class TestNameQc(unittest.TestCase):
         self.assertIn("data:image/png;base64,", html_text)
         self.assertIn("Propose Quria replacement", html_text)
 
+    def test_repeat_benchmark_preserves_evidence_and_measures_fresh_render(self) -> None:
+        resolved = self.module._resolve_inputs(self.config, allow_network=False)
+        first = build_name_qc(self.config, resolved, texture_ids={1058})
+        row = first["rows"][0]
+        first_file = Path(row["candidate_path"])
+        first_hash = sha256_file(first_file)
+        self.assertTrue((first["run_dir"] / "run.json").is_file())
+        self.assertTrue((first["run_dir"] / "qc.html").is_file())
+        self.assertEqual(sha256_file(Path(row["reference_snapshot"])), self.hash_before)
+        self.assertNotEqual(row["candidate_sha256"], row["reference_sha256"])
+        self.assertGreaterEqual(float(row["alpha_iou_pct"]), 0)
+        self.assertGreater(float(row["pixel_mae_pct"]), 0)
+        second = build_name_qc(self.config, resolved, texture_ids={1058})
+        self.assertNotEqual(first["run_id"], second["run_id"])
+        self.assertEqual(sha256_file(first_file), first_hash)
+        self.assertEqual(second["rows"][0]["candidate_sha256"], first_hash)
+        self.assertEqual(sha256_file(self.reference), self.hash_before)
+        self.assertIn("Alpha overlap", second["gallery"].read_text(encoding="utf-8"))
+
     def test_proposal_is_non_destructive_and_survives_regeneration(self) -> None:
         resolved = self.module._resolve_inputs(self.config, allow_network=False)
         build_name_qc(self.config, resolved, texture_ids={1058})

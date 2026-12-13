@@ -105,6 +105,14 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             self.assertFalse(window.sources_drawer.isHidden())
             self.assertEqual(window.btn_toggle_drawer.text(), "Hide Sources")
             self.assertTrue(window.name_tabs.widget(0).isAncestorOf(window.btn_open_name_html))
+            from unittest.mock import patch
+            self.assertTrue(window.btn_run_quality_control.isVisible())
+            with patch.object(window, "_start_worker") as start:
+                window.btn_run_quality_control.click()
+                self.assertEqual(window.name_tabs.currentIndex(), 1)
+                self.assertEqual(start.call_args.args[0], "name_qc")
+                self.assertEqual(window.qc_id_filter.text(), "")
+            window.name_tabs.setCurrentIndex(0)
 
             # Switch Mode Switcher to Serif and back to Name
             window._switch_mode("serif")
@@ -127,6 +135,7 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             global_root.mkdir(parents=True)
             window.row_global_datamine.set_values(str(global_root))
             window.refresh_preflight()
+            window._refresh_cli_strip()
             self.assertTrue(window.config.reference_audit)
             self.assertIn("fallback", window.reference_status_lbl.text())
             self.assertIn("--global-datamine-root", window.cli_strip.text())
