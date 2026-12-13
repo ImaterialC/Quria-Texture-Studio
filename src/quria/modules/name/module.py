@@ -37,6 +37,7 @@ from quria.core.database import (
 )
 from quria.core.fetcher import AssetFetcher
 from quria.core.name_paths import name_root_issue, require_name_textures
+from quria.core.module_paths import resolve_jp_module
 from quria.core.gallery import build_previews_from_manifest, render_gallery_html
 from quria.core.guards import ProtectedFolderGuard, ProtectedPathError, ensure_safe_subdirs, sha256_file
 from quria.core.name_resolver import (
@@ -392,7 +393,7 @@ class NameTextureModule(TextureModule):
     filename_pattern = r"^chara_name_(\d+)\.png$"
 
     def preflight(self, config: QuriaConfig) -> PreflightReport:
-        return run_preflight(config)
+        return run_preflight(config, module_id="name")
 
     def _resolve_inputs(
         self,
@@ -401,7 +402,7 @@ class NameTextureModule(TextureModule):
         *,
         require_jp: bool = True,
     ) -> dict[str, Optional[Path]]:
-        work_dir = config.work_path
+        work_dir = config.work_path_for("name")
         fetcher = AssetFetcher(cache_dir=work_dir / "cache")
         base_dir = config.base_dir
 
@@ -409,7 +410,7 @@ class NameTextureModule(TextureModule):
             config.sources.master_db, base_dir, "master.db", required=True, allow_network=allow_network
         )
         jp_res = fetcher.resolve_directory(
-            config.sources.jp_textures, base_dir, "jp_name_textures", required=True, allow_network=allow_network
+            config.jp_source_for("name"), base_dir, "jp_name_textures", required=True, allow_network=allow_network
         ) if require_jp else None
         names_res = fetcher.resolve_file(
             config.sources.name_dictionary, base_dir, "1_Names.txt", required=False, allow_network=allow_network
@@ -423,7 +424,7 @@ class NameTextureModule(TextureModule):
         assert db_res is not None and (jp_res is not None or not require_jp)
         return {
             "master_db": db_res.path,
-            "jp_dir": jp_res.path if jp_res else None,
+            "jp_dir": resolve_jp_module(jp_res.path, "name") if jp_res else None,
             "name_dict": names_res.path if names_res else None,
             "va_dict": va_res.path if va_res else None,
             "unit_names": unit_fb_res.path if unit_fb_res else None,
@@ -439,7 +440,7 @@ class NameTextureModule(TextureModule):
         embed_images: Optional[bool] = None,
         allow_network: bool = True,
     ) -> RunResult:
-        en_dir = config.active_en_path
+        en_dir = config.active_en_path_for("name")
         if en_dir is None or not en_dir.is_dir():
             raise FileNotFoundError(
                 f"Active EN Name directory not configured or moved/missing: {en_dir}. "
@@ -468,7 +469,7 @@ class NameTextureModule(TextureModule):
             raise ValueError(issue)
         jp_files = sorted(require_name_textures(jp_dir).items())
 
-        work_dir = config.work_path
+        work_dir = config.work_path_for("name")
         reports_dir = work_dir / "reports"
         staged_exact_root = work_dir / "Staged_Exact_Match"
         recolor_root = work_dir / "Needs_Review_Recolored"
@@ -1141,7 +1142,7 @@ class NameTextureModule(TextureModule):
           - reports/Draft_Rendered/ -> Re_Image/<Character>/ (+ alt fan-out to Re_Image/)
           - Manual/                 -> STRICTLY READ-ONLY across all operations.
         """
-        en_dir = config.active_en_path
+        en_dir = config.active_en_path_for("name")
         if en_dir is None or not en_dir.is_dir():
             raise FileNotFoundError(f"Active EN directory not found: {en_dir}")
 
@@ -1162,7 +1163,7 @@ class NameTextureModule(TextureModule):
         jp_dir = resolved["jp_dir"]
         assert master_db is not None
 
-        work_dir = config.work_path
+        work_dir = config.work_path_for("name")
         exact_src = from_exact_dir or (work_dir / "Staged_Exact_Match")
         recolor_src = from_recolor_dir or (work_dir / "Needs_Review_Recolored")
         draft_src = from_draft_dir or (work_dir / "reports" / "Draft_Rendered")
@@ -1284,7 +1285,7 @@ class NameTextureModule(TextureModule):
         move_file: bool = False,
     ) -> Path:
         """Promote a single reviewed staged asset directly from GUI preview pane."""
-        en_dir = config.active_en_path
+        en_dir = config.active_en_path_for("name")
         if en_dir is None or not en_dir.is_dir():
             raise FileNotFoundError(f"Active EN directory not found: {en_dir}")
         if decision.output_path is None or not decision.output_path.is_file():
@@ -1318,7 +1319,7 @@ class NameTextureModule(TextureModule):
 
     def reject_staged(self, config: QuriaConfig, staged_path: Path) -> None:
         """Remove a staged file from work_dir after rejecting it in review (protected folders blocked)."""
-        en_dir = config.active_en_path
+        en_dir = config.active_en_path_for("name")
         if en_dir is not None:
             guard = ProtectedFolderGuard(
                 en_dir,
@@ -1327,7 +1328,7 @@ class NameTextureModule(TextureModule):
             )
             guard.assert_deletable(staged_path)
         resolved = staged_path.resolve()
-        work_root = config.work_path.resolve()
+        work_root = config.work_path_for("name").resolve()
         if work_root not in resolved.parents:
             raise ProtectedPathError(f"Refusing to delete file outside work_dir: {resolved}")
         if resolved.is_file():
@@ -1348,7 +1349,7 @@ class NameTextureModule(TextureModule):
             config.options.embed_gallery_images if embed_images is None else bool(embed_images)
         )
         return build_previews_from_manifest(
-            work_dir=config.work_path,
+            work_dir=config.work_path_for("name"),
             jp_dir=jp_dir,
             embed_images=effective_embed,
             output_html=output_html,
@@ -1362,7 +1363,7 @@ class NameTextureModule(TextureModule):
         check_git_clean: bool = True,
         allow_network: bool = True,
     ) -> ValidationSummary:
-        en_dir = config.active_en_path
+        en_dir = config.active_en_path_for("name")
         if en_dir is None or not en_dir.is_dir():
             raise FileNotFoundError(f"Active EN directory not found: {en_dir}")
         resolved = self._resolve_inputs(config, allow_network=allow_network)
@@ -1370,7 +1371,7 @@ class NameTextureModule(TextureModule):
         assert jp_dir is not None
         return validate_name_run(
             active_en_dir=en_dir,
-            work_dir=config.work_path,
+            work_dir=config.work_path_for("name"),
             jp_dir=jp_dir,
             global_subdir=config.outputs.global_subdir,
             manual_subdir=config.outputs.manual_subdir,
