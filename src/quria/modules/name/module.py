@@ -36,6 +36,7 @@ from quria.core.database import (
     load_master_db,
 )
 from quria.core.fetcher import AssetFetcher
+from quria.core.name_paths import name_root_issue, require_name_textures
 from quria.core.gallery import build_previews_from_manifest, render_gallery_html
 from quria.core.guards import ProtectedFolderGuard, ProtectedPathError, ensure_safe_subdirs, sha256_file
 from quria.core.name_resolver import (
@@ -460,6 +461,11 @@ class NameTextureModule(TextureModule):
         jp_dir = resolved["jp_dir"]
         assert master_db is not None and jp_dir is not None
 
+        issue = name_root_issue(en_dir, (out_cfg.global_subdir, out_cfg.manual_subdir, out_cfg.recolor_subdir, out_cfg.reimage_subdir))
+        if issue:
+            raise ValueError(issue)
+        jp_files = sorted(require_name_textures(jp_dir).items())
+
         work_dir = config.work_path
         reports_dir = work_dir / "reports"
         staged_exact_root = work_dir / "Staged_Exact_Match"
@@ -526,14 +532,6 @@ class NameTextureModule(TextureModule):
         templates_by_char = build_template_index(active_by_id, db_records)
         calibration = calibrate_recolor_profile(templates_by_char)
         va_map = load_va_translation_map(resolved["va_dict"])
-
-        jp_files: list[tuple[int, Path]] = []
-        for path in sorted(jp_dir.iterdir()):
-            if not path.is_file():
-                continue
-            tex_id = parse_texture_id(path.name)
-            if tex_id is not None:
-                jp_files.append((tex_id, path))
 
         jp_hash_groups: dict[str, list[int]] = defaultdict(list)
         jp_meta_cache: dict[int, tuple[int, int, str, str]] = {}
@@ -1197,11 +1195,8 @@ class NameTextureModule(TextureModule):
 
         jp_dims_by_id: dict[int, tuple[int, int]] = {}
         if jp_dir is not None and jp_dir.is_dir():
-            for jp_path in jp_dir.iterdir():
-                if jp_path.is_file():
-                    tid = parse_texture_id(jp_path.name)
-                    if tid is not None:
-                        jp_dims_by_id[tid] = read_png_dimensions(jp_path)
+            for tid, jp_path in require_name_textures(jp_dir).items():
+                jp_dims_by_id[tid] = read_png_dimensions(jp_path)
 
         result = PromoteResult()
         claimed_ids = set(active_by_id.keys())
