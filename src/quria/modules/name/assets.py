@@ -11,6 +11,7 @@ from typing import Iterable, Optional
 from quria.core.database import STYLE_GOLDEN, STYLE_PINK, STYLE_UNKNOWN, UnitRecord
 from quria.core.guards import sha256_file
 from quria.core.name_resolver import voices_conflict
+from quria.core.name_paths import discover_name_textures
 from quria.core.recolor import classify_png_palette, read_png_dimensions
 from quria.modules.name.identity import sanitize_folder_name
 
@@ -129,9 +130,48 @@ def scan_en_name_tree(
     return active_by_id, excluded_ids, preferred_folder_map, collab_texture_ids
 
 
+def global_reference_path(config) -> Optional[Path]:
+    """The user selects the shared EN datamine unit root, or a standalone Name root."""
+    root = config.resolve_path(config.sources.global_datamine_root)
+    if root is None:
+        return None
+    if (root / "name").is_dir():
+        return root / "name"
+    if (root / "a" / "unit").is_dir():
+        return root / "a" / "unit" / "name"
+    return root
+
+
+def select_global_references(config, active_by_id: dict[int, list[AssetInfo]]) -> tuple[dict[int, list[AssetInfo]], str]:
+    """Use external originals exclusively when any matching Name files exist.
+
+    Only when the external source is absent/empty, use repository Global (legacy
+    Crunchyroll included). Never fill holes from modified/generated assets.
+    """
+    path = global_reference_path(config)
+    if path is not None and path.is_dir():
+        files = discover_name_textures(path)
+        if files:
+            refs = {}
+            for tid, png in files.items():
+                w, h = read_png_dimensions(png)
+                palette, pink, gold = classify_png_palette(png)
+                refs[tid] = [AssetInfo(tid, png, png.relative_to(path).as_posix(),
+                                       w, h, sha256_file(png), palette, pink, gold,
+                                       "Global", "", False)]
+            return refs, "EXTERNAL_GLOBAL"
+    refs = {}
+    for tid, assets in active_by_id.items():
+        official = [asset for asset in assets if asset.provenance == "Global"]
+        if official:
+            refs[tid] = official
+    return refs, "REPO_GLOBAL_FALLBACK"
+
+
 def build_template_index(
     active_by_id: dict[int, list[AssetInfo]],
     db_records: dict[int, UnitRecord],
+    *, observed_palette: bool = False,
 ) -> dict[str, dict[str, list[AssetInfo]]]:
     """Index existing EN assets by (character_key -> style -> [AssetInfo])."""
     index: dict[str, dict[str, list[AssetInfo]]] = defaultdict(lambda: defaultdict(list))
@@ -140,8 +180,8 @@ def build_template_index(
         if record is None or record.mapping_status != "MAPPED":
             continue
         for asset in assets:
-            style = record.target_style
-            if style not in (STYLE_PINK, STYLE_GOLDEN):
+            style = asset.palette if observed_palette else record.target_style
+            if not observed_palette and style not in (STYLE_PINK, STYLE_GOLDEN):
                 style = asset.palette if asset.palette in (STYLE_PINK, STYLE_GOLDEN) else STYLE_UNKNOWN
             if style in (STYLE_PINK, STYLE_GOLDEN):
                 index[record.character_key][style].append(asset)
@@ -167,6 +207,7 @@ def filter_voice_compatible_templates(
 def pick_best_template(
     candidates: list[AssetInfo],
     expected_size: tuple[int, int],
+    *, preferred_id: Optional[int] = None,
 ) -> tuple[Optional[AssetInfo], Optional[AssetInfo]]:
     """Select the highest-priority EN template matching dimensions, plus any mismatched fallback.
 
@@ -180,7 +221,7 @@ def pick_best_template(
         "Root": 4,
         "ExcludedIncluded": 5,
     }
-    ordered = sorted(candidates, key=lambda a: (priority.get(a.provenance, 9), a.texture_id))
+    ordered = sorted(candidates, key=lambda a: (priority.get(a.provenance, 9), a.texture_id != preferred_id, a.texture_id))
     for asset in ordered:
         if (asset.width, asset.height) == expected_size:
             return asset, None
