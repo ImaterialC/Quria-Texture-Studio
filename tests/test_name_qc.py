@@ -68,6 +68,44 @@ class TestNameQc(unittest.TestCase):
         with self.assertRaises(ValueError):
             set_qc_selection(self.config, 1058, "DELETE_OFFICIAL")
 
+    def test_wrong_serif_or_provenance_root_and_empty_qc_are_rejected(self) -> None:
+        resolved = self.module._resolve_inputs(self.config, allow_network=False)
+        with self.assertRaisesRegex(ValueError, "No matching official"):
+            build_name_qc(self.config, resolved, texture_ids={999999})
+        wrong = self.root / "Alpha/Serif/Crunchyroll"
+        wrong.mkdir(parents=True)
+        self.config.outputs.active_en_dir = str(wrong)
+        self.assertFalse(self.module.preflight(self.config).ok)
+        with self.assertRaisesRegex(ValueError, "Serif"):
+            build_name_qc(self.config, resolved)
+
+    def test_nested_jp_source_works_in_run_preview_and_validation(self) -> None:
+        jp_root = Path(self.config.sources.jp_textures.local_path)
+        nested = jp_root / "nested"
+        nested.mkdir()
+        for path in jp_root.glob("*.png"):
+            path.rename(nested / path.name)
+        self.assertTrue(self.module.preflight(self.config).ok)
+        result = self.module.run(self.config, apply_stage=True, recolor=True,
+                                 render_drafts=True, allow_network=False)
+        self.assertGreater(len(result.decisions), 0)
+        preview = self.module.build_previews(self.config, embed_images=False, allow_network=False)
+        self.assertGreater(preview["jp_ref_copied"], 0)
+        self.module.validate(self.config, check_git_clean=False, allow_network=False)
+
+    def test_empty_jp_source_cannot_generate_empty_gallery(self) -> None:
+        empty = self.root / "empty_jp"
+        empty.mkdir()
+        self.config.sources.jp_textures.local_path = str(empty)
+        self.assertFalse(self.module.preflight(self.config).ok)
+        with self.assertRaisesRegex(ValueError, "No chara_name"):
+            self.module.run(self.config, allow_network=False)
+        reports = self.config.work_path / "reports"
+        reports.mkdir(parents=True, exist_ok=True)
+        (reports / "manifest.csv").write_text("texture_id,filename\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "0 assets"):
+            self.module.build_previews(self.config, allow_network=False)
+
     def test_cli_qc_with_ids(self) -> None:
         from quria.core.config import save_config
         cfg_path = self.root / "config.json"
