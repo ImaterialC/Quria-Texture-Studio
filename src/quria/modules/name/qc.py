@@ -127,7 +127,7 @@ h1{color:#f4d189;margin:0}p{color:#b5bfd0}
 input,button,select{background:#202b3c;color:#f0f4fb;border:1px solid #536079;border-radius:7px;padding:9px}
 input{width:min(460px,95%)}button{cursor:pointer;background:#493b20;border-color:#92713c}
 #count{color:#f4d189}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,570px),1fr));gap:18px}
-.card{background:#1c2533;border:1px solid #35445e;border-radius:12px;padding:14px}
+.card[hidden]{display:none}.card{background:#1c2533;border:1px solid #35445e;border-radius:12px;padding:14px}
 .card-header{display:flex;justify-content:space-between;gap:12px}.status{font-size:12px;color:#f4d189}
 .meta{margin:8px 0 14px;color:#b9c5d7;font-size:13px}
 .pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
