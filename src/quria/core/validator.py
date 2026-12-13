@@ -12,6 +12,7 @@ from typing import Iterable, Optional
 from PIL import Image
 
 from quria.core.guards import ProtectedFolderGuard, sha256_file
+from quria.core.name_paths import require_name_textures
 from quria.core.name_resolver import contains_japanese_script, normalize_voice_jp
 
 
@@ -200,6 +201,7 @@ def verify_staged_exact(
     rows: list[dict[str, str]],
 ) -> tuple[int, int]:
     """Verify Staged_Exact_Match/ PNGs match JP dimensions and source EN template (or padded center)."""
+    jp_sources = {path.name.casefold(): path for path in require_name_textures(jp_dir).values()}
     exact_root = (work_dir / "Staged_Exact_Match").resolve()
     exact_rows = [row for row in rows if row.get("bucket") == "EXACT_MATCH" and _is_truthy(row.get("applied"))]
     expected_paths: set[Path] = set()
@@ -209,7 +211,7 @@ def verify_staged_exact(
         filename = row.get("filename", "")
         staged = Path(row.get("output_path", "")).resolve()
         source_en = Path(row.get("source_en_path", "")).resolve()
-        jp = jp_dir / filename
+        jp = jp_sources.get(filename.casefold(), jp_dir / filename)
         if exact_root not in staged.parents:
             raise RuntimeError(f"Staged exact-match output is not under Staged_Exact_Match/: {staged}")
         if not staged.is_file() or not source_en.is_file() or not jp.is_file():
@@ -256,6 +258,7 @@ def verify_recolors(
     rows: list[dict[str, str]],
 ) -> tuple[int, int]:
     """Verify staged Needs_Review_Recolored/ PNGs preserve alpha & dimensions."""
+    jp_sources = {path.name.casefold(): path for path in require_name_textures(jp_dir).values()}
     recolor_root = (work_dir / "Needs_Review_Recolored").resolve()
     recolor_rows = [row for row in rows if row.get("bucket") == "NEEDS_RECOLOR" and _is_truthy(row.get("recolored"))]
     expected_paths: set[Path] = set()
@@ -265,7 +268,7 @@ def verify_recolors(
         filename = row.get("filename", "")
         staged = Path(row.get("output_path", "")).resolve()
         source_en = Path(row.get("source_en_path", "")).resolve()
-        jp = jp_dir / filename
+        jp = jp_sources.get(filename.casefold(), jp_dir / filename)
         if recolor_root not in staged.parents:
             raise RuntimeError(f"Recolored output is not staged under Needs_Review_Recolored/: {staged}")
         if not staged.is_file() or not source_en.is_file() or not jp.is_file():
@@ -320,7 +323,7 @@ def verify_missing_masters(
     for row in missing_rows:
         filename = row.get("filename", "")
         copied = Path(row.get("missing_master_path", "")).resolve()
-        jp = jp_dir / filename
+        jp = jp_sources.get(filename.casefold(), jp_dir / filename)
         if missing_root not in copied.parents:
             raise RuntimeError(f"Missing-master copy is not under reports/Missing_Masters/: {copied}")
         if not copied.is_file() or not jp.is_file():
@@ -346,6 +349,8 @@ def verify_draft_rendered(
     excluded_draft_ids: Iterable[int] = DEFAULT_HARD_EXCLUDED_DRAFT_IDS,
 ) -> int:
     """Verify Draft_Rendered/ PNGs: zero-clipping, non-empty alpha, Karin 1185 absent, zero raw JP text."""
+    jp_sources = {path.name.casefold(): path for path in require_name_textures(jp_dir).values()}
+    jp_sources = {path.name.casefold(): path for path in require_name_textures(jp_dir).values()}
     draft_root = (work_dir / "reports/Draft_Rendered").resolve()
     excluded_set = frozenset(int(i) for i in excluded_draft_ids)
     expected_paths: set[Path] = set()
@@ -368,7 +373,7 @@ def verify_draft_rendered(
 
         filename = row.get("filename", "")
         draft_path = Path(row.get("output_path", "")).resolve()
-        jp = jp_dir / filename
+        jp = jp_sources.get(filename.casefold(), jp_dir / filename)
         if draft_root not in draft_path.parents:
             raise RuntimeError(f"Draft output is not under reports/Draft_Rendered/: {draft_path}")
         if not draft_path.is_file() or not jp.is_file():
@@ -423,6 +428,8 @@ def validate_name_run(
         raise FileNotFoundError(f"Missing pipeline manifest: {manifest_path}")
 
     rows = read_manifest(manifest_path)
+    if not rows:
+        raise ValueError("Name manifest contains 0 assets; run the pipeline with a valid JP Name source.")
     counts = Counter(row.get("bucket", "") for row in rows)
 
     if check_git_clean:
