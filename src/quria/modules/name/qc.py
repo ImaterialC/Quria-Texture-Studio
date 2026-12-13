@@ -243,7 +243,7 @@ def build_name_qc(
             status = "UNMAPPED_NAME"
         elif record.target_style not in (STYLE_GOLDEN, STYLE_PINK):
             status = "UNSUPPORTED_STYLE"
-        elif not va or contains_japanese_script(va):
+        elif not va or contains_japanese_script(va.replace("・", "").replace("･", "")):
             status = "UNMAPPED_VA"
         candidate = render_root / asset.path.name
         if status == "RENDERED":
