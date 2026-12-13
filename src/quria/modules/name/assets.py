@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from quria.core.database import STYLE_GOLDEN, STYLE_PINK, STYLE_UNKNOWN, UnitRecord
-from quria.core.guards import sha256_file
+from quria.core.guards import ProtectedPathError, sha256_file
 from quria.core.name_resolver import voices_conflict
 from quria.core.name_paths import discover_name_textures
 from quria.core.recolor import classify_png_palette, read_png_dimensions
@@ -132,14 +132,22 @@ def scan_en_name_tree(
 
 def global_reference_path(config) -> Optional[Path]:
     """The user selects the shared EN datamine unit root, or a standalone Name root."""
-    root = config.resolve_path(config.sources.global_datamine_root)
-    if root is None:
-        return None
-    if (root / "name").is_dir():
-        return root / "name"
-    if (root / "a" / "unit").is_dir():
-        return root / "a" / "unit" / "name"
-    return root
+    return config.global_name_reference_path
+
+
+def assert_reference_isolated(config) -> None:
+    """Protect external originals and the active Name tree against staging writes."""
+    external = config.resolve_path(config.sources.global_datamine_root)
+    active = config.active_en_path_for("name")
+    work = config.work_path_for("name").resolve()
+    def overlaps(left, right):
+        return left is not None and right is not None and (
+            left == right or left in right.parents or right in left.parents
+        )
+    if overlaps(active, work):
+        raise ProtectedPathError("Name staging must be separate from the active EN Name tree.")
+    if overlaps(external, work) or overlaps(external, active):
+        raise ProtectedPathError("Global original source must be separate from EN destination and staging.")
 
 
 def select_global_references(config, active_by_id: dict[int, list[AssetInfo]]) -> tuple[dict[int, list[AssetInfo]], str]:
@@ -160,12 +168,16 @@ def select_global_references(config, active_by_id: dict[int, list[AssetInfo]]) -
                                        w, h, sha256_file(png), palette, pink, gold,
                                        "Global", "", False)]
             return refs, "EXTERNAL_GLOBAL"
-    refs = {}
-    for tid, assets in active_by_id.items():
-        official = [asset for asset in assets if asset.provenance == "Global"]
-        if official:
-            refs[tid] = official
-    return refs, "REPO_GLOBAL_FALLBACK"
+    for folder in (config.outputs.global_subdir, "Crunchyroll"):
+        refs = {}
+        for tid, assets in active_by_id.items():
+            official = [asset for asset in assets if asset.provenance == "Global"
+                        and asset.relative_path.split("/", 1)[0].casefold() == folder.casefold()]
+            if official:
+                refs[tid] = official
+        if refs:
+            return refs, "REPO_GLOBAL_FALLBACK"
+    return {}, "REPO_GLOBAL_FALLBACK"
 
 
 def build_template_index(

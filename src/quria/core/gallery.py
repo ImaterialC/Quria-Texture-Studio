@@ -179,7 +179,7 @@ def render_gallery_html(
             f"""
             <article class="card" data-bucket="{html.escape(bucket)}" data-padded="{'1' if padded else '0'}" data-draft="{'1' if draft_rendered else '0'}" data-unmapped="{'1' if is_unmapped else '0'}" data-search="{html.escape(search_text)}">
               <header>
-                <span class="badge {html.escape(bucket)}">{html.escape(bucket)}</span>
+                <span class="badge {html.escape(bucket)}">{html.escape("NONE" if bucket == "SPECIAL_STYLE_REVIEW" else bucket)}</span>
                 {unmapped_pill}
                 <strong>{html.escape(texture_id)}</strong> &mdash; {html.escape(title_text)}
               </header>
@@ -272,7 +272,7 @@ def render_gallery_html(
     <button data-filter="DRAFT_RENDERED">Draft Rendered ({draft_total})</button>
     <button data-filter="MISSING_MASTER">Missing Master ({counts['MISSING_MASTER']})</button>
     <button data-filter="UNMAPPED_JP">Unmapped JP ({unmapped_total})</button>
-    <button data-filter="SPECIAL_STYLE_REVIEW">Special Review ({counts['SPECIAL_STYLE_REVIEW']})</button>
+    <button data-filter="SPECIAL_STYLE_REVIEW">None / skipped ({counts['SPECIAL_STYLE_REVIEW']})</button>
     <button data-filter="EXISTING">Existing ({counts['EXISTING']})</button>
     <input id="search" type="search" placeholder="Filter by ID, EN/JP name, VA, or folder...">
   </div>

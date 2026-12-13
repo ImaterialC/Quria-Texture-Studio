@@ -77,6 +77,7 @@ from quria.modules.name.assets import (
     pick_best_template,
     scan_en_name_tree,
     select_global_references,
+    assert_reference_isolated,
 )
 from quria.modules.name.identity import format_draft_display_name, make_identity_resolver
 
@@ -301,6 +302,8 @@ def _write_reports(
         f"- Detected DB Schema: `{schema_info.schema_kind}`",
         f"- Pillow available: `{PIL_AVAILABLE}`",
         f"- Total JP datamined textures scanned: **{len(decisions)}**",
+        f"- Active EN already installed: **{sum(d.active_en_path is not None for d in decisions)}**",
+        f"- Reference provenance: **{', '.join(sorted({d.reference_origin for d in decisions if d.reference_origin})) or 'none'}**",
         (
             f"- Recolor 2D `(V, S)` LUT (`{calibration.v_bins}x{calibration.s_bins}`): "
             f"**{calibration.aligned_pair_count}/{calibration.pair_count}** pixel-aligned `Global/` pairs "
@@ -409,6 +412,7 @@ class NameTextureModule(TextureModule):
         *,
         require_jp: bool = True,
     ) -> dict[str, Optional[Path]]:
+        assert_reference_isolated(config)
         work_dir = config.work_path_for("name")
         fetcher = AssetFetcher(cache_dir=work_dir / "cache")
         base_dir = config.base_dir
@@ -466,13 +470,6 @@ class NameTextureModule(TextureModule):
         )
         pre_snapshots = guard.capture_protected_snapshots()
 
-        external_root = config.resolve_path(config.sources.global_datamine_root)
-        work_root = config.work_path_for("name").resolve()
-        if external_root is not None and (
-            external_root == work_root or external_root in work_root.parents or work_root in external_root.parents
-            or external_root == en_dir or external_root in en_dir.parents or en_dir in external_root.parents
-        ):
-            raise ProtectedPathError("Global original source must be separate from EN destination and staging.")
         resolved = self._resolve_inputs(config, allow_network=allow_network)
         master_db = resolved["master_db"]
         jp_dir = resolved["jp_dir"]
@@ -515,9 +512,9 @@ class NameTextureModule(TextureModule):
         # Clean staging/report directories inside work_dir (NEVER touching active_en_dir)
         for p in (staged_exact_root, recolor_root, missing_masters_root, draft_root):
             guard.assert_run_writable(p)
-        if apply_stage:
+        if apply_stage or config.reference_audit:
             _clean_directory(staged_exact_root)
-        if recolor:
+        if recolor or config.reference_audit:
             _clean_directory(recolor_root)
         _clean_directory(missing_masters_root)
         _clean_directory(draft_root)
@@ -547,10 +544,9 @@ class NameTextureModule(TextureModule):
             identity_fn=identity_fn,
         )
         reference_by_id, reference_origin = select_global_references(config, active_by_id)
-        # Preserve legacy incremental behavior when no independent source is configured.
-        use_global_only = config.reference_audit or bool(config.sources.global_datamine_root.strip())
-        template_assets = reference_by_id if use_global_only else active_by_id
-        templates_by_char = build_template_index(template_assets, db_records, observed_palette=use_global_only)
+        # Use original Global (or repository Global fallback) rather than generated/manual assets.
+        use_global_only = True
+        templates_by_char = build_template_index(reference_by_id, db_records, observed_palette=True)
         calibration = calibrate_recolor_profile(templates_by_char)
         va_map = load_va_translation_map(resolved["va_dict"])
 
@@ -1127,9 +1123,11 @@ class NameTextureModule(TextureModule):
             decision.active_en_path = installed[0].path if installed else None
             decision.reference_origin = (
                 "ACTIVE_EN" if decision.bucket == BUCKET_EXISTING
-                else reference_origin if use_global_only else "LEGACY_ACTIVE_TEMPLATES"
+                else reference_origin
             )
-            if config.reference_audit:
+            if decision.bucket == BUCKET_SPECIAL_STYLE:
+                decision.reason = "NONE — no automatic generation. " + decision.reason
+            if decision.bucket != BUCKET_EXISTING:
                 decision.reason += f" Reference source: {reference_origin}. Active EN: " + (
                     str(decision.active_en_path) if decision.active_en_path else "not installed"
                 )
@@ -1253,7 +1251,13 @@ class NameTextureModule(TextureModule):
             (draft_src, reimage_root, False, result.promoted_reimage),
         ]
 
+        external = config.resolve_path(config.sources.global_datamine_root)
         for src_dir, dest_root, is_global_add_only, bucket_list in stages:
+            src_resolved = src_dir.resolve()
+            if external is not None and (
+                external == src_resolved or external in src_resolved.parents or src_resolved in external.parents
+            ):
+                raise ProtectedPathError("Original Global assets must not be used as promotion staging.")
             if not src_dir.exists():
                 continue
             for png_path in sorted(src_dir.rglob("*.png")):
@@ -1288,7 +1292,8 @@ class NameTextureModule(TextureModule):
                     (record, dest_path if apply_changes else png_path, dims, dest_root, is_global_add_only)
                 )
 
-        if fan_out and jp_dims_by_id:
+        # Audit classifies every ID; never fan out to unreviewed or NONE IDs.
+        if fan_out and jp_dims_by_id and not config.reference_audit:
             for master_rec, master_path, master_dims, dest_root, is_global_add_only in fan_out_masters:
                 for alt_id, alt_dims in sorted(jp_dims_by_id.items()):
                     if alt_id in claimed_ids:
@@ -1327,6 +1332,7 @@ class NameTextureModule(TextureModule):
         move_file: bool = False,
     ) -> Path:
         """Promote a single reviewed staged asset directly from GUI preview pane."""
+        assert_reference_isolated(config)
         en_dir = config.active_en_path_for("name")
         if en_dir is None or not en_dir.is_dir():
             raise FileNotFoundError(f"Active EN directory not found: {en_dir}")
@@ -1336,6 +1342,8 @@ class NameTextureModule(TextureModule):
         if decision.output_path is None or not decision.output_path.is_file():
             raise FileNotFoundError(f"No staged output file exists for ID {decision.texture_id}.")
 
+        if config.work_path_for("name").resolve() not in decision.output_path.resolve().parents:
+            raise ProtectedPathError("Only generated staging files can be promoted.")
         out_cfg = config.outputs
         guard = ProtectedFolderGuard(
             en_dir, global_subdir=out_cfg.global_subdir, manual_subdir=out_cfg.manual_subdir
@@ -1364,6 +1372,7 @@ class NameTextureModule(TextureModule):
 
     def reject_staged(self, config: QuriaConfig, staged_path: Path) -> None:
         """Remove a staged file from work_dir after rejecting it in review (protected folders blocked)."""
+        assert_reference_isolated(config)
         en_dir = config.active_en_path_for("name")
         if en_dir is not None:
             guard = ProtectedFolderGuard(

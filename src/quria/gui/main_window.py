@@ -12,6 +12,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFrame,
     QGroupBox,
@@ -179,6 +180,8 @@ class QuriaMainWindow(QMainWindow):
         src_l = QVBoxLayout(src_group)
         self.row_master_db = SourcePickerRow("Master DB (SQLite)", file_filter="SQLite DB (*.db *.sqlite *.sqlite3);;All (*.*)")
         self.row_jp_dir = SourcePickerRow("Datamine root (JP)", is_dir=True)
+        self.row_global_datamine = SourcePickerRow("Global original (EN)", is_dir=True, show_cdn=False)
+        self.row_global_datamine.local_edit.setPlaceholderText("Optional: en_texture/unit")
         self.row_name_dict = SourcePickerRow("1_Names.txt Dictionary", file_filter="Text Files (*.txt);;All (*.*)")
         self.row_va_dict = SourcePickerRow("2_Voice Actress.txt Dictionary", file_filter="Text Files (*.txt);;All (*.*)")
         self.row_unit_fb = SourcePickerRow("unit_names.txt Fallback", file_filter="Text Files (*.txt);;All (*.*)")
@@ -187,6 +190,7 @@ class QuriaMainWindow(QMainWindow):
         for row in (
             self.row_master_db,
             self.row_jp_dir,
+            self.row_global_datamine,
             self.row_name_dict,
             self.row_va_dict,
             self.row_unit_fb,
@@ -338,6 +342,20 @@ class QuriaMainWindow(QMainWindow):
             actions.addWidget(btn, index // 4, index % 4)
         layout.addLayout(actions)
 
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel("Classification:"))
+        self.reference_mode_combo = QComboBox()
+        self.reference_mode_combo.addItem("Auto (Global source)", "auto")
+        self.reference_mode_combo.addItem("Reference audit (all IDs)", "reference")
+        self.reference_mode_combo.addItem("Incremental (missing only)", "incremental")
+        self.reference_mode_combo.setToolTip("Reference audit classifies all JP IDs; Existing is only used in incremental mode.")
+        self.reference_mode_combo.currentIndexChanged.connect(self._on_config_edited)
+        mode_row.addWidget(self.reference_mode_combo)
+        self.reference_status_lbl = QLabel("")
+        self.reference_status_lbl.setWordWrap(True)
+        mode_row.addWidget(self.reference_status_lbl, 1)
+        layout.addLayout(mode_row)
+
         # Triage Summary Badges + Search
         badges_row = QGridLayout()
         self.badge_buttons: dict[str, SummaryBadgeButton] = {}
@@ -348,7 +366,7 @@ class QuriaMainWindow(QMainWindow):
             ("DRAFT_RENDERED", "Drafts"),
             (BUCKET_MISSING_MASTER, "Missing Master"),
             ("UNMAPPED_JP", "Unmapped JP"),
-            (BUCKET_SPECIAL_STYLE, "Special Review"),
+            (BUCKET_SPECIAL_STYLE, "None / skipped"),
             (BUCKET_EXISTING, "Existing"),
         ):
             btn = SummaryBadgeButton(key, label, self._set_bucket_filter)
@@ -366,9 +384,9 @@ class QuriaMainWindow(QMainWindow):
         # Vertical Splitter: Triage Table | Live Checkerboard Side-by-Side Preview
         vsplit = QSplitter(Qt.Orientation.Vertical)
 
-        self.table = QTableWidget(0, 8)
+        self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
-            ["ID", "Bucket", "EN Name", "JP Name", "Style", "Size", "VA (EN)", "Folder"]
+            ["ID", "Recipe", "EN Name", "JP Name", "Style", "Size", "VA (EN)", "Folder", "Active EN"]
         )
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -448,8 +466,8 @@ class QuriaMainWindow(QMainWindow):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(12, 10, 12, 10)
         notice = QLabel(
-            "QC renders a fresh Name + VA for existing Crunchyroll/Global PNG IDs, "
-            "even when the normal pipeline categorizes them as EXISTING. "
+            "QC renders a fresh Name + VA for original Global datamine IDs, "
+            "or repository Global assets when the original source is empty. "
             "QC needs the Name EN root, master.db and dictionaries; JP textures are not required. "
             "No source files are deleted or replaced."
         )
@@ -662,6 +680,11 @@ class QuriaMainWindow(QMainWindow):
         opt = self.config.options
         self.row_master_db.set_values(s.master_db.local_path, s.master_db.cdn_url)
         self.row_jp_dir.set_values(s.jp_textures.local_path, s.jp_textures.cdn_url)
+        self.row_global_datamine.set_values(s.global_datamine_root)
+        self.reference_mode_combo.blockSignals(True)
+        mode_index = self.reference_mode_combo.findData(opt.reference_mode)
+        self.reference_mode_combo.setCurrentIndex(max(0, mode_index))
+        self.reference_mode_combo.blockSignals(False)
         self.row_name_dict.set_values(s.name_dictionary.local_path, s.name_dictionary.cdn_url)
         self.row_va_dict.set_values(s.va_dictionary.local_path, s.va_dictionary.cdn_url)
         self.row_unit_fb.set_values(s.unit_names_fallback.local_path, s.unit_names_fallback.cdn_url)
@@ -678,6 +701,8 @@ class QuriaMainWindow(QMainWindow):
         s.master_db.cdn_url = self.row_master_db.cdn_value()
         s.jp_textures.local_path = self.row_jp_dir.local_value()
         s.jp_textures.cdn_url = self.row_jp_dir.cdn_value()
+        s.global_datamine_root = self.row_global_datamine.local_value()
+        self.config.options.reference_mode = self.reference_mode_combo.currentData() or "auto"
         s.name_dictionary.local_path = self.row_name_dict.local_value()
         s.name_dictionary.cdn_url = self.row_name_dict.cdn_value()
         s.va_dictionary.local_path = self.row_va_dict.local_value()
@@ -713,6 +738,7 @@ class QuriaMainWindow(QMainWindow):
         mapping = {
             "master_db": self.row_master_db,
             "jp_textures": self.row_jp_dir,
+            "global_datamine_root": self.row_global_datamine,
             "name_dictionary": self.row_name_dict,
             "va_dictionary": self.row_va_dict,
             "unit_names_fallback": self.row_unit_fb,
@@ -726,6 +752,12 @@ class QuriaMainWindow(QMainWindow):
             if item is not None:
                 widget.set_status(item.status, item.detail)
 
+        if "global_datamine_root" in by_key:
+            item = by_key["global_datamine_root"]
+            mode = "Reference audit" if self.config.reference_audit else "Incremental"
+            source = "External Global originals" if item.status == "OK" else "Repository Global fallback (may be edited)"
+            self.reference_status_lbl.setText(f"{mode} | {source}")
+            self.reference_status_lbl.setToolTip(item.detail)
         if "global_guard" in by_key:
             self.lock_global_lbl.setText(f"🔒 {by_key['global_guard'].label} — {by_key['global_guard'].detail}")
         if "manual_guard" in by_key:
@@ -1015,16 +1047,19 @@ class QuriaMainWindow(QMainWindow):
             en_disp = dec.unit_name or (f"(UNMAPPED: {dec.unit_name_jp})" if dec.unit_name_jp else "(Unmapped)")
             vals = [
                 str(dec.texture_id),
-                dec.bucket,
+                "NONE" if dec.bucket == BUCKET_SPECIAL_STYLE else dec.bucket,
                 en_disp,
                 dec.unit_name_jp,
                 dec.target_style,
                 dec.jp_dimensions,
                 dec.voice_en,
                 dec.folder_name,
+                "Present" if dec.active_en_path else "Missing",
             ]
             for col_idx, val in enumerate(vals):
                 item = QTableWidgetItem(val)
+                if col_idx == 8 and dec.active_en_path:
+                    item.setToolTip(str(dec.active_en_path))
                 self.table.setItem(row_idx, col_idx, item)
 
     def _selected_decision(self) -> Optional[TriageDecision]:
@@ -1064,7 +1099,9 @@ class QuriaMainWindow(QMainWindow):
             self.btn_approve_one.setText("Approve & Promote Selected")
             can_approve = False
 
-        self.btn_approve_one.setEnabled(can_approve)
+        if dec.active_en_path:
+            self.btn_approve_one.setText("Already installed (review only)")
+        self.btn_approve_one.setEnabled(can_approve and not dec.active_en_path)
         self.btn_reject_one.setEnabled(bool(dec.output_path and dec.output_path.is_file()))
         self.btn_add_override.setEnabled(dec.mapping_status == "UNMAPPED_JP_NAME" or bool(dec.unit_name_jp))
 

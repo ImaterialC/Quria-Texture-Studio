@@ -28,7 +28,8 @@
       "prefer": "local_then_cdn"
     },
     "name_overrides": "name_overrides.json",
-    "font_path": ""
+    "font_path": "",
+    "global_datamine_root": ""
   },
   "outputs": {
     "active_en_dir": "",
@@ -50,6 +51,7 @@
       "New folder",
       "[Dump]",
       "Template"
-    ]
+    ],
+    "reference_mode": "auto"
   }
 }

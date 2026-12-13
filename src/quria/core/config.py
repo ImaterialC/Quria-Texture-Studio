@@ -124,6 +124,18 @@ class QuriaConfig:
         return replace(spec, local_path=str(resolve_jp_module(local, module_id)))
 
     @property
+    def global_name_reference_path(self) -> Optional[Path]:
+        """Resolve an original EN unit root or standalone Name folder."""
+        root = self.resolve_path(self.sources.global_datamine_root)
+        if root is None:
+            return None
+        if (root / "name").is_dir():
+            return root / "name"
+        if (root / "a" / "unit").is_dir():
+            return root / "a" / "unit" / "name"
+        return root
+
+    @property
     def reference_audit(self) -> bool:
         mode = self.options.reference_mode
         return mode == "reference" or (mode == "auto" and bool(self.sources.global_datamine_root.strip()))
@@ -417,13 +429,16 @@ def run_preflight(config: QuriaConfig, *, module_id: Optional[str] = None) -> Pr
             )
 
     if module == "name":
-        root = config.resolve_path(config.sources.global_datamine_root)
+        root = config.global_name_reference_path
+        has_name = root is not None and root.is_dir() and any(
+            p.is_file() and NAME_RE.fullmatch(p.name) for p in root.rglob("*")
+        )
         items.append(PreflightItem(
             "global_datamine_root", "Original Global Datamine",
-            "OK" if root is not None and root.is_dir() else "WARNING",
-            f"External reference root: {root}; empty module uses repository Global fallback."
-            if root is not None and root.is_dir() else
-            "No available external Global root; repository Global/ (or legacy Crunchyroll/) is the fallback.",
+            "OK" if has_name else "WARNING",
+            f"External original Name reference: {root}" if has_name else
+            f"No external Name assets in {root or '(not configured)'}; using repository Global/ fallback "
+            "(legacy Crunchyroll/ only if Global/ is empty).",
             str(root or ""), required=False,
         ))
     ovr = config.name_overrides_path

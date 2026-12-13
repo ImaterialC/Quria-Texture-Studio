@@ -59,6 +59,10 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
 
     _apply_source_override(config.sources.master_db, getattr(args, "master_db", None))
     _apply_source_override(config.sources.jp_textures, getattr(args, "jp_dir", None))
+    if getattr(args, "global_datamine_root", None) is not None:
+        config.sources.global_datamine_root = args.global_datamine_root
+    if getattr(args, "reference_mode", None):
+        config.options.reference_mode = args.reference_mode
     _apply_source_override(config.sources.name_dictionary, getattr(args, "name_dict", None))
     _apply_source_override(config.sources.va_dictionary, getattr(args, "va_dict", None))
     _apply_source_override(config.sources.unit_names_fallback, getattr(args, "unit_names", None))
@@ -127,7 +131,10 @@ def build_cli_command(
         if config.outputs.work_dir:
             parts.extend(["--work-dir", config.outputs.work_dir])
 
+    if config.sources.global_datamine_root:
+        parts.extend(["--global-datamine-root", config.sources.global_datamine_root])
     if subcommand == "run":
+        parts.extend(["--reference-mode", config.options.reference_mode])
         if apply_stage:
             parts.append("--apply")
         if recolor:
@@ -157,6 +164,8 @@ def _add_common_source_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--module", type=str, default=None, help="Texture module to run (name | serif).")
     parser.add_argument("--master-db", type=str, default=None, help="Override master.db local path or CDN URL.")
     parser.add_argument("--jp-dir", type=str, default=None, help="Shared datamine root (e.g. D:/CDN), legacy module folder or CDN zip URL.")
+    parser.add_argument("--global-datamine-root", type=str, default=None, help="Read-only original Global EN datamine unit or Name folder; empty uses repository Global fallback.")
+    parser.add_argument("--reference-mode", choices=("auto", "reference", "incremental"), default=None, help="Auto audits existing IDs when Global source is configured; reference audits all; incremental skips installed IDs.")
     parser.add_argument("--active-en-dir", type=str, default=None, help="Translation repository root (e.g. D:/PriconneRe-TL), or legacy module folder.")
     parser.add_argument("--work-dir", type=str, default=None, help="Override staging & reports work folder.")
     parser.add_argument("--name-dict", type=str, default=None, help="Override 1_Names.txt local path or CDN URL.")

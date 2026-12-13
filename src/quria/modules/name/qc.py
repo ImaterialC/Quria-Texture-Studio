@@ -26,12 +26,14 @@ from quria.core.name_resolver import (
 )
 from quria.core.recolor import PIL_AVAILABLE
 from quria.core.typography import render_draft_png, resolve_draft_font
-from quria.modules.name.assets import scan_en_name_tree
+from quria.modules.name.assets import (
+    assert_reference_isolated, scan_en_name_tree, select_global_references,
+)
 from quria.modules.name.identity import format_draft_display_name, make_identity_resolver
 
 QC_FIELDS = (
     "texture_id", "filename", "unit_name", "display_name", "voice_en",
-    "target_style", "dimensions", "reference_path", "candidate_path",
+    "target_style", "dimensions", "reference_path", "reference_origin", "active_en_path", "candidate_path",
     "status", "selection",
 )
 CHOICES = ("KEEP", "PROPOSE_QURIA")
@@ -39,6 +41,7 @@ CHOICES = ("KEEP", "PROPOSE_QURIA")
 
 def _qc_root(config: QuriaConfig) -> Path:
     """Prevent a misconfigured work_dir from changing any active provenance folder."""
+    assert_reference_isolated(config)
     qc_root = (config.work_path_for("name") / "reports" / "QC").resolve()
     active = config.active_en_path_for("name")
     if active is not None:
@@ -85,6 +88,8 @@ def render_qc_html(
         status = row["status"]
         selection = choices.get(int(tex_id), row.get("selection", "KEEP"))
         search = f"{tex_id} {name} {row['voice_en']} {row['target_style']} {status}".lower()
+        origin = row.get("reference_origin", "REPO_GLOBAL_FALLBACK")
+        reference_label = "Original Global datamine" if origin == "EXTERNAL_GLOBAL" else "Repository Crunchyroll / Global (fallback; may be edited)"
         ref = Path(row["reference_path"])
         candidate = Path(row["candidate_path"]) if row["candidate_path"] else None
         reference_src = _image_source(ref, gallery_path, embed_images) if ref.is_file() else ""
@@ -108,7 +113,7 @@ def render_qc_html(
             f'<span class="status">{html.escape(status)}</span></div>'
             f'<div class="meta">VA: {html.escape(row["voice_en"] or "(missing)")} '
             f'• {html.escape(row["target_style"])} • {html.escape(row["dimensions"])}</div>'
-            f'<div class="pair"><section><h3>Crunchyroll / Global (original)</h3>'
+            f'<div class="pair"><section><h3>{html.escape(reference_label)}</h3>'
             f'<div class="image">{reference_img}</div></section>'
             f'<section><h3>Quria (new rendering)</h3><div class="image">{candidate_img}</div></section></div>'
             f'<div class="decision"><label>Decision: <select data-choice="{html.escape(tex_id)}"{disabled}>'
@@ -139,7 +144,7 @@ background-color:#202b38;background-image:linear-gradient(45deg,#364253 25%,tran
 .decision{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}
 small{color:#a9b5c8}
 </style></head><body>
-<h1>Quria Name QC</h1><p>Official Crunchyroll / Global artwork vs fresh Quria Name + VA rendering for the SAME texture ID.
+<h1>Quria Name QC</h1><p>Original Global datamine (or repository Crunchyroll / Global fallback) vs fresh Quria Name + VA rendering for the SAME texture ID.
 All choices are proposals. Export CSV for review; nothing is deleted or promoted.</p>
 <div class="toolbar"><input id="search" type="search" placeholder="Search ID, name, VA, style or status">
 <label><input id="ready" type="checkbox" style="width:auto"> Rendered only</label>
@@ -216,8 +221,9 @@ def build_name_qc(
         preferred_folder_map=preferred_folders, identity_fn=make_identity_resolver(resolver),
     )
     va_map = load_va_translation_map(resolved.get("va_dict"))
+    references, reference_origin = select_global_references(config, active)
     selected = []
-    for tex_id, assets in sorted(active.items()):
+    for tex_id, assets in sorted(references.items()):
         if texture_ids is not None and tex_id not in texture_ids:
             continue
         official = [asset for asset in assets if asset.provenance == "Global"]
@@ -226,8 +232,8 @@ def build_name_qc(
             selected.append((tex_id, official[0]))
     if not selected:
         raise ValueError(
-            f"No matching official chara_name_<id>.png assets in {en_dir / config.outputs.global_subdir} "
-            f"or {en_dir / 'Crunchyroll'}. Select Alpha/Name and clear or correct the QC ID filter."
+            f"No matching official chara_name_<id>.png assets in selected reference source "
+            f"({reference_origin}). Check the Global datamine or repository Global fallback and QC ID filter."
         )
     font = resolve_draft_font(config.font_file_path) if selected else None
     if selected and font is None:
@@ -272,6 +278,8 @@ def build_name_qc(
             "target_style": record.target_style if record else "",
             "dimensions": f"{asset.width}x{asset.height}",
             "reference_path": str(asset.path),
+            "reference_origin": reference_origin,
+            "active_en_path": str(active[tex_id][0].path) if active.get(tex_id) else "",
             "candidate_path": str(candidate) if status == "RENDERED" else "",
             "status": status,
             "selection": choices.get(tex_id, "KEEP") if status == "RENDERED" else "KEEP",
@@ -292,6 +300,7 @@ def build_name_qc(
         "total": len(rows),
         "skipped": len(rows) - count,
         "embed_images": embed_images,
+        "reference_origin": reference_origin,
     }
 
 
