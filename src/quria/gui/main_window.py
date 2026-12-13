@@ -706,7 +706,7 @@ class QuriaMainWindow(QMainWindow):
         jp_path = jp_spec.local_path or jp_spec.cdn_url or "(not configured)"
         self.resolved_paths_lbl.setText(
             f"{self.config.active_module.title()} resolved paths:\n"
-            f"JP: {jp_path}\nEN: {self.config.active_en_path or \'(not configured)\'}\n"
+            f"JP: {jp_path}\nEN: {self.config.active_en_path or '(not configured)'}\n"
             f"Work: {self.config.work_path}"
         )
 
@@ -785,7 +785,10 @@ class QuriaMainWindow(QMainWindow):
         chosen, _ = QFileDialog.getSaveFileName(self, "Save config.json", default_dest, "JSON (*.json)")
         if not chosen:
             return
+        self.config.normalize_shared_roots()
         saved = save_config(self.config, Path(chosen))
+        self._populate_fields_from_config()
+        self.refresh_preflight()
         self._refresh_cli_strip()
         self._log(f"Saved config: {saved}")
 
@@ -826,6 +829,8 @@ class QuriaMainWindow(QMainWindow):
             self.btn_export_html,
             self.btn_export_light_html,
             self.btn_qc_generate,
+            self.btn_mode_name,
+            self.btn_mode_serif,
         ):
             btn.setEnabled(enabled)
 
