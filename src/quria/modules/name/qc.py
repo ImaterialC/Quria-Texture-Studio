@@ -17,6 +17,7 @@ from quria.core.config import QuriaConfig
 from quria.core.database import STYLE_GOLDEN, STYLE_PINK, detect_known_collab_names, load_master_db
 from quria.core.gallery import _rel_url, encode_png_data_uri
 from quria.core.guards import ProtectedFolderGuard, ProtectedPathError
+from quria.core.name_paths import name_root_issue
 from quria.core.name_resolver import (
     NameResolver,
     contains_japanese_script,
@@ -176,6 +177,10 @@ def build_name_qc(
     en_dir = config.active_en_path
     if en_dir is None or not en_dir.is_dir():
         raise FileNotFoundError(f"Active EN Name directory not found: {en_dir}")
+    issue = name_root_issue(en_dir, (config.outputs.global_subdir, config.outputs.manual_subdir,
+                                     config.outputs.recolor_subdir, config.outputs.reimage_subdir))
+    if issue:
+        raise ValueError(issue)
     master_db = resolved.get("master_db")
     if master_db is None or not master_db.is_file():
         raise FileNotFoundError(f"Master DB not found: {master_db}")
@@ -219,6 +224,11 @@ def build_name_qc(
         if official:
             official.sort(key=lambda a: (not a.relative_path.casefold().startswith("crunchyroll/"), a.relative_path))
             selected.append((tex_id, official[0]))
+    if not selected:
+        raise ValueError(
+            f"No matching official chara_name_<id>.png assets in {en_dir / config.outputs.global_subdir} "
+            f"or {en_dir / 'Crunchyroll'}. Select Alpha/Name and clear or correct the QC ID filter."
+        )
     font = resolve_draft_font(config.font_file_path) if selected else None
     if selected and font is None:
         raise FileNotFoundError("No compatible bold font found for Name QC (set sources.font_path).")
