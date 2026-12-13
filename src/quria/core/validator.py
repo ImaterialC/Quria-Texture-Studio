@@ -316,6 +316,7 @@ def verify_missing_masters(
     jp_dir: Path,
     rows: list[dict[str, str]],
 ) -> int:
+    jp_sources = {path.name.casefold(): path for path in require_name_textures(jp_dir).values()}
     missing_root = (work_dir / "reports/Missing_Masters").resolve()
     missing_rows = [row for row in rows if row.get("bucket") == "MISSING_MASTER"]
     expected_paths: set[Path] = set()
@@ -349,7 +350,6 @@ def verify_draft_rendered(
     excluded_draft_ids: Iterable[int] = DEFAULT_HARD_EXCLUDED_DRAFT_IDS,
 ) -> int:
     """Verify Draft_Rendered/ PNGs: zero-clipping, non-empty alpha, Karin 1185 absent, zero raw JP text."""
-    jp_sources = {path.name.casefold(): path for path in require_name_textures(jp_dir).values()}
     jp_sources = {path.name.casefold(): path for path in require_name_textures(jp_dir).values()}
     draft_root = (work_dir / "reports/Draft_Rendered").resolve()
     excluded_set = frozenset(int(i) for i in excluded_draft_ids)
