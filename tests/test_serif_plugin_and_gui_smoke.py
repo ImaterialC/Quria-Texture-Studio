@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fixtures import populate_sample_workspace
+from fixtures import populate_sample_workspace, write_solid_rgba_png
 from quria.core.config import save_config
 from quria.modules import SerifTextureModule, create_default_registry
 
@@ -56,6 +56,18 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
         from quria.gui.main_window import QuriaMainWindow
 
         cfg = populate_sample_workspace(self.root, raw_jp_db=True, include_unmapped_jp_png=True)
+        cdn_root = self.root / "CDN"
+        jp_name = cdn_root / "a/unit/name"
+        jp_name.parent.mkdir(parents=True)
+        Path(cfg.sources.jp_textures.local_path).rename(jp_name)
+        write_solid_rgba_png(cdn_root / "a/unit/serif/chara_serif_105801_01.png", 256, 64, (255, 0, 0, 255))
+        repo_root = self.root / "PriconneRe-TL"
+        alpha = repo_root / "src/BepInEx/Translation/en/Other/Alpha"
+        alpha.mkdir(parents=True)
+        Path(cfg.outputs.active_en_dir).rename(alpha / "Name")
+        (alpha / "Serif").mkdir()
+        cfg.sources.jp_textures.local_path = str(cdn_root)
+        cfg.outputs.active_en_dir = str(repo_root)
         cfg_path = self.root / "config.json"
         save_config(cfg, cfg_path)
 
@@ -98,9 +110,17 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             window._switch_mode("serif")
             self.assertEqual(window.center_stack.currentIndex(), 1)
             self.assertIn("--module serif", window.cli_strip.text())
+            self.assertIn("Ready", window.preflight_pill.text())
+            self.assertEqual(window.row_jp_dir.local_value(), str(cdn_root))
+            self.assertEqual(window.row_en_dir.local_value(), str(repo_root))
+            self.assertIn(str(alpha / "Serif"), window.resolved_paths_lbl.text())
+            self.assertIn(str(cdn_root / "a/unit/serif"), window.resolved_paths_lbl.text())
 
             window._switch_mode("name")
             self.assertEqual(window.center_stack.currentIndex(), 0)
+            self.assertEqual(window.row_jp_dir.local_value(), str(cdn_root))
+            self.assertEqual(window.row_en_dir.local_value(), str(repo_root))
+            self.assertIn(str(alpha / "Name"), window.resolved_paths_lbl.text())
 
             # Execute synchronous Name run and populate GUI table + preview
             name_mod = window.registry.get("name")
