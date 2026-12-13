@@ -93,6 +93,7 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
     if embed_flag is not None:
         config.options.embed_gallery_images = bool(embed_flag)
 
+    config.normalize_shared_roots()
     return config
 
 
@@ -155,8 +156,8 @@ def _add_common_source_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", type=Path, default=None, help="Path to config.json.")
     parser.add_argument("--module", type=str, default=None, help="Texture module to run (name | serif).")
     parser.add_argument("--master-db", type=str, default=None, help="Override master.db local path or CDN URL.")
-    parser.add_argument("--jp-dir", type=str, default=None, help="Override JP textures local folder or CDN zip URL.")
-    parser.add_argument("--active-en-dir", type=str, default=None, help="Override active EN textures root folder.")
+    parser.add_argument("--jp-dir", type=str, default=None, help="Shared datamine root (e.g. D:/CDN), legacy module folder or CDN zip URL.")
+    parser.add_argument("--active-en-dir", type=str, default=None, help="Translation repository root (e.g. D:/PriconneRe-TL), or legacy module folder.")
     parser.add_argument("--work-dir", type=str, default=None, help="Override staging & reports work folder.")
     parser.add_argument("--name-dict", type=str, default=None, help="Override 1_Names.txt local path or CDN URL.")
     parser.add_argument("--va-dict", type=str, default=None, help="Override 2_Voice Actress.txt local path or CDN URL.")
