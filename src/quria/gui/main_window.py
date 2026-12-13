@@ -178,7 +178,7 @@ class QuriaMainWindow(QMainWindow):
         src_group = QGroupBox("Movable Sources & CDN")
         src_l = QVBoxLayout(src_group)
         self.row_master_db = SourcePickerRow("Master DB (SQLite)", file_filter="SQLite DB (*.db *.sqlite *.sqlite3);;All (*.*)")
-        self.row_jp_dir = SourcePickerRow("JP Source Textures", is_dir=True)
+        self.row_jp_dir = SourcePickerRow("Datamine root (JP)", is_dir=True)
         self.row_name_dict = SourcePickerRow("1_Names.txt Dictionary", file_filter="Text Files (*.txt);;All (*.*)")
         self.row_va_dict = SourcePickerRow("2_Voice Actress.txt Dictionary", file_filter="Text Files (*.txt);;All (*.*)")
         self.row_unit_fb = SourcePickerRow("unit_names.txt Fallback", file_filter="Text Files (*.txt);;All (*.*)")
@@ -199,12 +199,16 @@ class QuriaMainWindow(QMainWindow):
 
         out_group = QGroupBox("Outputs & Protected Folders")
         out_l = QVBoxLayout(out_group)
-        self.row_en_dir = SourcePickerRow("Active EN Textures Folder", is_dir=True, show_cdn=False)
-        self.row_work_dir = SourcePickerRow("Staging & Reports work_dir", is_dir=True, show_cdn=False)
+        self.row_en_dir = SourcePickerRow("Translation repository root", is_dir=True, show_cdn=False)
+        self.row_work_dir = SourcePickerRow("Name work dir (Serif auto)", is_dir=True, show_cdn=False)
         self.row_en_dir.changed.connect(self._on_config_edited)
         self.row_work_dir.changed.connect(self._on_config_edited)
         out_l.addWidget(self.row_en_dir)
         out_l.addWidget(self.row_work_dir)
+        self.resolved_paths_lbl = QLabel("Resolved module paths")
+        self.resolved_paths_lbl.setWordWrap(True)
+        self.resolved_paths_lbl.setStyleSheet(f"color: {COLOR_MUTED}; font-size: 11px;")
+        out_l.addWidget(self.resolved_paths_lbl)
 
         self.lock_global_lbl = QLabel("🔒 Global/ — Read-Only (run) • Add-Only (promote)")
         self.lock_global_lbl.setObjectName("LockBadge")
@@ -698,6 +702,13 @@ class QuriaMainWindow(QMainWindow):
         module = self.registry.get(self.config.active_module)
         report = module.preflight(self.config)
         by_key = {item.key: item for item in report.items}
+        jp_spec = self.config.jp_source_for(self.config.active_module)
+        jp_path = jp_spec.local_path or jp_spec.cdn_url or "(not configured)"
+        self.resolved_paths_lbl.setText(
+            f"{self.config.active_module.title()} resolved paths:\n"
+            f"JP: {jp_path}\nEN: {self.config.active_en_path or \'(not configured)\'}\n"
+            f"Work: {self.config.work_path}"
+        )
 
         mapping = {
             "master_db": self.row_master_db,
