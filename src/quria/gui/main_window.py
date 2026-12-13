@@ -304,7 +304,6 @@ class QuriaMainWindow(QMainWindow):
             self.btn_promote_all,
             self.btn_export_html,
             self.btn_export_light_html,
-            self.btn_qc_generate,
         ):
             actions.addWidget(btn)
         actions.addStretch(1)
@@ -770,6 +769,7 @@ class QuriaMainWindow(QMainWindow):
             self.btn_promote_all,
             self.btn_export_html,
             self.btn_export_light_html,
+            self.btn_qc_generate,
         ):
             btn.setEnabled(enabled)
 
