@@ -841,7 +841,7 @@ class QuriaMainWindow(QMainWindow):
             )
             QMessageBox.information(
                 self, "QC ready",
-                f"Same-ID official vs Quria HTML:\\n{result['gallery']}\\n"
+                f"Same-ID official vs Quria HTML:\n{result['gallery']}\n"
                 "Original assets were not modified.",
             )
         elif task_name == "run" and isinstance(result, RunResult):
