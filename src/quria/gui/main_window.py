@@ -218,15 +218,15 @@ class QuriaMainWindow(QMainWindow):
 
         opt_group = QGroupBox("Pipeline Options")
         opt_l = QVBoxLayout(opt_group)
-        self.chk_apply_stage = QCheckBox("Stage EXACT_MATCH (work_dir/Staged_Exact_Match/)")
+        self.chk_apply_stage = QCheckBox("Stage exact matches")
         self.chk_apply_stage.setChecked(True)
-        self.chk_recolor = QCheckBox("Generate 2D LUT Recolors (Needs_Review_Recolored/)")
+        self.chk_recolor = QCheckBox("Generate LUT recolors")
         self.chk_recolor.setChecked(True)
-        self.chk_drafts = QCheckBox("Render Round 6A Two-Line Drafts (excl. 1185)")
+        self.chk_drafts = QCheckBox("Render Name + VA drafts")
         self.chk_drafts.setChecked(True)
-        self.chk_pad = QCheckBox("Pad 256×128 → 512×128 Transparent Canvas")
+        self.chk_pad = QCheckBox("Pad 256×128 → 512×128")
         self.chk_pad.setChecked(True)
-        self.chk_embed_html = QCheckBox("Embed Base64 PNGs in gallery.html (Portable)")
+        self.chk_embed_html = QCheckBox("Embed PNGs in portable HTML")
         self.chk_embed_html.setChecked(True)
         for chk in (self.chk_apply_stage, self.chk_recolor, self.chk_drafts, self.chk_pad, self.chk_embed_html):
             chk.stateChanged.connect(self._on_config_edited)
@@ -446,6 +446,7 @@ class QuriaMainWindow(QMainWindow):
         notice = QLabel(
             "QC renders a fresh Name + VA for existing Crunchyroll/Global PNG IDs, "
             "even when the normal pipeline categorizes them as EXISTING. "
+            "QC needs the Name EN root, master.db and dictionaries; JP textures are not required. "
             "No source files are deleted or replaced."
         )
         notice.setWordWrap(True)
@@ -530,7 +531,7 @@ class QuriaMainWindow(QMainWindow):
             "name_qc",
             lambda: build_name_qc(
                 cfg,
-                module._resolve_inputs(cfg, allow_network=True),
+                module._resolve_inputs(cfg, allow_network=True, require_jp=False),
                 texture_ids=ids,
                 embed_images=embed_images,
             ),
