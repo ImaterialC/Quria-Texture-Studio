@@ -100,7 +100,7 @@ Each entry in `sources` accepts a local file/folder path, an optional `cdn_url` 
   "active_module": "name",
   "sources": {
     "master_db": { "local_path": "D:/Kyouka-Reference/sample/master.db", "cdn_url": "", "prefer": "local_then_cdn" },
-    "jp_textures": { "local_path": "D:/Misora-Reference/Datamine/name", "cdn_url": "", "prefer": "local_then_cdn" },
+    "jp_textures": { "local_path": "D:/CDN", "cdn_url": "", "prefer": "local_then_cdn" },
     "name_dictionary": { "local_path": "D:/PriconneRe-TL/src/BepInEx/Translation/en/Text/Character/1_Names.txt", "cdn_url": "", "prefer": "local_then_cdn" },
     "va_dictionary": { "local_path": "D:/PriconneRe-TL/src/BepInEx/Translation/en/Text/Character/2_Voice Actress.txt", "cdn_url": "", "prefer": "local_then_cdn" },
     "unit_names_fallback": { "local_path": "D:/PriconneRe-TL/src/BepInEx/Translation/en/Other/unit_names.txt", "cdn_url": "", "prefer": "local_then_cdn" },
@@ -108,7 +108,7 @@ Each entry in `sources` accepts a local file/folder path, an optional `cdn_url` 
     "font_path": ""
   },
   "outputs": {
-    "active_en_dir": "D:/PriconneRe-TL/src/BepInEx/Translation/en/Other/Alpha/Name",
+    "active_en_dir": "D:/PriconneRe-TL",
     "global_subdir": "Global",
     "recolor_subdir": "Re_Color",
     "reimage_subdir": "Re_Image",
@@ -125,6 +125,15 @@ Each entry in `sources` accepts a local file/folder path, an optional `cdn_url` 
   }
 }
 ```
+
+Set the **Datamine root (JP)** and **Translation repository root** once. Switching between Name and Serif resolves the module's paths automatically:
+
+| Mode | JP (standard CDN layout) | EN (relative to repository root) | Default work path |
+|---|---|---|---|
+| Name | `a/unit/name` | `src/BepInEx/Translation/en/Other/Alpha/Name` | `_work/quria_name` |
+| Serif | `a/unit/serif` | `src/BepInEx/Translation/en/Other/Alpha/Serif` | `_work/quria_serif` |
+
+The existing config keys remain compatible: `sources.jp_textures.local_path` and `outputs.active_en_dir` now accept the shared roots. Canonical legacy leaf paths are normalized in memory on load; the JSON file changes only when explicitly saved. Standalone module folders and custom datamine roots remain supported; when the standard CDN layout is absent, the module uses filename-filtered discovery. Missing canonical module folders are reported rather than silently falling back to the other module. Serif remains a scaffold on this branch until the independent Serif implementation is integrated.
 
 If any folder is moved or deleted later, Quria's preflight check highlights the exact missing path in CLI and GUI without crashing.
 

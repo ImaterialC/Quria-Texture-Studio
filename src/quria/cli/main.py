@@ -59,6 +59,10 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
 
     _apply_source_override(config.sources.master_db, getattr(args, "master_db", None))
     _apply_source_override(config.sources.jp_textures, getattr(args, "jp_dir", None))
+    if getattr(args, "global_datamine_root", None) is not None:
+        config.sources.global_datamine_root = args.global_datamine_root
+    if getattr(args, "reference_mode", None):
+        config.options.reference_mode = args.reference_mode
     _apply_source_override(config.sources.name_dictionary, getattr(args, "name_dict", None))
     _apply_source_override(config.sources.va_dictionary, getattr(args, "va_dict", None))
     _apply_source_override(config.sources.unit_names_fallback, getattr(args, "unit_names", None))
@@ -93,6 +97,7 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
     if embed_flag is not None:
         config.options.embed_gallery_images = bool(embed_flag)
 
+    config.normalize_shared_roots()
     return config
 
 
@@ -126,7 +131,10 @@ def build_cli_command(
         if config.outputs.work_dir:
             parts.extend(["--work-dir", config.outputs.work_dir])
 
+    if config.sources.global_datamine_root:
+        parts.extend(["--global-datamine-root", config.sources.global_datamine_root])
     if subcommand == "run":
+        parts.extend(["--reference-mode", config.options.reference_mode])
         if apply_stage:
             parts.append("--apply")
         if recolor:
@@ -155,8 +163,10 @@ def _add_common_source_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", type=Path, default=None, help="Path to config.json.")
     parser.add_argument("--module", type=str, default=None, help="Texture module to run (name | serif).")
     parser.add_argument("--master-db", type=str, default=None, help="Override master.db local path or CDN URL.")
-    parser.add_argument("--jp-dir", type=str, default=None, help="Override JP textures local folder or CDN zip URL.")
-    parser.add_argument("--active-en-dir", type=str, default=None, help="Override active EN textures root folder.")
+    parser.add_argument("--jp-dir", type=str, default=None, help="Shared datamine root (e.g. D:/CDN), legacy module folder or CDN zip URL.")
+    parser.add_argument("--global-datamine-root", type=str, default=None, help="Read-only original Global EN datamine unit or Name folder; empty uses repository Global fallback.")
+    parser.add_argument("--reference-mode", choices=("auto", "reference", "incremental"), default=None, help="Auto audits existing IDs when Global source is configured; reference audits all; incremental skips installed IDs.")
+    parser.add_argument("--active-en-dir", type=str, default=None, help="Translation repository root (e.g. D:/PriconneRe-TL), or legacy module folder.")
     parser.add_argument("--work-dir", type=str, default=None, help="Override staging & reports work folder.")
     parser.add_argument("--name-dict", type=str, default=None, help="Override 1_Names.txt local path or CDN URL.")
     parser.add_argument("--va-dict", type=str, default=None, help="Override 2_Voice Actress.txt local path or CDN URL.")
@@ -236,6 +246,17 @@ def build_parser() -> argparse.ArgumentParser:
     promo_p.add_argument("--no-fan-out", action="store_true", help="Do not clone promoted masters to matching alts.")
     promo_p.add_argument("--move", action="store_true", help="Move approved files out of staging instead of copying.")
 
+    # qc: explicitly render existing official assets for same-ID visual tempering
+    qc_p = sub.add_parser(
+        "qc", help="Generate independent official-vs-Quria Name/VA candidates and portable QC HTML."
+    )
+    _add_common_source_flags(qc_p)
+    qc_p.add_argument("--ids", type=str, default="", help="Optional comma-separated texture IDs (blank = all).")
+    qc_p.add_argument(
+        "--no-embed-images", action="store_true",
+        help="Use relative PNG paths in QC HTML instead of portable Base64 images.",
+    )
+
     # gui
     gui_p = sub.add_parser("gui", help="Launch the PySide6 desktop GUI studio.")
     gui_p.add_argument("--config", type=Path, default=None, help="Optional config.json to pre-load.")
@@ -275,6 +296,32 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
 
     allow_network = not getattr(args, "offline", False)
+
+    if args.command == "qc":
+        if module.module_id != "name":
+            print("[quria] QC is currently available for the Name module only.", file=sys.stderr)
+            return 2
+        try:
+            from quria.modules.name.qc import build_name_qc
+
+            raw_ids = (args.ids or "").strip()
+            ids = {int(part.strip()) for part in raw_ids.split(",")} if raw_ids else None
+            if ids is not None and (not ids or any(item <= 0 for item in ids)):
+                raise ValueError("--ids must contain positive numeric texture IDs")
+            res = build_name_qc(
+                config,
+                module._resolve_inputs(config, allow_network=allow_network, require_jp=False),
+                texture_ids=ids,
+                embed_images=not args.no_embed_images,
+            )
+        except (ValueError, FileNotFoundError, RuntimeError) as err:
+            print(f"[quria] Name QC failed: {err}", file=sys.stderr)
+            return 2
+        print(f"[quria] Name QC: {res['rendered']}/{res['total']} candidates rendered")
+        print(f"[quria] QC HTML: {res['gallery']}")
+        print(f"[quria] QC manifest: {res['manifest']}")
+        print("[quria] Active official assets unchanged; choices are proposals only.")
+        return 0
 
     if args.command == "run":
         report = module.preflight(config)
