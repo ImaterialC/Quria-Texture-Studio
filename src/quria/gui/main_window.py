@@ -639,6 +639,8 @@ class QuriaMainWindow(QMainWindow):
         self.btn_qc_propose.setEnabled(record["status"] == "RENDERED")
 
     def _set_qc_choice(self, choice: str) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
         row = self.qc_table.currentRow()
         if not (0 <= row < len(self.qc_rows)):
             return

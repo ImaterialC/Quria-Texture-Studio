@@ -45,6 +45,19 @@ class TestNameQc(unittest.TestCase):
         self.assertIn("data:image/png;base64,", html_text)
         self.assertIn("Propose Quria replacement", html_text)
 
+    def test_qc_metrics_identical_pixels_and_transparent_rgb(self) -> None:
+        from PIL import Image
+        from quria.modules.name.qc import measure_qc_pair
+        a = self.root / "a.png"
+        b = self.root / "b.png"
+        Image.new("RGBA", (4, 4), (255, 0, 0, 0)).save(a)
+        Image.new("RGBA", (4, 4), (0, 255, 0, 0)).save(b)
+        self.assertEqual(measure_qc_pair(a, b)["pixel_mae_pct"], "0.000")
+        self.assertEqual(measure_qc_pair(a, b)["alpha_iou_pct"], "100.000")
+        Image.new("RGBA", (4, 4), (255, 255, 255, 255)).save(b)
+        self.assertEqual(measure_qc_pair(a, b)["alpha_iou_pct"], "0.000")
+        self.assertEqual(measure_qc_pair(a, b)["pixel_mae_pct"], "100.000")
+
     def test_repeat_benchmark_preserves_evidence_and_measures_fresh_render(self) -> None:
         resolved = self.module._resolve_inputs(self.config, allow_network=False)
         first = build_name_qc(self.config, resolved, texture_ids={1058})

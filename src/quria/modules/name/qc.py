@@ -39,7 +39,7 @@ QC_FIELDS = (
     "texture_id", "filename", "unit_name", "display_name", "voice_en",
     "target_style", "dimensions", "reference_path", "reference_origin", "active_en_path", "candidate_path",
     "status", "selection", "run_id", "reference_snapshot", "reference_sha256", "candidate_sha256",
-    "alpha_iou_pct", "pixel_mae_pct", "reference_bounds", "candidate_bounds",
+    "alpha_iou_pct", "pixel_mae_pct", "reference_bounds", "candidate_bounds", "reference_palette",
 )
 CHOICES = ("KEEP", "PROPOSE_QURIA")
 
@@ -150,7 +150,8 @@ def render_qc_html(
             f'<div class="card-header"><strong>#{html.escape(tex_id)} — {html.escape(name)}</strong>'
             f'<span class="status">{html.escape(status)}</span></div>'
             f'<div class="meta">VA: {html.escape(row["voice_en"] or "(missing)")} '
-            f'• {html.escape(row["target_style"])} • {html.escape(row["dimensions"])}</div>'
+            f'• Original palette: {html.escape(row.get("reference_palette", "UNKNOWN"))} '
+            f'• Generated style: {html.escape(row["target_style"])} • {html.escape(row["dimensions"])}</div>'
             f'<div class="pair"><section><h3>{html.escape(reference_label)}</h3>'
             f'<div class="image">{reference_img}</div></section>'
             f'<section><h3>Quria (new rendering)</h3><div class="image">{candidate_img}</div></section></div>'
@@ -209,7 +210,11 @@ const a=document.createElement("a");a.href=url;a.download="quria_qc_selections.c
 </script></body></html>"""
     gallery_path.parent.mkdir(parents=True, exist_ok=True)
     run_id = rows[0].get("run_id", "") if rows else ""
-    run_info = f'<p>Benchmark run: {html.escape(run_id)}</p>' if run_id else ""
+    run_info = ""
+    if run_id and rows[0].get("reference_snapshot"):
+        archive = Path(rows[0]["reference_snapshot"]).parent.parent
+        archive_link = html.escape(_rel_url(archive / "qc.html", gallery_path.parent), quote=True)
+        run_info = f'<p>Benchmark run: {html.escape(run_id)} | <a href="{archive_link}">Archived comparison</a></p>'
     if run_info:
         prefix = prefix.replace('<div class="toolbar">', run_info + '<div class="toolbar">', 1)
     gallery_path.write_text(prefix + "\n".join(cards) + suffix, encoding="utf-8")
@@ -345,6 +350,7 @@ def build_name_qc(
             "run_id": run_id,
             "reference_snapshot": str(snapshot),
             "reference_sha256": asset.sha256,
+            "reference_palette": asset.palette,
             "candidate_sha256": sha256_file(candidate) if status == "RENDERED" else "",
             **metrics,
         })
@@ -361,6 +367,13 @@ def build_name_qc(
         "renderer_sha256": sha256_file(Path(typography.__file__)),
         "font": str(font), "font_sha256": sha256_file(font) if font else "",
         "master_db_sha256": sha256_file(master_db),
+        "dictionary_sha256": {
+            key: sha256_file(path) if path is not None and path.is_file() else ""
+            for key, path in {
+                "name_dict": resolved.get("name_dict"), "va_dict": resolved.get("va_dict"),
+                "unit_names": resolved.get("unit_names"), "overrides": config.name_overrides_path,
+            }.items()
+        },
         "reference_origin": reference_origin, "total": len(rows), "rendered": count,
     }
     (run_root / "run.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
