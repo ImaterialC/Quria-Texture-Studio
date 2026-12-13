@@ -89,6 +89,29 @@ class TestNameQc(unittest.TestCase):
         self.assertEqual(regenerated["rows"][0]["selection"], "PROPOSE_QURIA")
         self.assertEqual(sha256_file(self.reference), self.hash_before)
 
+    def test_selection_preserves_relative_html_and_accepts_override(self) -> None:
+        self.config.options.embed_gallery_images = False
+        resolved = self.module._resolve_inputs(self.config, allow_network=False)
+        result = build_name_qc(self.config, resolved, texture_ids={1058},
+                               embed_images=False)
+        gallery = result["gallery"]
+        archived = result["run_dir"] / "qc.html"
+        archived_hash = sha256_file(archived)
+        self.assertNotIn("data:image/png;base64,", gallery.read_text(encoding="utf-8"))
+
+        set_qc_selection(self.config, 1058, "PROPOSE_QURIA")
+        html_text = gallery.read_text(encoding="utf-8")
+        self.assertNotIn("data:image/png;base64,", html_text)
+        self.assertIn(f'src="runs/{result["run_id"]}/Original/chara_name_1058.png"', html_text)
+        self.assertIn(f'src="runs/{result["run_id"]}/Generated/chara_name_1058.png"', html_text)
+        self.assertIn('value="PROPOSE_QURIA" selected', html_text)
+
+        set_qc_selection(self.config, 1058, "KEEP", embed_images=True)
+        self.assertIn("data:image/png;base64,", gallery.read_text(encoding="utf-8"))
+        self.assertFalse(self.config.options.embed_gallery_images)
+        self.assertEqual(sha256_file(archived), archived_hash)
+        self.assertEqual(sha256_file(self.reference), self.hash_before)
+
     def test_manual_is_excluded_and_unsafe_choice_rejected(self) -> None:
         result = build_name_qc(
             self.config, self.module._resolve_inputs(self.config, allow_network=False),

@@ -1336,8 +1336,18 @@ class NameTextureModule(TextureModule):
         en_dir = config.active_en_path_for("name")
         if en_dir is None or not en_dir.is_dir():
             raise FileNotFoundError(f"Active EN directory not found: {en_dir}")
-        if any(parse_texture_id(p.name) == decision.texture_id for p in en_dir.rglob("*.png")
-               if p.is_file()):
+        # Match scan_en_name_tree()/promote(): excluded release folders do not
+        # claim an active ID unless include_excluded_dirs is explicitly enabled.
+        excluded_lower = {d.casefold() for d in config.options.excluded_release_dirs}
+        if any(
+            p.is_file()
+            and parse_texture_id(p.name) == decision.texture_id
+            and (
+                config.options.include_excluded_dirs
+                or not any(part.casefold() in excluded_lower for part in p.relative_to(en_dir).parts[:-1])
+            )
+            for p in en_dir.rglob("*.png")
+        ):
             raise ProtectedPathError(f"ID {decision.texture_id} already exists in EN tree; replacement requires a separate reviewed migration.")
         if decision.output_path is None or not decision.output_path.is_file():
             raise FileNotFoundError(f"No staged output file exists for ID {decision.texture_id}.")

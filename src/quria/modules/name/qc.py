@@ -394,7 +394,13 @@ def build_name_qc(
     }
 
 
-def set_qc_selection(config: QuriaConfig, texture_id: int, selection: str) -> Path:
+def set_qc_selection(
+    config: QuriaConfig,
+    texture_id: int,
+    selection: str,
+    *,
+    embed_images: Optional[bool] = None,
+) -> Path:
     """Record a non-destructive decision. Does not mutate or promote an official PNG."""
     if selection not in CHOICES:
         raise ValueError(f"Unknown QC selection: {selection}")
@@ -418,5 +424,6 @@ def set_qc_selection(config: QuriaConfig, texture_id: int, selection: str) -> Pa
             writer.writerow({"texture_id": key, "selection": choice})
     temp.replace(path)
     # Refresh static QC HTML so selections are visible upon reopening it.
-    render_qc_html(rows, qc_root / "qc.html", embed_images=True, choices=choices)
+    effective_embed = config.options.embed_gallery_images if embed_images is None else embed_images
+    render_qc_html(rows, qc_root / "qc.html", embed_images=effective_embed, choices=choices)
     return path
