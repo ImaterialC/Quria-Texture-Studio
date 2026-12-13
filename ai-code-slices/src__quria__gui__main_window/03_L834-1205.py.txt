@@ -1,0 +1,372 @@
+    def _open_config_dialog(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(self, "Open config.json", str(Path.cwd()), "JSON (*.json)")
+        if not chosen:
+            return
+        try:
+            self.config = load_config(Path(chosen))
+            self._populate_fields_from_config()
+            self._switch_mode(self.config.active_module)
+            self._log(f"Loaded config: {chosen}")
+        except Exception as err:
+            QMessageBox.critical(self, "Config Load Error", str(err))
+
+    def _save_config_dialog(self) -> None:
+        self._sync_config_from_fields()
+        default_dest = str(self.config.config_path or (Path.cwd() / "config.json"))
+        chosen, _ = QFileDialog.getSaveFileName(self, "Save config.json", default_dest, "JSON (*.json)")
+        if not chosen:
+            return
+        self.config.normalize_shared_roots()
+        saved = save_config(self.config, Path(chosen))
+        self._populate_fields_from_config()
+        self.refresh_preflight()
+        self._refresh_cli_strip()
+        self._log(f"Saved config: {saved}")
+
+    def _init_config_dialog(self) -> None:
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Initialize Starter config.json", str(Path.cwd() / "config.json"), "JSON (*.json)"
+        )
+        if not chosen:
+            return
+        try:
+            cfg_p, ovr_p = init_default_config(Path(chosen), force=True)
+            self.config = load_config(cfg_p)
+            self._populate_fields_from_config()
+            self.refresh_preflight()
+            self._refresh_cli_strip()
+            self._log(f"Initialized starter config ({cfg_p}) and overrides ({ovr_p}).")
+        except Exception as err:
+            QMessageBox.critical(self, "Init Config Error", str(err))
+
+    def _start_worker(self, task_name: str, fn) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            QMessageBox.information(self, "Task Running", "Please wait for the active background task to finish.")
+            return
+        self.progress_bar.setRange(0, 0)
+        self.progress_bar.setFormat(f"Running: {task_name}...")
+        self._set_action_buttons_enabled(False)
+        self._worker = TaskWorker(task_name, fn, parent=self)
+        self._worker.finished_ok.connect(self._on_worker_success)
+        self._worker.failed.connect(self._on_worker_error)
+        self._worker.start()
+
+    def _set_action_buttons_enabled(self, enabled: bool) -> None:
+        for btn in (
+            self.btn_preflight,
+            self.btn_run,
+            self.btn_validate,
+            self.btn_promote_all,
+            self.btn_export_html,
+            self.btn_export_light_html,
+            self.btn_qc_generate,
+            self.btn_run_quality_control,
+            self.btn_mode_name,
+            self.btn_mode_serif,
+        ):
+            btn.setEnabled(enabled)
+
+    def _run_pipeline_async(self) -> None:
+        self._sync_config_from_fields()
+        module = self.registry.get("name")
+        report = module.preflight(self.config)
+        if not report.ok:
+            QMessageBox.warning(
+                self,
+                "Preflight Missing Required Paths",
+                "Fix missing required sources/folders before running:\n\n" + "\n".join(report.summary_lines()),
+            )
+            return
+
+        apply_stage = self.chk_apply_stage.isChecked()
+        recolor = self.chk_recolor.isChecked()
+        render_drafts = self.chk_drafts.isChecked()
+        embed = self.chk_embed_html.isChecked()
+        cfg = self.config
+
+        self._log("Starting Name texture pipeline...")
+        self._start_worker(
+            "run",
+            lambda: module.run(
+                cfg,
+                apply_stage=apply_stage,
+                recolor=recolor,
+                render_drafts=render_drafts,
+                embed_images=embed,
+            ),
+        )
+
+    def _run_validate_async(self) -> None:
+        self._sync_config_from_fields()
+        module = self.registry.get("name")
+        cfg = self.config
+        self._log("Running fail-fast QA validation...")
+        self._start_worker("validate", lambda: module.validate(cfg, check_git_clean=True))
+
+    def _run_promote_all_async(self) -> None:
+        self._sync_config_from_fields()
+        reply = QMessageBox.question(
+            self,
+            "Confirm Promotion",
+            "Promote staged assets into active provenance folders?\n\n"
+            "• Staged_Exact_Match/  → Global/ (STRICT ADD-ONLY)\n"
+            "• Needs_Review_Recolored/ → Re_Color/\n"
+            "• Draft_Rendered/ → Re_Image/\n"
+            "• Manual/ remains strictly read-only.",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        module = self.registry.get("name")
+        cfg = self.config
+        self._log("Promoting approved staged assets...")
+        self._start_worker("promote", lambda: module.promote(cfg, apply_changes=True, fan_out=True))
+
+    def _run_export_html_async(self, embed: bool) -> None:
+        self._sync_config_from_fields()
+        module = self.registry.get("name")
+        cfg = self.config
+        report = module.preflight(cfg)
+        if not report.ok:
+            QMessageBox.warning(self, "Invalid Name inputs", "\n".join(report.summary_lines()))
+            return
+        label = "Self-Contained Base64 HTML" if embed else "Lightweight Relative HTML"
+        self._log(f"Exporting {label} + contact sheets...")
+        self._start_worker("preview", lambda: module.build_previews(cfg, embed_images=embed))
+
+    def _on_worker_success(self, task_name: str, result: object) -> None:
+        self.progress_bar.setRange(0, 1)
+        self.progress_bar.setValue(1)
+        self.progress_bar.setFormat(f"Completed: {task_name}")
+        self._set_action_buttons_enabled(True)
+
+        if task_name == "name_qc" and isinstance(result, dict):
+            self.qc_rows = result["rows"]
+            self.qc_gallery_path = Path(result["gallery"])
+            self.btn_qc_open_html.setEnabled(self.qc_gallery_path.is_file())
+            self._fill_qc_table()
+            self._log(
+                f"Name QC generated: {result['rendered']}/{result['total']} candidate(s), "
+                f"HTML: {result['gallery']}"
+            )
+            self._show_report_dialog(
+                "QC ready", self.qc_gallery_path,
+                f"Rendered {result['rendered']} of {result['total']} reference assets. "
+                f"Archived run: {result['run_id']}. Original files unchanged.",
+            )
+        elif task_name == "run" and isinstance(result, RunResult):
+            self.decisions = result.decisions
+            self.name_gallery_path = Path(result.reports["gallery"])
+            self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
+            self._update_badges_and_table()
+            self._log(
+                f"Run complete ({result.schema_kind}) — {len(result.decisions)} textures scanned, "
+                f"{result.unmapped_count} unmapped JP. Gallery: {result.reports['gallery']}"
+            )
+            if result.unmapped_count > 0:
+                QMessageBox.warning(
+                    self,
+                    "Unmapped JP Character Names Detected",
+                    f"{result.unmapped_count} unit(s) in master.db could not be mapped to English and were "
+                    "safely skipped from draft rendering.\n\nFilter by 'Unmapped JP' and click "
+                    "'Add JP → EN Override…' to map them.",
+                )
+        elif task_name == "validate" and isinstance(result, ValidationSummary):
+            self._log(
+                f"QA PASSED — unique={result.unique_active_filenames}, va_parity={result.va_parity_checked}, "
+                f"exact={result.staged_exact_count}, recolor={result.staged_recolor_count}, "
+                f"drafts={result.draft_rendered_count}, unmapped={result.unmapped_jp_count}"
+            )
+            QMessageBox.information(self, "QA Validation Passed", "All Quria safety and Round 6A QA checks passed!")
+        elif task_name == "promote" and isinstance(result, PromoteResult):
+            self._log(
+                f"Promote complete — Global(add-only)={len(result.promoted_global)}, "
+                f"Re_Color={len(result.promoted_recolor)}, Re_Image={len(result.promoted_reimage)}, "
+                f"fan_out={len(result.fanned_out)}, skipped={len(result.skipped)}"
+            )
+            self.refresh_preflight()
+        elif task_name == "preview" and isinstance(result, dict):
+            self.name_gallery_path = Path(result["gallery"])
+            self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
+            self._log(f"Exported gallery HTML: {self.name_gallery_path}")
+            self._show_report_dialog("Gallery Exported", self.name_gallery_path,
+                                     "Name pipeline review gallery is ready.")
+
+    def _on_worker_error(self, task_name: str, error_msg: str) -> None:
+        self.progress_bar.setRange(0, 1)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat(f"Failed: {task_name}")
+        self._set_action_buttons_enabled(True)
+        self._log(f"[ERROR] {task_name}: {error_msg}")
+        QMessageBox.critical(self, f"{task_name.title()} Failed", error_msg)
+
+    def _update_badges_and_table(self) -> None:
+        counts = Counter(d.bucket for d in self.decisions)
+        draft_n = sum(1 for d in self.decisions if d.draft_rendered)
+        unmapped_n = sum(1 for d in self.decisions if d.mapping_status == "UNMAPPED_JP_NAME")
+
+        self.badge_buttons["ALL"].set_count(len(self.decisions))
+        self.badge_buttons[BUCKET_EXACT_MATCH].set_count(counts[BUCKET_EXACT_MATCH])
+        self.badge_buttons[BUCKET_NEEDS_RECOLOR].set_count(counts[BUCKET_NEEDS_RECOLOR])
+        self.badge_buttons["DRAFT_RENDERED"].set_count(draft_n)
+        self.badge_buttons[BUCKET_MISSING_MASTER].set_count(counts[BUCKET_MISSING_MASTER])
+        self.badge_buttons["UNMAPPED_JP"].set_count(unmapped_n)
+        self.badge_buttons[BUCKET_SPECIAL_STYLE].set_count(counts[BUCKET_SPECIAL_STYLE])
+        self.badge_buttons[BUCKET_EXISTING].set_count(counts[BUCKET_EXISTING])
+        self._apply_table_filter()
+
+    def _set_bucket_filter(self, key: str) -> None:
+        self._active_filter = key
+        for k, btn in self.badge_buttons.items():
+            btn.set_active(k == key)
+        self._apply_table_filter()
+
+    def _apply_table_filter(self) -> None:
+        query = self.search_input.text().strip().lower()
+        filtered: list[TriageDecision] = []
+        for dec in self.decisions:
+            if self._active_filter == "DRAFT_RENDERED":
+                if not dec.draft_rendered:
+                    continue
+            elif self._active_filter == "UNMAPPED_JP":
+                if dec.mapping_status != "UNMAPPED_JP_NAME":
+                    continue
+            elif self._active_filter != "ALL" and dec.bucket != self._active_filter:
+                continue
+
+            if query:
+                haystack = (
+                    f"{dec.texture_id} {dec.unit_name} {dec.unit_name_jp} "
+                    f"{dec.folder_name} {dec.voice_en} {dec.bucket}"
+                ).lower()
+                if query not in haystack:
+                    continue
+            filtered.append(dec)
+
+        self._filtered_decisions = filtered
+        self.table.setRowCount(len(filtered))
+        for row_idx, dec in enumerate(filtered):
+            en_disp = dec.unit_name or (f"(UNMAPPED: {dec.unit_name_jp})" if dec.unit_name_jp else "(Unmapped)")
+            vals = [
+                str(dec.texture_id),
+                "NONE" if dec.bucket == BUCKET_SPECIAL_STYLE else dec.bucket,
+                en_disp,
+                dec.unit_name_jp,
+                dec.target_style,
+                dec.jp_dimensions,
+                dec.voice_en,
+                dec.folder_name,
+                "Present" if dec.active_en_path else "Missing",
+            ]
+            for col_idx, val in enumerate(vals):
+                item = QTableWidgetItem(val)
+                if col_idx == 8 and dec.active_en_path:
+                    item.setToolTip(str(dec.active_en_path))
+                self.table.setItem(row_idx, col_idx, item)
+
+    def _selected_decision(self) -> Optional[TriageDecision]:
+        row = self.table.currentRow()
+        if 0 <= row < len(self._filtered_decisions):
+            return self._filtered_decisions[row]
+        return None
+
+    def _on_row_selected(self) -> None:
+        dec = self._selected_decision()
+        if dec is None:
+            self.preview_jp.set_image_path(None)
+            self.preview_en.set_image_path(None)
+            self.btn_approve_one.setEnabled(False)
+            self.btn_reject_one.setEnabled(False)
+            self.btn_add_override.setEnabled(False)
+            return
+
+        self.preview_jp.set_image_path(dec.jp_path)
+        en_target = dec.output_path if (dec.output_path and dec.output_path.is_file()) else dec.source_en_path
+        self.preview_en.set_image_path(en_target)
+
+        if dec.draft_rendered and dec.output_path and dec.output_path.is_file():
+            self.en_preview_title.setText("EN Draft Rendered (→ Re_Image/)")
+            self.btn_approve_one.setText("Approve → Re_Image/")
+            can_approve = True
+        elif dec.bucket == BUCKET_NEEDS_RECOLOR and dec.output_path and dec.output_path.is_file():
+            self.en_preview_title.setText("EN 2D LUT Recolored (→ Re_Color/)")
+            self.btn_approve_one.setText("Approve → Re_Color/")
+            can_approve = True
+        elif dec.bucket == BUCKET_EXACT_MATCH and dec.output_path and dec.output_path.is_file():
+            self.en_preview_title.setText("EN Staged Exact Match (→ Global/ Add-Only)")
+            self.btn_approve_one.setText("Approve → Global/ (Add-Only)")
+            can_approve = True
+        else:
+            self.en_preview_title.setText("EN Active Reference")
+            self.btn_approve_one.setText("Approve & Promote Selected")
+            can_approve = False
+
+        if dec.active_en_path:
+            self.btn_approve_one.setText("Already installed (review only)")
+        self.btn_approve_one.setEnabled(can_approve and not dec.active_en_path)
+        self.btn_reject_one.setEnabled(bool(dec.output_path and dec.output_path.is_file()))
+        self.btn_add_override.setEnabled(dec.mapping_status == "UNMAPPED_JP_NAME" or bool(dec.unit_name_jp))
+
+        pad_note = f" | Padded {dec.padding_offset}" if dec.padded else ""
+        self.preview_meta_lbl.setText(
+            f"ID {dec.texture_id} | {dec.unit_name or '(Unmapped)'} | {dec.target_style} | "
+            f"{dec.jp_dimensions}{pad_note} | {dec.reason}"
+        )
+
+    def _set_preview_zoom(self, mode: str) -> None:
+        self.preview_jp.set_zoom_mode(mode)
+        self.preview_en.set_zoom_mode(mode)
+
+    def _approve_selected_item(self) -> None:
+        dec = self._selected_decision()
+        if dec is None:
+            return
+        module = self.registry.get("name")
+        assert isinstance(module, NameTextureModule)
+        try:
+            dest = module.approve_single(self.config, dec)
+            self._log(f"Approved ID {dec.texture_id} -> {dest}")
+            self.refresh_preflight()
+        except Exception as err:
+            QMessageBox.critical(self, "Approve Failed", str(err))
+
+    def _reject_selected_item(self) -> None:
+        dec = self._selected_decision()
+        if dec is None or dec.output_path is None:
+            return
+        module = self.registry.get("name")
+        assert isinstance(module, NameTextureModule)
+        try:
+            module.reject_staged(self.config, dec.output_path)
+            self._log(f"Rejected & removed staged file: {dec.output_path}")
+            self.preview_en.set_image_path(None)
+            self.btn_approve_one.setEnabled(False)
+            self.btn_reject_one.setEnabled(False)
+        except Exception as err:
+            QMessageBox.critical(self, "Reject Failed", str(err))
+
+    def _add_override_for_selected(self) -> None:
+        dec = self._selected_decision()
+        if dec is None:
+            return
+        jp_token = dec.unmapped_tokens[0] if dec.unmapped_tokens else dec.unit_name_jp
+        if not jp_token:
+            return
+        en_val, ok = QInputDialog.getText(
+            self,
+            "Add JP → EN Character Override",
+            f"Enter canonical English spelling for JP name '{jp_token}':",
+        )
+        if not ok or not en_val.strip():
+            return
+        ovr_path = self.config.name_overrides_path or (self.config.base_dir / "name_overrides.json")
+        saved = add_jp_override(ovr_path, jp_token, en_val.strip())
+        self.row_overrides.set_values(str(saved))
+        self._log(f"Saved override '{jp_token}' -> '{en_val.strip()}' in {saved}. Re-run pipeline to apply.")
+
+
+def launch_gui(config_path: Optional[Path] = None) -> int:
+    """Entry point for `quria gui` / `quria-gui`."""
+    app = QApplication.instance() or QApplication(sys.argv)
+    window = QuriaMainWindow(config_path=config_path)
+    window.show()
+    return int(app.exec())
