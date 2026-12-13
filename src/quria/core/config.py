@@ -41,6 +41,7 @@ class SourcesConfig:
 
     master_db: SourceSpec = field(default_factory=SourceSpec)
     jp_textures: SourceSpec = field(default_factory=SourceSpec)
+    global_datamine_root: str = ""
     name_dictionary: SourceSpec = field(default_factory=SourceSpec)
     va_dictionary: SourceSpec = field(default_factory=SourceSpec)
     unit_names_fallback: SourceSpec = field(default_factory=SourceSpec)
@@ -66,6 +67,7 @@ class PipelineOptions:
 
     pad_canvas: bool = True
     strict_palette: bool = False
+    reference_mode: str = "auto"  # auto | incremental | reference
     include_excluded_dirs: bool = False
     embed_gallery_images: bool = True
     excluded_draft_ids: list[int] = field(default_factory=lambda: [1185])
@@ -120,6 +122,11 @@ class QuriaConfig:
         if local is None:
             return replace(spec)
         return replace(spec, local_path=str(resolve_jp_module(local, module_id)))
+
+    @property
+    def reference_audit(self) -> bool:
+        mode = self.options.reference_mode
+        return mode == "reference" or (mode == "auto" and bool(self.sources.global_datamine_root.strip()))
 
     @property
     def active_en_path(self) -> Optional[Path]:
@@ -221,6 +228,7 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
     sources = SourcesConfig(
         master_db=_parse_source_spec(src_raw.get("master_db")),
         jp_textures=_parse_source_spec(src_raw.get("jp_textures")),
+        global_datamine_root=str(src_raw.get("global_datamine_root", "") or ""),
         name_dictionary=_parse_source_spec(src_raw.get("name_dictionary")),
         va_dictionary=_parse_source_spec(src_raw.get("va_dictionary")),
         unit_names_fallback=_parse_source_spec(src_raw.get("unit_names_fallback")),
@@ -245,6 +253,7 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
     options = PipelineOptions(
         pad_canvas=bool(opt_raw.get("pad_canvas", True)),
         strict_palette=bool(opt_raw.get("strict_palette", False)),
+        reference_mode=str(opt_raw.get("reference_mode", "auto") or "auto"),
         include_excluded_dirs=bool(opt_raw.get("include_excluded_dirs", False)),
         embed_gallery_images=bool(opt_raw.get("embed_gallery_images", True)),
         excluded_draft_ids=excl_ids,
@@ -407,6 +416,16 @@ def run_preflight(config: QuriaConfig, *, module_id: Optional[str] = None) -> Pr
                 str(jp_root), required=True,
             )
 
+    if module == "name":
+        root = config.resolve_path(config.sources.global_datamine_root)
+        items.append(PreflightItem(
+            "global_datamine_root", "Original Global Datamine",
+            "OK" if root is not None and root.is_dir() else "WARNING",
+            f"External reference root: {root}; empty module uses repository Global fallback."
+            if root is not None and root.is_dir() else
+            "No available external Global root; repository Global/ (or legacy Crunchyroll/) is the fallback.",
+            str(root or ""), required=False,
+        ))
     ovr = config.name_overrides_path
     if ovr is not None and ovr.is_file():
         items.append(PreflightItem("name_overrides", "Name Overrides JSON", "OK", f"Loaded ({ovr})", str(ovr), required=False))
