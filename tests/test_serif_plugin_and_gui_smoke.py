@@ -67,6 +67,24 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             self.assertIn("quria run", window.cli_strip.text())
             self.assertIn("--embed-images", window.cli_strip.text())
 
+            # Startup must construct the Name workspace before the QC workspace
+            # without accessing QC controls prematurely. Each button must belong
+            # to its own tab; adding it to the Name toolbar would reparent it.
+            self.assertEqual(window.name_tabs.count(), 2)
+            self.assertTrue(window.name_tabs.widget(0).isAncestorOf(window.btn_run))
+            self.assertTrue(window.name_tabs.widget(1).isAncestorOf(window.btn_qc_generate))
+            self.assertFalse(window.name_tabs.widget(0).isAncestorOf(window.btn_qc_generate))
+            window.name_tabs.setCurrentIndex(1)
+            self.assertEqual(window.name_tabs.currentIndex(), 1)
+            self.assertTrue(window.btn_qc_generate.isEnabled())
+            window._set_action_buttons_enabled(False)
+            self.assertFalse(window.btn_qc_generate.isEnabled())
+            self.assertFalse(window.btn_run.isEnabled())
+            window._set_action_buttons_enabled(True)
+            self.assertTrue(window.btn_qc_generate.isEnabled())
+            self.assertTrue(window.btn_run.isEnabled())
+            window.name_tabs.setCurrentIndex(0)
+
             # Switch Mode Switcher to Serif and back to Name
             window._switch_mode("serif")
             self.assertEqual(window.center_stack.currentIndex(), 1)
