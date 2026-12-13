@@ -55,6 +55,8 @@ class TriageDecision:
     name_source: str = ""
     unmapped_tokens: tuple[str, ...] = ()
     extra_notes: list[str] = field(default_factory=list)
+    active_en_path: Optional[Path] = None
+    reference_origin: str = ""
 
 
 @dataclass
