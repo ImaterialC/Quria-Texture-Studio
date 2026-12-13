@@ -76,6 +76,7 @@ from quria.modules.name.assets import (
     parse_texture_id,
     pick_best_template,
     scan_en_name_tree,
+    select_global_references,
 )
 from quria.modules.name.identity import format_draft_display_name, make_identity_resolver
 
@@ -127,6 +128,8 @@ def _write_reports(
         "unmapped_tokens",
         "profile_status",
         "source_en_path",
+        "active_en_path",
+        "reference_origin",
         "source_en_style",
         "source_en_voice_jp",
         "output_path",
@@ -166,6 +169,8 @@ def _write_reports(
                     "unmapped_tokens": ";".join(dec.unmapped_tokens),
                     "profile_status": dec.profile_status,
                     "source_en_path": str(dec.source_en_path) if dec.source_en_path else "",
+                    "active_en_path": str(dec.active_en_path) if dec.active_en_path else "",
+                    "reference_origin": dec.reference_origin,
                     "source_en_style": dec.source_en_style,
                     "source_en_voice_jp": dec.source_en_voice_jp,
                     "output_path": str(dec.output_path) if dec.output_path else "",
@@ -361,6 +366,8 @@ def _write_reports(
             "jp_path": str(d.jp_path),
             "output_path": str(d.output_path) if d.output_path else "",
             "source_en_path": str(d.source_en_path) if d.source_en_path else "",
+            "active_en_path": str(d.active_en_path) if d.active_en_path else "",
+            "reference_origin": d.reference_origin,
         }
         for d in decisions
     ]
@@ -459,6 +466,13 @@ class NameTextureModule(TextureModule):
         )
         pre_snapshots = guard.capture_protected_snapshots()
 
+        external_root = config.resolve_path(config.sources.global_datamine_root)
+        work_root = config.work_path_for("name").resolve()
+        if external_root is not None and (
+            external_root == work_root or external_root in work_root.parents or work_root in external_root.parents
+            or external_root == en_dir or external_root in en_dir.parents or en_dir in external_root.parents
+        ):
+            raise ProtectedPathError("Global original source must be separate from EN destination and staging.")
         resolved = self._resolve_inputs(config, allow_network=allow_network)
         master_db = resolved["master_db"]
         jp_dir = resolved["jp_dir"]
@@ -532,7 +546,11 @@ class NameTextureModule(TextureModule):
             preferred_folder_map=preferred_folder_map,
             identity_fn=identity_fn,
         )
-        templates_by_char = build_template_index(active_by_id, db_records)
+        reference_by_id, reference_origin = select_global_references(config, active_by_id)
+        # Preserve legacy incremental behavior when no independent source is configured.
+        use_global_only = config.reference_audit or bool(config.sources.global_datamine_root.strip())
+        template_assets = reference_by_id if use_global_only else active_by_id
+        templates_by_char = build_template_index(template_assets, db_records, observed_palette=use_global_only)
         calibration = calibrate_recolor_profile(templates_by_char)
         va_map = load_va_translation_map(resolved["va_dict"])
 
@@ -581,7 +599,7 @@ class NameTextureModule(TextureModule):
             voice_en = translate_va_name(voice_jp, va_map)
 
             existing_assets = active_by_id.get(tex_id, [])
-            if existing_assets:
+            if existing_assets and not config.reference_audit:
                 decisions.append(
                     TriageDecision(
                         texture_id=tex_id,
@@ -707,6 +725,19 @@ class NameTextureModule(TextureModule):
                 )
                 continue
 
+            if config.reference_audit and tex_id in excluded_draft_set:
+                decisions.append(TriageDecision(
+                    texture_id=tex_id, filename=jp_path.name, jp_path=jp_path,
+                    jp_dimensions=jp_dims, jp_palette=jp_pal, jp_sha256=jp_sha,
+                    unit_name=record.unit_name, unit_name_jp=record.unit_name_jp,
+                    base_character=record.base_character, folder_name=record.folder_name,
+                    rarity=record.rarity, target_style=record.target_style,
+                    mapping_status=record.mapping_status, profile_status=record.profile_status,
+                    bucket=BUCKET_SPECIAL_STYLE, reason="NONE: excluded ID; no automatic candidate.",
+                    voice_jp=voice_jp, voice_en=voice_en,
+                ))
+                continue
+
             char_templates = templates_by_char.get(record.character_key, {})
             same_style_candidates = filter_voice_compatible_templates(
                 char_templates.get(record.target_style, []), voice_jp, db_records
@@ -716,7 +747,7 @@ class NameTextureModule(TextureModule):
                 char_templates.get(opposite_style, []), voice_jp, db_records
             )
 
-            exact_tpl, exact_dim_mismatch = pick_best_template(same_style_candidates, (jp_w, jp_h))
+            exact_tpl, exact_dim_mismatch = pick_best_template(same_style_candidates, (jp_w, jp_h), preferred_id=tex_id if use_global_only else None)
             if exact_tpl is not None:
                 src_rec = db_records.get(exact_tpl.texture_id)
                 src_voice_jp = src_rec.voice_jp if src_rec is not None else ""
@@ -866,7 +897,7 @@ class NameTextureModule(TextureModule):
                 )
                 continue
 
-            opp_tpl, opp_dim_mismatch = pick_best_template(opp_style_candidates, (jp_w, jp_h))
+            opp_tpl, opp_dim_mismatch = pick_best_template(opp_style_candidates, (jp_w, jp_h), preferred_id=tex_id if use_global_only else None)
             if opp_tpl is not None:
                 src_rec = db_records.get(opp_tpl.texture_id)
                 src_voice_jp = src_rec.voice_jp if src_rec is not None else ""
@@ -1091,6 +1122,17 @@ class NameTextureModule(TextureModule):
                 )
             )
 
+        for decision in decisions:
+            installed = active_by_id.get(decision.texture_id, [])
+            decision.active_en_path = installed[0].path if installed else None
+            decision.reference_origin = (
+                "ACTIVE_EN" if decision.bucket == BUCKET_EXISTING
+                else reference_origin if use_global_only else "LEGACY_ACTIVE_TEMPLATES"
+            )
+            if config.reference_audit:
+                decision.reason += f" Reference source: {reference_origin}. Active EN: " + (
+                    str(decision.active_en_path) if decision.active_en_path else "not installed"
+                )
         # Post-run protected folder verification
         violations = guard.verify_snapshots_unchanged(pre_snapshots, allow_global_additions=False)
         if violations:
@@ -1288,6 +1330,9 @@ class NameTextureModule(TextureModule):
         en_dir = config.active_en_path_for("name")
         if en_dir is None or not en_dir.is_dir():
             raise FileNotFoundError(f"Active EN directory not found: {en_dir}")
+        if any(parse_texture_id(p.name) == decision.texture_id for p in en_dir.rglob("*.png")
+               if p.is_file()):
+            raise ProtectedPathError(f"ID {decision.texture_id} already exists in EN tree; replacement requires a separate reviewed migration.")
         if decision.output_path is None or not decision.output_path.is_file():
             raise FileNotFoundError(f"No staged output file exists for ID {decision.texture_id}.")
 
