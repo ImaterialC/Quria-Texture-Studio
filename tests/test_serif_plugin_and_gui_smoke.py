@@ -122,6 +122,18 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             self.assertEqual(window.row_en_dir.local_value(), str(repo_root))
             self.assertIn(str(alpha / "Name"), window.resolved_paths_lbl.text())
 
+            # Global root activates audit automatically, even if the original folder is empty.
+            global_root = self.root / "global/unit"
+            global_root.mkdir(parents=True)
+            window.row_global_datamine.set_values(str(global_root))
+            window.refresh_preflight()
+            self.assertTrue(window.config.reference_audit)
+            self.assertIn("fallback", window.reference_status_lbl.text())
+            self.assertIn("--global-datamine-root", window.cli_strip.text())
+            self.assertIn("--reference-mode", window.cli_strip.text())
+            window.reference_mode_combo.setCurrentIndex(window.reference_mode_combo.findData("incremental"))
+            self.assertFalse(window.config.reference_audit)
+
             # Execute synchronous Name run and populate GUI table + preview
             name_mod = window.registry.get("name")
             run_res = name_mod.run(cfg, apply_stage=True, recolor=True, render_drafts=True, allow_network=False)
