@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from quria.core.name_paths import NAME_RE, name_root_issue
+
 
 PREFER_MODES = ("local_then_cdn", "cdn_then_local", "local_only", "cdn_only")
 
@@ -356,6 +358,15 @@ def run_preflight(config: QuriaConfig) -> PreflightReport:
         _check_source_item("unit_names_fallback", "Unit Names Fallback (unit_names.txt)", config.sources.unit_names_fallback, base_dir, expect_dir=False, required=False),
     ]
 
+    if config.active_module == "name" and items[1].status == "OK":
+        jp_root = Path(items[1].path_or_url)
+        if not any(p.is_file() and NAME_RE.fullmatch(p.name) for p in jp_root.rglob("*")):
+            items[1] = PreflightItem(
+                "jp_textures", "JP Source Textures", "MISSING",
+                f"No chara_name_<id>.png found in {jp_root}; select the Name datamine folder.",
+                str(jp_root), required=True,
+            )
+
     ovr = config.name_overrides_path
     if ovr is not None and ovr.is_file():
         items.append(PreflightItem("name_overrides", "Name Overrides JSON", "OK", f"Loaded ({ovr})", str(ovr), required=False))
@@ -402,7 +413,11 @@ def run_preflight(config: QuriaConfig) -> PreflightReport:
             )
         )
     else:
-        items.append(PreflightItem("active_en_dir", "Active EN Textures Dir", "OK", f"Ready ({en_dir})", str(en_dir), required=True))
+        issue = name_root_issue(en_dir, (config.outputs.global_subdir, config.outputs.manual_subdir,
+                                        config.outputs.recolor_subdir, config.outputs.reimage_subdir)) if config.active_module == "name" else ""
+        items.append(PreflightItem("active_en_dir", "Active EN Textures Dir",
+                                   "MISSING" if issue else "OK", issue or f"Ready ({en_dir})",
+                                   str(en_dir), required=True))
         global_dir = en_dir / config.outputs.global_subdir
         manual_dir = en_dir / config.outputs.manual_subdir
         global_count = sum(1 for _ in global_dir.rglob("*.png")) if global_dir.is_dir() else 0
