@@ -7,7 +7,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -71,6 +72,7 @@ class QuriaMainWindow(QMainWindow):
         self._active_filter: str = "ALL"
         self._worker: Optional[TaskWorker] = None
         self.qc_rows: list[dict[str, str]] = []
+        self.qc_gallery_path: Optional[Path] = None
 
         self._build_ui()
         self.setStyleSheet(QURIA_STYLESHEET)
@@ -434,6 +436,10 @@ class QuriaMainWindow(QMainWindow):
         self.btn_qc_generate.clicked.connect(self._generate_qc_async)
         controls.addWidget(self.qc_id_filter, 1)
         controls.addWidget(self.btn_qc_generate)
+        self.btn_qc_open_html = QPushButton("Open QC HTML")
+        self.btn_qc_open_html.setEnabled(False)
+        self.btn_qc_open_html.clicked.connect(self._open_qc_html)
+        controls.addWidget(self.btn_qc_open_html)
         layout.addLayout(controls)
 
         self.qc_table = QTableWidget(0, 6)
@@ -506,6 +512,10 @@ class QuriaMainWindow(QMainWindow):
                 embed_images=embed_images,
             ),
         )
+
+    def _open_qc_html(self) -> None:
+        if self.qc_gallery_path is not None and self.qc_gallery_path.is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.qc_gallery_path)))
 
     def _fill_qc_table(self) -> None:
         self.qc_table.setRowCount(len(self.qc_rows))
@@ -834,6 +844,8 @@ class QuriaMainWindow(QMainWindow):
 
         if task_name == "name_qc" and isinstance(result, dict):
             self.qc_rows = result["rows"]
+            self.qc_gallery_path = Path(result["gallery"])
+            self.btn_qc_open_html.setEnabled(self.qc_gallery_path.is_file())
             self._fill_qc_table()
             self._log(
                 f"Name QC generated: {result['rendered']}/{result['total']} candidate(s), "
