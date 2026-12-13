@@ -398,6 +398,8 @@ class NameTextureModule(TextureModule):
         self,
         config: QuriaConfig,
         allow_network: bool = True,
+        *,
+        require_jp: bool = True,
     ) -> dict[str, Optional[Path]]:
         work_dir = config.work_path
         fetcher = AssetFetcher(cache_dir=work_dir / "cache")
@@ -408,7 +410,7 @@ class NameTextureModule(TextureModule):
         )
         jp_res = fetcher.resolve_directory(
             config.sources.jp_textures, base_dir, "jp_name_textures", required=True, allow_network=allow_network
-        )
+        ) if require_jp else None
         names_res = fetcher.resolve_file(
             config.sources.name_dictionary, base_dir, "1_Names.txt", required=False, allow_network=allow_network
         )
@@ -418,10 +420,10 @@ class NameTextureModule(TextureModule):
         unit_fb_res = fetcher.resolve_file(
             config.sources.unit_names_fallback, base_dir, "unit_names.txt", required=False, allow_network=allow_network
         )
-        assert db_res is not None and jp_res is not None
+        assert db_res is not None and (jp_res is not None or not require_jp)
         return {
             "master_db": db_res.path,
-            "jp_dir": jp_res.path,
+            "jp_dir": jp_res.path if jp_res else None,
             "name_dict": names_res.path if names_res else None,
             "va_dict": va_res.path if va_res else None,
             "unit_names": unit_fb_res.path if unit_fb_res else None,
