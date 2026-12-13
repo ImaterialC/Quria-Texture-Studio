@@ -84,6 +84,15 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             self.assertTrue(window.btn_qc_generate.isEnabled())
             self.assertTrue(window.btn_run.isEnabled())
             window.name_tabs.setCurrentIndex(0)
+            window.show()
+            app.processEvents()
+            window.btn_toggle_drawer.click()
+            self.assertTrue(window.sources_drawer.isHidden())
+            self.assertEqual(window.btn_toggle_drawer.text(), "Show Sources")
+            window.btn_toggle_drawer.click()
+            self.assertFalse(window.sources_drawer.isHidden())
+            self.assertEqual(window.btn_toggle_drawer.text(), "Hide Sources")
+            self.assertTrue(window.name_tabs.widget(0).isAncestorOf(window.btn_open_name_html))
 
             # Switch Mode Switcher to Serif and back to Name
             window._switch_mode("serif")
