@@ -1,0 +1,537 @@
+"""Quria: PriconneRe:TL Texture Studio — Main PySide6 Desktop Window (by Cornelia)."""
+
+from __future__ import annotations
+
+import sys
+from collections import Counter
+from copy import deepcopy
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication,
+    QBoxLayout,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGroupBox,
+    QHBoxLayout,
+    QGridLayout,
+    QSizePolicy,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QTabWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from quria import APP_AUTHOR, APP_BRANDING, APP_TITLE, __version__
+from quria.cli.main import build_cli_command
+from quria.core.config import QuriaConfig, init_default_config, load_config, save_config
+from quria.core.name_resolver import add_jp_override
+from quria.core.plugin import (
+    BUCKET_EXACT_MATCH,
+    BUCKET_EXISTING,
+    BUCKET_MISSING_MASTER,
+    BUCKET_NEEDS_RECOLOR,
+    BUCKET_SPECIAL_STYLE,
+    BUCKET_UNMAPPED_TEXT,
+    PromoteResult,
+    RunResult,
+    TriageDecision,
+)
+from quria.core.validator import ValidationSummary
+from quria.gui.theme import COLOR_GOLD, COLOR_GREEN, COLOR_MUTED, COLOR_PINK, COLOR_RED, QURIA_STYLESHEET
+from quria.gui.widgets import CheckerboardImageWidget, SourcePickerRow, SummaryBadgeButton
+from quria.gui.workers import TaskWorker
+from quria.modules import NameTextureModule, SerifTextureModule, create_default_registry
+from quria.modules.name.qc import build_name_qc, render_qc_html, set_qc_selection
+from quria.modules.serif.text_resolver import add_serif_override
+
+
+class SerifOverrideDialog(QDialog):
+    """Quick modal to enter EN serif text (and optional JP transcription) for a selected Serif banner."""
+
+    def __init__(self, decision: TriageDecision, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        uid = decision.unit_id if decision.unit_id is not None else decision.texture_id
+        var_tag = f"_{decision.variant}" if decision.variant and decision.variant != "base" else "base"
+        self.setWindowTitle(f"Add / Edit EN Serif Text — {decision.filename}")
+        self.resize(520, 260)
+
+        layout = QVBoxLayout(self)
+        header = QLabel(
+            f"<b>{decision.filename}</b>  •  Unit <code>{uid}</code> ({var_tag} — {decision.variant_label or 'Serif'})"
+            f"  •  {decision.unit_name or decision.unit_name_jp or 'Unknown'}  •  {decision.jp_dimensions}"
+        )
+        header.setWordWrap(True)
+        layout.addWidget(header)
+
+        jp_lbl = QLabel("Optional JP Source Transcription (for audit / Text/Character/*.txt matching):")
+        self.jp_edit = QLineEdit(decision.source_text_jp or "")
+        self.jp_edit.setPlaceholderText("e.g. よぉーっし！ あたしの、出番だー！")
+        layout.addWidget(jp_lbl)
+        layout.addWidget(self.jp_edit)
+
+        en_lbl = QLabel("English Serif text (one line, line breaks become spaces)")
+        self.en_edit = QPlainTextEdit(decision.target_text_en or "")
+        self.en_edit.setPlaceholderText("e.g. All right! Now it's Hiyori time!")
+        self.en_edit.setMaximumHeight(96)
+        layout.addWidget(en_lbl)
+        layout.addWidget(self.en_edit)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def values(self) -> tuple[str, str]:
+        return self.en_edit.toPlainText().strip(), self.jp_edit.text().strip()
+
+
+class QuriaMainWindow(QMainWindow):
+    """Main desktop studio window for Quria: PriconneRe:TL Texture Studio."""
+
+    def __init__(self, config_path: Optional[Path] = None) -> None:
+        super().__init__()
+        self.setWindowTitle(f"{APP_BRANDING} (v{__version__})")
+        self.resize(1380, 860)
+
+        self.registry = create_default_registry()
+        self.config: QuriaConfig = QuriaConfig()
+        self.decisions: list[TriageDecision] = []
+        self._filtered_decisions: list[TriageDecision] = []
+        self._active_filter: str = "ALL"
+        self._worker: Optional[TaskWorker] = None
+        self._syncing_fields: bool = False
+        self.qc_rows: list[dict[str, str]] = []
+        self.qc_gallery_path: Optional[Path] = None
+        self.name_gallery_path: Optional[Path] = None
+        self._drawer_width = 350
+
+        self._build_ui()
+        self.setStyleSheet(QURIA_STYLESHEET)
+
+        initial_cfg = config_path if config_path is not None else (
+            Path("config.json") if Path("config.json").is_file() else None
+        )
+        if initial_cfg is not None and initial_cfg.is_file():
+            try:
+                self.config = load_config(initial_cfg)
+            except Exception as err:
+                self._log(f"Could not load {initial_cfg}: {err}")
+        self._populate_fields_from_config()
+        self._switch_mode(self.config.active_module or "name")
+        self.refresh_preflight()
+        self._refresh_cli_strip()
+
+    @property
+    def active_module_id(self) -> str:
+        return "serif" if self.config.active_module == "serif" else "name"
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        main_layout = QVBoxLayout(central)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(0)
+
+        # 1. Header Bar with Branding & Mode Switcher (Name Active | Serif Active)
+        header = QFrame()
+        header.setObjectName("HeaderBar")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(16, 10, 16, 10)
+
+        brand_box = QVBoxLayout()
+        brand_box.setSpacing(1)
+        title_lbl = QLabel(APP_TITLE)
+        title_lbl.setObjectName("BrandTitle")
+        sub_lbl = QLabel(f"by {APP_AUTHOR}  •  v{__version__}")
+        sub_lbl.setObjectName("BrandSubtitle")
+        brand_box.addWidget(title_lbl)
+        brand_box.addWidget(sub_lbl)
+        header_layout.addLayout(brand_box)
+
+        header_layout.addSpacing(24)
+
+        mode_lbl = QLabel("Mode:")
+        mode_lbl.setStyleSheet(f"color: {COLOR_MUTED}; font-weight: 600;")
+        self.btn_mode_name = QPushButton("Name")
+        self.btn_mode_name.setObjectName("ModeActive")
+        self.btn_mode_name.clicked.connect(lambda: self._switch_mode("name"))
+        self.btn_mode_serif = QPushButton("Serif")
+        self.btn_mode_serif.setObjectName("ModeInactive")
+        self.btn_mode_serif.clicked.connect(lambda: self._switch_mode("serif"))
+        header_layout.addWidget(mode_lbl)
+        header_layout.addWidget(self.btn_mode_name)
+        header_layout.addWidget(self.btn_mode_serif)
+
+        self.btn_toggle_drawer = QPushButton("Hide Sources")
+        self.btn_toggle_drawer.setCheckable(True)
+        self.btn_toggle_drawer.setChecked(True)
+        self.btn_toggle_drawer.clicked.connect(self._toggle_sources_drawer)
+        header_layout.addWidget(self.btn_toggle_drawer)
+        header_layout.addStretch(1)
+
+        self.preflight_pill = QLabel("Preflight: Checking...")
+        self.preflight_pill.setStyleSheet(
+            "padding: 4px 10px; border-radius: 10px; background: #1E2737; font-weight: 600;"
+        )
+        header_layout.addWidget(self.preflight_pill)
+
+        btn_load_cfg = QPushButton("Open config.json")
+        btn_load_cfg.clicked.connect(self._open_config_dialog)
+        btn_save_cfg = QPushButton("Save config.json")
+        btn_save_cfg.clicked.connect(self._save_config_dialog)
+        btn_init_cfg = QPushButton("Init Default")
+        btn_init_cfg.clicked.connect(self._init_config_dialog)
+        header_layout.addWidget(btn_load_cfg)
+        header_layout.addWidget(btn_save_cfg)
+        header_layout.addWidget(btn_init_cfg)
+
+        main_layout.addWidget(header)
+
+        # 2. Main Splitter (Left Config Drawer | Center Active Workspace)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(8)
+        self.workspace_splitter = splitter
+        splitter.setChildrenCollapsible(False)
+
+        # Left Panel (Scrollable Sources & Outputs)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setMinimumWidth(180)
+        left_scroll.setMaximumWidth(560)
+        self.sources_drawer = left_scroll
+        left_scroll.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        left_container = QWidget()
+        left_layout = QVBoxLayout(left_container)
+        left_layout.setContentsMargins(12, 10, 10, 10)
+        left_layout.setSpacing(8)
+
+        src_group = QGroupBox("Movable Sources & CDN")
+        src_l = QVBoxLayout(src_group)
+        self.row_master_db = SourcePickerRow("Master DB (SQLite)", file_filter="SQLite DB (*.db *.sqlite *.sqlite3);;All (*.*)")
+        self.row_jp_dir = SourcePickerRow("Datamine root (JP)", is_dir=True)
+        self.row_global_datamine = SourcePickerRow("Global original (EN)", is_dir=True, show_cdn=False)
+        self.row_global_datamine.local_edit.setPlaceholderText("Optional: en_texture/unit")
+        self.row_name_dict = SourcePickerRow("1_Names.txt Dictionary", file_filter="Text Files (*.txt);;All (*.*)")
+        self.row_va_dict = SourcePickerRow("2_Voice Actress.txt Dictionary", file_filter="Text Files (*.txt);;All (*.*)")
+        self.row_unit_fb = SourcePickerRow("unit_names.txt Fallback", file_filter="Text Files (*.txt);;All (*.*)")
+        self.row_overrides = SourcePickerRow("name_overrides.json", show_cdn=False, file_filter="JSON (*.json);;All (*.*)")
+        self.row_serif_dict = SourcePickerRow(
+            "Serif Dictionary (.csv/.tsv/.txt/.json)",
+            file_filter="Serif Dicts (*.csv *.tsv *.txt *.json);;All (*.*)",
+        )
+        self.row_serif_overrides = SourcePickerRow(
+            "serif_overrides.json", show_cdn=False, file_filter="JSON (*.json);;All (*.*)"
+        )
+        self.row_char_text_dir = SourcePickerRow("Text/Character/ Dir (Optional)", is_dir=True, show_cdn=False)
+        self.row_font = SourcePickerRow("Draft Font Override (.ttf/.otf)", show_cdn=False, file_filter="Fonts (*.ttf *.otf);;All (*.*)")
+
+        for row in (
+            self.row_master_db,
+            self.row_jp_dir,
+            self.row_global_datamine,
+            self.row_name_dict,
+            self.row_va_dict,
+            self.row_unit_fb,
+            self.row_overrides,
+            self.row_serif_dict,
+            self.row_serif_overrides,
+            self.row_char_text_dir,
+            self.row_font,
+        ):
+            row.changed.connect(self._on_config_edited)
+            src_l.addWidget(row)
+        left_layout.addWidget(src_group)
+
+        out_group = QGroupBox("Outputs & Protected Folders")
+        out_l = QVBoxLayout(out_group)
+        self.row_en_dir = SourcePickerRow("Translation repository root", is_dir=True, show_cdn=False)
+        self.row_work_dir = SourcePickerRow("Name work dir (Serif auto)", is_dir=True, show_cdn=False)
+        self.row_en_dir.changed.connect(self._on_config_edited)
+        self.row_work_dir.changed.connect(self._on_config_edited)
+        out_l.addWidget(self.row_en_dir)
+        out_l.addWidget(self.row_work_dir)
+        self.resolved_paths_lbl = QLabel("Resolved module paths")
+        self.resolved_paths_lbl.setWordWrap(True)
+        self.resolved_paths_lbl.setStyleSheet(f"color: {COLOR_MUTED}; font-size: 11px;")
+        out_l.addWidget(self.resolved_paths_lbl)
+
+        self.lock_global_lbl = QLabel("🔒 Global/ — Read-Only (run) • Add-Only (promote)")
+        self.lock_global_lbl.setObjectName("LockBadge")
+        self.lock_global_lbl.setWordWrap(True)
+        self.lock_manual_lbl = QLabel("🔒 Manual/ — Strictly Read-Only (all ops)")
+        self.lock_manual_lbl.setObjectName("LockBadge")
+        self.lock_manual_lbl.setWordWrap(True)
+        out_l.addWidget(self.lock_global_lbl)
+        out_l.addWidget(self.lock_manual_lbl)
+        left_layout.addWidget(out_group)
+
+        opt_group = QGroupBox("Pipeline Options")
+        opt_l = QVBoxLayout(opt_group)
+        self.chk_apply_stage = QCheckBox("Stage exact matches")
+        self.chk_apply_stage.setChecked(True)
+        self.chk_recolor = QCheckBox("Generate LUT recolors")
+        self.chk_recolor.setChecked(True)
+        self.chk_drafts = QCheckBox("Render Name + VA drafts")
+        self.chk_drafts.setChecked(True)
+        self.chk_pad = QCheckBox("Pad 256×128 → 512×128")
+        self.chk_pad.setChecked(True)
+        self.chk_embed_html = QCheckBox("Embed PNGs in portable HTML")
+        self.chk_embed_html.setChecked(True)
+        for chk in (self.chk_apply_stage, self.chk_recolor, self.chk_drafts, self.chk_pad, self.chk_embed_html):
+            chk.stateChanged.connect(self._on_config_edited)
+            opt_l.addWidget(chk)
+        left_layout.addWidget(opt_group)
+        left_layout.addStretch(1)
+
+        left_scroll.setWidget(left_container)
+        splitter.addWidget(left_scroll)
+
+        # The pipeline tab is shared. QC is specific to Name.
+        self.name_tabs = QTabWidget()
+        self.name_tabs.addTab(self._build_pipeline_workspace(), "Name Pipeline")
+        self.name_tabs.addTab(self._build_qc_workspace(), "Quality Control (QC)")
+        splitter.addWidget(self.name_tabs)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([350, 1030])
+
+        main_layout.addWidget(splitter, 1)
+
+        # 3. Bottom Equivalent CLI Strip & Progress/Log Footer
+        bottom = QFrame()
+        bottom.setStyleSheet("background-color: #141A25; border-top: 1px solid #2B364B;")
+        bottom_l = QVBoxLayout(bottom)
+        bottom_l.setContentsMargins(12, 8, 12, 8)
+        bottom_l.setSpacing(6)
+
+        cli_row = QHBoxLayout()
+        cli_lbl = QLabel("Equivalent CLI:")
+        cli_lbl.setStyleSheet(f"color: {COLOR_MUTED}; font-weight: 600;")
+        self.cli_strip = QLineEdit()
+        self.cli_strip.setObjectName("CliStrip")
+        self.cli_strip.setReadOnly(True)
+        btn_copy_cli = QPushButton("Copy CLI")
+        btn_copy_cli.clicked.connect(self._copy_cli_to_clipboard)
+        cli_row.addWidget(cli_lbl)
+        cli_row.addWidget(self.cli_strip, 1)
+        cli_row.addWidget(btn_copy_cli)
+        bottom_l.addLayout(cli_row)
+
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 1)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat("Idle")
+        bottom_l.addWidget(self.progress_bar)
+
+        self.log_console = QPlainTextEdit()
+        self.log_console.setReadOnly(True)
+        self.log_console.setMaximumHeight(92)
+        self.log_console.hide()
+        log_toggle = QPushButton("Activity log")
+        log_toggle.setCheckable(True)
+        log_toggle.toggled.connect(self.log_console.setVisible)
+        cli_row.addWidget(log_toggle)
+        self.log_console.setPlaceholderText("Activity log...")
+        bottom_l.addWidget(self.log_console)
+
+        main_layout.addWidget(bottom)
+
+    def _toggle_sources_drawer(self, visible: bool) -> None:
+        if not visible:
+            self._drawer_width = max(180, self.sources_drawer.width())
+            self.sources_drawer.hide()
+        else:
+            self.sources_drawer.show()
+            total = max(self.workspace_splitter.width(), self._drawer_width + 300)
+            self.workspace_splitter.setSizes([self._drawer_width, total - self._drawer_width])
+        self.btn_toggle_drawer.setText("Hide Sources" if visible else "Show Sources")
+
+    def _build_pipeline_workspace(self) -> QWidget:
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        # Action Toolbar
+        actions = QGridLayout()
+        self.btn_preflight = QPushButton("Preflight Check")
+        self.btn_preflight.clicked.connect(self.refresh_preflight)
+
+        self.btn_run = QPushButton("▶ Run Pipeline")
+        self.btn_run.setObjectName("PrimaryBtn")
+        self.btn_run.clicked.connect(self._run_pipeline_async)
+
+        self.btn_validate = QPushButton("QA Validate")
+        self.btn_validate.clicked.connect(self._run_validate_async)
+
+        self.btn_promote_all = QPushButton("Promote All Approved")
+        self.btn_promote_all.setObjectName("PinkBtn")
+        self.btn_promote_all.clicked.connect(self._run_promote_all_async)
+
+        self.btn_export_html = QPushButton("Export Self-Contained HTML")
+        self.btn_export_html.setObjectName("PrimaryBtn")
+        self.btn_export_html.clicked.connect(lambda: self._run_export_html_async(embed=True))
+
+        self.btn_export_light_html = QPushButton("Rebuild Relative HTML")
+        self.btn_export_light_html.clicked.connect(lambda: self._run_export_html_async(embed=False))
+
+        self.btn_open_name_html = QPushButton("Open Gallery")
+        self.btn_open_name_html.setEnabled(False)
+        self.btn_open_name_html.clicked.connect(lambda: self._open_report(self.name_gallery_path))
+        self.btn_run_quality_control = QPushButton("Run Quality Control (QC)")
+        self.btn_run_quality_control.setObjectName("PrimaryBtn")
+        self.btn_run_quality_control.setToolTip("Render every original Global Name + VA from scratch and generate comparison HTML.")
+        self.btn_run_quality_control.clicked.connect(self._run_quality_control_all)
+        for index, btn in enumerate((
+            self.btn_preflight, self.btn_run, self.btn_validate, self.btn_promote_all,
+            self.btn_export_html, self.btn_export_light_html, self.btn_open_name_html,
+            self.btn_run_quality_control,
+        )):
+            actions.addWidget(btn, index // 4, index % 4)
+        layout.addLayout(actions)
+
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel("Classification:"))
+        self.reference_mode_combo = QComboBox()
+        self.reference_mode_combo.addItem("Auto (Global source)", "auto")
+        self.reference_mode_combo.addItem("Reference audit (all IDs)", "reference")
+        self.reference_mode_combo.addItem("Incremental (missing only)", "incremental")
+        self.reference_mode_combo.setToolTip("Reference audit classifies all JP IDs; Existing is only used in incremental mode.")
+        self.reference_mode_combo.currentIndexChanged.connect(self._on_config_edited)
+        mode_row.addWidget(self.reference_mode_combo)
+        self.reference_status_lbl = QLabel("")
+        self.reference_status_lbl.setWordWrap(True)
+        mode_row.addWidget(self.reference_status_lbl, 1)
+        layout.addLayout(mode_row)
+
+        # Triage Summary Badges + Search
+        self.badges_row = QGridLayout()
+        self.badge_buttons: dict[str, SummaryBadgeButton] = {}
+        for key, label in (
+            ("ALL", "All"),
+            (BUCKET_EXACT_MATCH, "Exact Match"),
+            (BUCKET_NEEDS_RECOLOR, "Needs Recolor"),
+            ("DRAFT_RENDERED", "Drafts"),
+            (BUCKET_MISSING_MASTER, "Missing Master"),
+            ("UNMAPPED_JP", "Unmapped JP"),
+            (BUCKET_SPECIAL_STYLE, "None / skipped"),
+            (BUCKET_EXISTING, "Existing"),
+            ("PADDED", "Padded"),
+            ("DIMENSION_MISMATCH", "Dim Mismatch"),
+            ("TWO_LINE", "Suspected two-line"),
+            ("SQUEEZE", "Squeezed"),
+            ("OVER_LIMIT_PROPOSAL", "Over-limit"),
+        ):
+            btn = SummaryBadgeButton(key, label, self._set_bucket_filter)
+            if key == "OVER_LIMIT_PROPOSAL":
+                btn.setStyleSheet("QPushButton { color: #ffffff; background: #991b1b; border: 1px solid #ef4444; }")
+            self.badge_buttons[key] = btn
+
+        self.badge_buttons["ALL"].set_active(True)
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Filter ID, EN/JP name, VA, folder...")
+        self.search_input.setMinimumWidth(120)
+        self.search_input.textChanged.connect(self._apply_table_filter)
+        mode_row.addWidget(self.search_input, 1)
+        layout.addLayout(self.badges_row)
+
+        # Vertical Splitter: Triage Table | Live Checkerboard Preview
+        vsplit = QSplitter(Qt.Orientation.Vertical)
+
+        self.table = QTableWidget(0, 9)
+        self.table.setHorizontalHeaderLabels(
+            ["ID", "Recipe", "EN Name", "JP Name", "Style", "Size", "VA (EN)", "Folder", "Active EN"]
+        )
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.itemSelectionChanged.connect(self._on_row_selected)
+        vsplit.addWidget(self.table)
+
+        # Checkerboard Preview Pane (Horizontal in Name mode, Stacked Wide in Serif mode)
+        self.preview_group = QGroupBox("Live Side-by-Side Checkerboard Preview (JP vs EN)")
+        prev_l = QVBoxLayout(self.preview_group)
+
+        meta_row = QHBoxLayout()
+        self.preview_meta_lbl = QLabel("Select a texture row to inspect JP vs EN transparency, glow, and metadata.")
+        self.preview_meta_lbl.setWordWrap(True)
+        self.preview_meta_lbl.setStyleSheet(f"color: {COLOR_MUTED};")
+        meta_row.addWidget(self.preview_meta_lbl, 1)
+
+        for zoom_label, mode in (("Fit", "fit"), ("1x", "1x"), ("2x", "2x")):
+            zbtn = QPushButton(zoom_label)
+            zbtn.setFixedWidth(40)
+            zbtn.clicked.connect(lambda _=False, m=mode: self._set_preview_zoom(m))
+            meta_row.addWidget(zbtn)
+        prev_l.addLayout(meta_row)
+
+        self.compare_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        jp_col = QVBoxLayout()
+        jp_lbl = QLabel("JP Datamine Source")
+        jp_lbl.setStyleSheet(f"color: {COLOR_MUTED}; font-weight: 600;")
+        self.preview_jp = CheckerboardImageWidget("No JP preview")
+        jp_col.addWidget(jp_lbl)
+        jp_col.addWidget(self.preview_jp, 1)
+
+        en_col = QVBoxLayout()
+        self.en_preview_title = QLabel("EN Staged / Reference")
+        self.en_preview_title.setStyleSheet(f"color: {COLOR_GOLD}; font-weight: 600;")
+        self.preview_en = CheckerboardImageWidget("No EN asset yet")
+        en_col.addWidget(self.en_preview_title)
+        en_col.addWidget(self.preview_en, 1)
+
+        self.compare_layout.addLayout(jp_col, 1)
+        self.compare_layout.addLayout(en_col, 1)
+        prev_l.addLayout(self.compare_layout, 1)
+
+        review_btns = QHBoxLayout()
+        self.btn_approve_one = QPushButton("Approve & Promote Selected")
+        self.btn_approve_one.setObjectName("PrimaryBtn")
+        self.btn_approve_one.setEnabled(False)
+        self.btn_approve_one.clicked.connect(self._approve_selected_item)
+
+        self.btn_reject_one = QPushButton("Reject Staged File")
+        self.btn_reject_one.setEnabled(False)
+        self.btn_reject_one.clicked.connect(self._reject_selected_item)
+
+        self.btn_add_override = QPushButton("Add JP → EN Override…")
+        self.btn_add_override.setObjectName("PinkBtn")
+        self.btn_add_override.setEnabled(False)
+        self.btn_add_override.clicked.connect(self._add_override_for_selected)
+
+        review_btns.addWidget(self.btn_approve_one)
+        review_btns.addWidget(self.btn_reject_one)
+        review_btns.addWidget(self.btn_add_override)
+        review_btns.addStretch(1)
+        prev_l.addLayout(review_btns)
+
+        vsplit.addWidget(self.preview_group)
+        vsplit.setSizes([340, 290])
+        layout.addWidget(vsplit, 1)
+        return panel
+

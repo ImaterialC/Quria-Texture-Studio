@@ -1,0 +1,549 @@
+"""Serif texture review, lossless staging and variant-specific replacement drafts."""
+
+from __future__ import annotations
+
+import configparser
+import csv
+import re
+import shutil
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+from urllib.parse import quote
+
+from quria import APP_BRANDING
+from quria.core.config import (
+    PreflightItem,
+    PreflightReport,
+    QuriaConfig,
+    check_jp_texture_matches,
+    discover_jp_textures,
+    run_preflight,
+)
+from quria.core.database import (
+    DatabaseSchemaInfo,
+    STYLE_PINK,
+    STYLE_UNKNOWN,
+    detect_db_schema,
+    load_master_db,
+    open_sqlite_readonly,
+)
+from quria.core.fetcher import AssetFetcher
+from quria.core.gallery import build_previews_from_manifest, render_gallery_html
+from quria.core.guards import ProtectedFolderGuard, ProtectedPathError, ensure_safe_subdirs, sha256_file
+from quria.core.name_resolver import NameResolver, load_va_translation_map, translate_va_name
+from quria.core.plugin import (
+    BUCKET_EXACT_MATCH,
+    BUCKET_EXISTING,
+    BUCKET_MISSING_MASTER,
+    BUCKET_SPECIAL_STYLE,
+    BUCKET_UNMAPPED_TEXT,
+    PromoteResult,
+    RunResult,
+    TextureModule,
+    TriageDecision,
+)
+from quria.core.recolor import PIL_AVAILABLE, read_png_dimensions
+from quria.core.validator import ValidationSummary, read_manifest, validate_serif_run, verify_serif_output
+from quria.modules.name.identity import make_identity_resolver
+from quria.modules.serif.assets import (
+    CHARA_SERIF_RE,
+    ORGANIZED,
+    external_references,
+    format_variant_key,
+    parse_serif_filename,
+    scan_en_serif_tree,
+    variant_display_label,
+)
+from quria.modules.serif.dimensions import review_transform_details, visible_box, centered, measure, read_rgba
+from quria.modules.serif.layout import SerifFitError, render_serif_png, resolve_serif_font
+from quria.modules.serif.text_resolver import SerifTextResolver
+
+
+def github_raw_url(path: Optional[Path]) -> str:
+    """Build a raw GitHub URL from local .git/HEAD and .git/config only; never contacts GitHub."""
+    if path is None:
+        return ""
+    try:
+        resolved = Path(path).resolve()
+        for root in (resolved.parent, *resolved.parents):
+            git_dir = root / ".git"
+            head_path, config_path = git_dir / "HEAD", git_dir / "config"
+            if not (head_path.is_file() and config_path.is_file()):
+                continue
+            head = head_path.read_text(encoding="utf-8").strip()
+            if not head.startswith("ref: refs/heads/"):
+                return ""
+            branch_name = head.removeprefix("ref: refs/heads/").strip()
+            parser = configparser.ConfigParser(interpolation=None)
+            parser.read(config_path, encoding="utf-8")
+            remote = parser.get('remote "origin"', "url", fallback="").strip()
+            remote = remote.removesuffix(".git")
+            match = re.fullmatch(
+                r"(?:https?://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+)/([^/]+)/?",
+                remote,
+                flags=re.IGNORECASE,
+            )
+            if not match:
+                return ""
+            owner, repository = match.groups()
+            relative = resolved.relative_to(root).as_posix()
+            encoded_path = "/".join(quote(segment, safe="") for segment in relative.split("/"))
+            encoded_branch = quote(branch_name, safe="/")
+            return f"https://raw.githubusercontent.com/{owner}/{repository}/{encoded_branch}/{encoded_path}"
+    except (OSError, ValueError, configparser.Error):
+        return ""
+    return ""
+
+
+
+def _clean_directory(path: Path) -> None:
+    if path.exists():
+        shutil.rmtree(path)
+
+
+def _resolve_character_text_dir(config: QuriaConfig, name_dict_path: Optional[Path]) -> Optional[Path]:
+    """Resolve explicit `character_text_dir` or fall back to sibling `Text/Character/` of `1_Names.txt`."""
+    explicit = config.sources.character_text_dir.resolved_local_path(config.base_dir)
+    if explicit is not None and explicit.is_dir():
+        return explicit
+    if name_dict_path is not None and name_dict_path.is_file():
+        parent = name_dict_path.parent
+        if parent.is_dir() and any(
+            p.suffix.lower() == ".txt" and not p.name.startswith(("1_", "2_", "3_", "4_", "5_", "6_", "_"))
+            for p in parent.iterdir()
+        ):
+            return parent
+    return None
+
+
+def _write_serif_reports(
+    decisions: list[TriageDecision],
+    work_dir: Path,
+    schema_info: DatabaseSchemaInfo,
+    embed_images: bool,
+    audit_summary: str,
+    serif_font_used: Optional[Path] = None,
+) -> dict[str, Path]:
+    """Write Serif manifest.csv, missing_masters.csv, unmapped_serifs.csv, special_style_review.csv, report MD, gallery.html."""
+    reports_dir = work_dir / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+
+    manifest_path = reports_dir / "manifest.csv"
+    missing_path = reports_dir / "missing_masters.csv"
+    unmapped_path = reports_dir / "unmapped_serifs.csv"
+    special_path = reports_dir / "special_style_review.csv"
+    coverage_path = reports_dir / "serif_coverage_report.md"
+    gallery_path = reports_dir / "gallery.html"
+
+    manifest_fields = [
+        "texture_id",
+        "unit_id",
+        "variant",
+        "variant_label",
+        "filename",
+        "bucket",
+        "unit_name",
+        "unit_name_jp",
+        "base_character",
+        "folder_name",
+        "rarity",
+        "target_style",
+        "jp_dimensions",
+        "jp_palette",
+        "jp_sha256",
+        "jp_path",
+        "mapping_status",
+        "text_source",
+        "source_text_jp",
+        "target_text_en",
+        "profile_status",
+        "source_en_path",
+        "output_path",
+        "draft_rendered",
+        "voice_jp",
+        "voice_en",
+        "missing_master_path",
+        "in_excluded_dir",
+        "reason",
+    ]
+    manifest_fields.extend([
+        "active_en_path", "reference_path", "reference_origin", "en_dimensions", "dimension_action",
+        "padded", "padding_offset", "ink_bbox", "suspected_two_line", "scale_x", "scale_x_percent",
+        "resize_scale", "resize_percent", "height_ratio", "height_ratio_percent", "limit_exceeded",
+        "scale_warning", "font_size", "font_path", "output_sha256", "visible_ink_bbox",
+        "en_source_label", "problem", "proposal", "source_sha256",
+        "jp_local_path", "source_en_local_path", "output_local_path",
+        "jp_repo_url", "source_en_repo_url", "output_repo_url",
+    ])
+    with manifest_path.open("w", newline="", encoding="utf-8-sig") as stream:
+        writer = csv.DictWriter(stream, fieldnames=manifest_fields)
+        writer.writeheader()
+        for dec in decisions:
+            row = {key: getattr(dec, key, "") for key in manifest_fields}
+            squash = float(getattr(dec, "scale_x", 1.0) or 1.0)
+            resize = float(getattr(dec, "resize_scale", 1.0) or 1.0)
+            height_ratio = float(getattr(dec, "height_ratio", 1.0) or 1.0)
+            row.update(
+                scale_x_percent=f"{squash * 100:.1f}%",
+                resize_percent=f"{resize * 100:.1f}%",
+                height_ratio_percent=f"{height_ratio * 100:.1f}%",
+                scale_warning=(squash < 0.70 or height_ratio < 1.00),
+                limit_exceeded=bool(getattr(dec, "limit_exceeded", False)),
+                output_sha256=sha256_file(dec.output_path) if dec.output_path else "",
+                jp_local_path=str(dec.jp_path.resolve()) if dec.jp_path else "",
+                source_en_local_path=str(dec.source_en_path.resolve()) if dec.source_en_path else "",
+                output_local_path=str(dec.output_path.resolve()) if dec.output_path else "",
+                jp_repo_url=github_raw_url(dec.jp_path),
+                source_en_repo_url=github_raw_url(dec.source_en_path),
+                output_repo_url=github_raw_url(dec.output_path),
+            )
+            writer.writerow(row)
+
+    # missing_masters.csv (mapped EN text ready/rendered as drafts)
+    missing_items = [d for d in decisions if d.bucket == BUCKET_MISSING_MASTER]
+    with missing_path.open("w", newline="", encoding="utf-8-sig") as stream:
+        fields = [
+            "filename",
+            "unit_id",
+            "variant",
+            "variant_label",
+            "character",
+            "folder_name",
+            "jp_dimensions",
+            "text_source",
+            "jp_text",
+            "en_text",
+            "draft_rendered",
+            "output_path",
+        ]
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        for dec in missing_items:
+            writer.writerow(
+                {
+                    "filename": dec.filename,
+                    "unit_id": "" if dec.unit_id is None else dec.unit_id,
+                    "variant": dec.variant,
+                    "variant_label": dec.variant_label,
+                    "character": dec.unit_name or dec.base_character,
+                    "folder_name": dec.folder_name,
+                    "jp_dimensions": dec.jp_dimensions,
+                    "text_source": dec.text_source,
+                    "jp_text": dec.source_text_jp,
+                    "en_text": dec.target_text_en,
+                    "draft_rendered": dec.draft_rendered,
+                    "output_path": str(dec.output_path) if dec.output_path else "",
+                }
+            )
+
+    # unmapped_serifs.csv — directly round-trip re-importable as `serif_dictionary`
+    unmapped_items = [d for d in decisions if d.bucket == BUCKET_UNMAPPED_TEXT
+                      or d.suspected_two_line or getattr(d, "limit_exceeded", False)
+                      or d.mapping_status in {"DIMENSION_MISMATCH", "TEXT_TOO_LONG", "EMPTY_DRAFT"}]
+    with unmapped_path.open("w", newline="", encoding="utf-8-sig") as stream:
+        fields = [
+            "filename",
+            "unit_id",
+            "variant",
+            "variant_label",
+            "character",
+            "character_jp",
+            "jp_dimensions",
+            "jp_text",
+            "en_text",
+            "mapping_status",
+            "suspected_two_line",
+        ]
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        for dec in unmapped_items:
+            writer.writerow(
+                {
+                    "filename": dec.filename,
+                    "unit_id": "" if dec.unit_id is None else dec.unit_id,
+                    "variant": dec.variant,
+                    "variant_label": dec.variant_label,
+                    "character": dec.unit_name or dec.base_character,
+                    "character_jp": dec.unit_name_jp,
+                    "jp_dimensions": dec.jp_dimensions,
+                    "jp_text": dec.source_text_jp,
+                    "en_text": dec.target_text_en,
+                    "mapping_status": dec.mapping_status,
+                    "suspected_two_line": dec.suspected_two_line,
+                }
+            )
+
+    # special_style_review.csv
+    special_items = [d for d in decisions if d.bucket == BUCKET_SPECIAL_STYLE]
+    with special_path.open("w", newline="", encoding="utf-8-sig") as stream:
+        fields = [
+            "filename",
+            "unit_id",
+            "variant",
+            "unit_name",
+            "unit_name_jp",
+            "mapping_status",
+            "jp_dimensions",
+            "reason",
+        ]
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        for dec in special_items:
+            writer.writerow(
+                {
+                    "filename": dec.filename,
+                    "unit_id": "" if dec.unit_id is None else dec.unit_id,
+                    "variant": dec.variant,
+                    "unit_name": dec.unit_name,
+                    "unit_name_jp": dec.unit_name_jp,
+                    "mapping_status": dec.mapping_status,
+                    "jp_dimensions": dec.jp_dimensions,
+                    "reason": dec.reason,
+                }
+            )
+
+    # serif_coverage_report.md
+    counts = Counter(d.bucket for d in decisions)
+    variant_counts = Counter(d.variant for d in decisions)
+    draft_count = sum(1 for d in decisions if d.draft_rendered)
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    lines = [
+        f"# {APP_BRANDING} — Serif Coverage Report",
+        "",
+        f"- Generated: `{timestamp}`",
+        f"- Detected DB Schema: `{schema_info.schema_kind}`",
+        f"- Pillow available: `{PIL_AVAILABLE}`",
+        f"- Total JP datamined Serif textures scanned: **{len(decisions)}**",
+        (
+            f"- Serif draft renderer: **{draft_count}** rendered into `reports/Draft_Rendered/` "
+            f"(font: `{serif_font_used.name if serif_font_used else 'none'}`)"
+        ),
+        f"- Unmapped Serif text guardrail hits: **{len(unmapped_items)}** (fill `unmapped_serifs.csv` or `serif_overrides.json`)",
+        "",
+        "## JP and EN pairs",
+        "",
+        audit_summary,
+        "",
+        "See [dimension_audit.csv](dimension_audit.csv) for every source. Two-line flags overlap the size counts.",
+        "",
+        "## Triage Summary",
+        "",
+        "| Bucket | Count | Action / Destination |",
+        "|---|---:|---|",
+        f"| EXISTING | {counts[BUCKET_EXISTING]} | Matching organized EN assets |",
+        f"| EXACT_MATCH | {counts[BUCKET_EXACT_MATCH]} | Lossless staging for Global/ |",
+        f"| `{BUCKET_MISSING_MASTER}` | {counts[BUCKET_MISSING_MASTER]} | Verified EN serif mapped ({draft_count} rendered in `reports/Draft_Rendered/`) -> promote to `Re_Image/` (zero fan-out) |",
+        f"| `{BUCKET_UNMAPPED_TEXT}` | {counts[BUCKET_UNMAPPED_TEXT]} | Guardrail blocked (never renders raw JP or `catch_copy`); JP ref in `reports/Missing_Masters/` & template in `unmapped_serifs.csv` |",
+        f"| `{BUCKET_SPECIAL_STYLE}` | {counts[BUCKET_SPECIAL_STYLE]} | Logged in `special_style_review.csv` |",
+        "",
+        "## Variant Breakdown",
+        "",
+        "| Variant | Role | Count |",
+        "|---|---|---:|",
+    ]
+    for var_key in sorted(variant_counts, key=lambda v: (0 if v == "base" else 1, v)):
+        lines.append(f"| `{var_key}` | {variant_display_label(var_key)} | {variant_counts[var_key]} |")
+    coverage_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Portable gallery.html
+    with manifest_path.open(encoding="utf-8-sig", newline="") as stream:
+        gallery_items = list(csv.DictReader(stream))
+    render_gallery_html(
+        items=gallery_items,
+        gallery_path=gallery_path,
+        embed_images=embed_images,
+        module_label="Serif",
+        schema_label=schema_info.schema_kind,
+    )
+
+    return {
+        "manifest": manifest_path,
+        "dimension_audit": reports_dir / "dimension_audit.csv",
+        "missing_masters": missing_path,
+        "unmapped_serifs": unmapped_path,
+        "special_review": special_path,
+        "coverage_report": coverage_path,
+        "gallery": gallery_path,
+    }
+
+
+class SerifTextureModule(TextureModule):
+    """Active Serif (`chara_serif_<unit_id>[_<nn>].png`) localization module."""
+
+    module_id = "serif"
+    display_name = "Serif (Catchphrase & Ascension Banners)"
+    description = (
+        "Localizes chara_serif_<unit_id>[_<nn>].png gacha/ascension serif banners with "
+        "strict per-(unit_id, variant) triage, empirical Bold Serif coral-pink rendering, "
+        "and UNMAPPED_TEXT guardrails."
+    )
+    is_implemented = True
+    status_label = "ACTIVE"
+    filename_pattern = r"^chara_serif_(\d+)(?:_(\d+))?\.png$"
+
+    @staticmethod
+    def parse_serif_filename(filename: str) -> Optional[tuple[int, Optional[int]]]:
+        """Parse (unit_id, variant_index) from chara_serif_<unit_id>[_<nn>].png."""
+        return parse_serif_filename(filename)
+
+    def preflight(self, config: QuriaConfig) -> PreflightReport:
+        base_report = run_preflight(config, module_id="serif")
+        items = list(base_report.items)
+
+        # Recursive JP Serif texture count check
+        local_jp = config.jp_source_for("serif").resolved_local_path(config.base_dir)
+        match_item = check_jp_texture_matches(local_jp, CHARA_SERIF_RE, "Serif")
+        if match_item is not None:
+            items.append(match_item)
+
+        # Warn if active_en_dir points directly inside legacy Crunchyroll/ instead of Alpha/Serif/
+        en_dir = config.active_en_path_for("serif")
+        if en_dir is not None and en_dir.is_dir() and en_dir.name.casefold() == "crunchyroll":
+            items.append(
+                PreflightItem(
+                    "serif_en_dir_hint",
+                    "Active EN Serif Root Hint",
+                    "WARNING",
+                    (
+                        f"Active EN dir points inside legacy '{en_dir.name}/'. "
+                        f"Point outputs.active_en_dir to '{en_dir.parent}' to include root manual PNGs "
+                        "and keep Crunchyroll/ protected as a read-only Global fallback."
+                    ),
+                    str(en_dir),
+                    required=False,
+                )
+            )
+
+        # Serif overrides JSON status
+        serif_ovr = config.serif_overrides_path
+        if serif_ovr is not None and serif_ovr.is_file():
+            items.append(
+                PreflightItem("serif_overrides", "Serif Overrides JSON", "OK", f"Loaded ({serif_ovr})", str(serif_ovr), required=False)
+            )
+        else:
+            items.append(
+                PreflightItem(
+                    "serif_overrides",
+                    "Serif Overrides JSON",
+                    "WARNING",
+                    f"Not created yet ({serif_ovr or 'serif_overrides.json'}); will be created when adding overrides.",
+                    str(serif_ovr or ""),
+                    required=False,
+                )
+            )
+
+        # Optional Serif dictionary
+        sdict_local = config.sources.serif_dictionary.resolved_local_path(config.base_dir)
+        if sdict_local is not None:
+            if sdict_local.is_file():
+                items.append(
+                    PreflightItem("serif_dictionary", "Serif Dictionary", "OK", f"Loaded ({sdict_local.name})", str(sdict_local), required=False)
+                )
+            else:
+                items.append(
+                    PreflightItem("serif_dictionary", "Serif Dictionary", "WARNING", f"File not found: {sdict_local}", str(sdict_local), required=False)
+                )
+
+        # Optional Text/Character/ directory
+        name_dict_local = config.sources.name_dictionary.resolved_local_path(config.base_dir)
+        char_dir = _resolve_character_text_dir(config, name_dict_local)
+        if char_dir is not None:
+            items.append(
+                PreflightItem("character_text_dir", "Character Text Dir", "OK", f"Ready ({char_dir})", str(char_dir), required=False)
+            )
+
+        # Probe unit_profile.catch_copy availability if local master.db exists
+        local_db = config.sources.master_db.resolved_local_path(config.base_dir)
+        if local_db is not None and local_db.is_file():
+            try:
+                conn = open_sqlite_readonly(local_db)
+                try:
+                    schema = detect_db_schema(conn)
+                    items.append(
+                        PreflightItem(
+                            "serif_catch_copy",
+                            "DB unit_profile.catch_copy",
+                            "OK" if schema.has_catch_copy else "WARNING",
+                            f"Column present ({schema.schema_kind})"
+                            if schema.has_catch_copy
+                            else "catch_copy column not present in unit_profile",
+                            str(local_db),
+                            required=False,
+                        )
+                    )
+                finally:
+                    conn.close()
+            except Exception as err:
+                items.append(
+                    PreflightItem(
+                        "serif_catch_copy",
+                        "DB unit_profile.catch_copy",
+                        "WARNING",
+                        f"Could not inspect master.db: {err}",
+                        str(local_db),
+                        required=False,
+                    )
+                )
+
+        items.append(
+            PreflightItem(
+                "serif_module_status",
+                "Serif Module Status",
+                "OK",
+                "Active Serif localization pipeline ready.",
+                "",
+                required=False,
+            )
+        )
+        return PreflightReport(items=tuple(items))
+
+    def _resolve_inputs(
+        self,
+        config: QuriaConfig,
+        allow_network: bool = True,
+    ) -> dict[str, Optional[Path]]:
+        work_dir = config.work_path_for("serif")
+        active = config.active_en_path_for("serif")
+        external = config.global_serif_reference_path
+        jp = config.jp_source_for("serif").resolved_local_path(config.base_dir)
+        for root in (active, external, jp):
+            if root and (root == work_dir or root in work_dir.parents or work_dir in root.parents):
+                raise ProtectedPathError(f"Serif staging overlaps an input folder: {root}")
+        if active and external and (active == external or active in external.parents or external in active.parents):
+            raise ProtectedPathError("External Serif references must be separate from active EN.")
+        fetcher = AssetFetcher(cache_dir=work_dir / "cache")
+        base_dir = config.base_dir
+
+        db_res = fetcher.resolve_file(
+            config.sources.master_db, base_dir, "master.db", required=True, allow_network=allow_network
+        )
+        jp_res = fetcher.resolve_directory(
+            config.jp_source_for("serif"), base_dir, "jp_serif_textures", required=True, allow_network=allow_network
+        )
+        names_res = fetcher.resolve_file(
+            config.sources.name_dictionary, base_dir, "1_Names.txt", required=False, allow_network=allow_network
+        )
+        va_res = fetcher.resolve_file(
+            config.sources.va_dictionary, base_dir, "2_Voice Actress.txt", required=False, allow_network=allow_network
+        )
+        unit_fb_res = fetcher.resolve_file(
+            config.sources.unit_names_fallback, base_dir, "unit_names.txt", required=False, allow_network=allow_network
+        )
+        serif_dict_res = fetcher.resolve_file(
+            config.sources.serif_dictionary, base_dir, "serif_dictionary.csv", required=False, allow_network=allow_network
+        )
+        assert db_res is not None and jp_res is not None
+        name_dict_path = names_res.path if names_res else None
+        return {
+            "master_db": db_res.path,
+            "jp_dir": jp_res.path,
+            "name_dict": name_dict_path,
+            "va_dict": va_res.path if va_res else None,
+            "unit_names": unit_fb_res.path if unit_fb_res else None,
+            "serif_dict": serif_dict_res.path if serif_dict_res else None,
+            "char_text_dir": _resolve_character_text_dir(config, name_dict_path),
+        }
+

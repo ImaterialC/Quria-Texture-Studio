@@ -1,0 +1,529 @@
+                decisions.append(
+                    TriageDecision(
+                        texture_id=tex_id,
+                        filename=jp_path.name,
+                        jp_path=jp_path,
+                        jp_dimensions=jp_dims,
+                        jp_palette=jp_pal,
+                        jp_sha256=jp_sha,
+                        unit_name=record.unit_name,
+                        unit_name_jp=record.unit_name_jp,
+                        base_character=record.base_character,
+                        folder_name=record.folder_name,
+                        rarity=record.rarity,
+                        target_style=record.target_style,
+                        mapping_status=record.mapping_status,
+                        profile_status=record.profile_status,
+                        bucket=BUCKET_NEEDS_RECOLOR,
+                        reason=(
+                            f"Only opposite style ({opposite_style}) exists in EN "
+                            f"({opp_tpl.relative_path}); requires {record.target_style} recolor review."
+                        ),
+                        source_en_path=opp_tpl.path,
+                        source_en_style=opposite_style,
+                        source_en_voice_jp=src_voice_jp,
+                        output_path=staged_path,
+                        recolored=did_recolor,
+                        voice_jp=voice_jp,
+                        voice_en=voice_en,
+                        is_collab=record.is_collab,
+                        is_duo=record.is_duo,
+                        in_excluded_dir=in_excl,
+                        name_source=record.name_source,
+                    )
+                )
+                continue
+
+            if opp_dim_mismatch is not None:
+                src_rec = db_records.get(opp_dim_mismatch.texture_id)
+                src_voice_jp = src_rec.voice_jp if src_rec is not None else ""
+                offset = (
+                    can_pad_canvas((opp_dim_mismatch.width, opp_dim_mismatch.height), (jp_w, jp_h))
+                    if config.options.pad_canvas
+                    else None
+                )
+                if offset is not None:
+                    if voices_conflict(src_voice_jp, voice_jp):
+                        raise RuntimeError(
+                            f"VA-parity guardrail violated on padded NEEDS_RECOLOR {tex_id}: "
+                            f"source {opp_dim_mismatch.texture_id} ({src_voice_jp}) != target ({voice_jp})"
+                        )
+                    staged_path = recolor_root / record.folder_name / jp_path.name
+                    guard.assert_run_writable(staged_path)
+                    did_recolor = False
+                    if recolor:
+                        recolor_png(
+                            src_path=opp_dim_mismatch.path,
+                            dst_path=staged_path,
+                            src_style=opposite_style,
+                            dst_style=record.target_style,
+                            calibration=calibration,
+                            pad_target_size=(jp_w, jp_h),
+                            pad_offset=offset,
+                        )
+                        did_recolor = True
+                    decisions.append(
+                        TriageDecision(
+                            texture_id=tex_id,
+                            filename=jp_path.name,
+                            jp_path=jp_path,
+                            jp_dimensions=jp_dims,
+                            jp_palette=jp_pal,
+                            jp_sha256=jp_sha,
+                            unit_name=record.unit_name,
+                            unit_name_jp=record.unit_name_jp,
+                            base_character=record.base_character,
+                            folder_name=record.folder_name,
+                            rarity=record.rarity,
+                            target_style=record.target_style,
+                            mapping_status=record.mapping_status,
+                            profile_status=record.profile_status,
+                            bucket=BUCKET_NEEDS_RECOLOR,
+                            reason=(
+                                f"Only opposite style ({opposite_style}) exists in EN "
+                                f"({opp_dim_mismatch.relative_path}, "
+                                f"{opp_dim_mismatch.width}x{opp_dim_mismatch.height}); "
+                                f"recolored to {record.target_style} and padded to {jp_dims} "
+                                f"at offset {offset[0]},{offset[1]}."
+                            ),
+                            source_en_path=opp_dim_mismatch.path,
+                            source_en_style=opposite_style,
+                            source_en_voice_jp=src_voice_jp,
+                            output_path=staged_path,
+                            recolored=did_recolor,
+                            padded=True,
+                            padding_offset=f"{offset[0]},{offset[1]}",
+                            voice_jp=voice_jp,
+                            voice_en=voice_en,
+                            is_collab=record.is_collab,
+                            is_duo=record.is_duo,
+                            in_excluded_dir=in_excl,
+                            name_source=record.name_source,
+                        )
+                    )
+                    continue
+
+                decisions.append(
+                    TriageDecision(
+                        texture_id=tex_id,
+                        filename=jp_path.name,
+                        jp_path=jp_path,
+                        jp_dimensions=jp_dims,
+                        jp_palette=jp_pal,
+                        jp_sha256=jp_sha,
+                        unit_name=record.unit_name,
+                        unit_name_jp=record.unit_name_jp,
+                        base_character=record.base_character,
+                        folder_name=record.folder_name,
+                        rarity=record.rarity,
+                        target_style=record.target_style,
+                        mapping_status=record.mapping_status,
+                        profile_status=record.profile_status,
+                        bucket=BUCKET_SPECIAL_STYLE,
+                        reason=(
+                            f"Dimension mismatch on opposite-style template: JP is {jp_dims} "
+                            f"but EN ({opp_dim_mismatch.relative_path}) is "
+                            f"{opp_dim_mismatch.width}x{opp_dim_mismatch.height}."
+                        ),
+                        source_en_path=opp_dim_mismatch.path,
+                        source_en_style=opposite_style,
+                        source_en_voice_jp=src_voice_jp,
+                        voice_jp=voice_jp,
+                        voice_en=voice_en,
+                        is_collab=record.is_collab,
+                        is_duo=record.is_duo,
+                        in_excluded_dir=in_excl,
+                        name_source=record.name_source,
+                    )
+                )
+                continue
+
+            # Neither PINK nor GOLDEN exists for this character in EN.
+            missing_dest = missing_masters_root / record.folder_name / jp_path.name
+            guard.assert_run_writable(missing_dest)
+            missing_dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(jp_path, missing_dest)
+
+            draft_path = draft_root / record.folder_name / jp_path.name
+            guard.assert_run_writable(draft_path)
+            did_draft = False
+            draft_excluded = tex_id in excluded_draft_set
+            display_name = format_draft_display_name(record)
+            if (
+                effective_render_drafts
+                and resolved_font is not None
+                and not draft_excluded
+                and not contains_japanese_script(display_name)
+            ):
+                render_draft_png(
+                    text=display_name,
+                    width=jp_w,
+                    height=jp_h,
+                    style=record.target_style,
+                    font_path=resolved_font,
+                    dst_path=draft_path,
+                    va_text=voice_en,
+                )
+                did_draft = True
+
+            reason = "No EN template exists for this character in either style."
+            if draft_excluded:
+                reason += f" Draft rendering excluded by ID policy ({tex_id})."
+            elif did_draft:
+                reason += " Two-line draft rendered into reports/Draft_Rendered/."
+
+            decisions.append(
+                TriageDecision(
+                    texture_id=tex_id,
+                    filename=jp_path.name,
+                    jp_path=jp_path,
+                    jp_dimensions=jp_dims,
+                    jp_palette=jp_pal,
+                    jp_sha256=jp_sha,
+                    unit_name=record.unit_name,
+                    unit_name_jp=record.unit_name_jp,
+                    base_character=record.base_character,
+                    folder_name=record.folder_name,
+                    rarity=record.rarity,
+                    target_style=record.target_style,
+                    mapping_status=record.mapping_status,
+                    profile_status=record.profile_status,
+                    bucket=BUCKET_MISSING_MASTER,
+                    reason=reason,
+                    output_path=draft_path if did_draft else None,
+                    draft_rendered=did_draft,
+                    voice_jp=voice_jp,
+                    voice_en=voice_en,
+                    missing_master_path=missing_dest,
+                    is_collab=record.is_collab,
+                    is_duo=record.is_duo,
+                    in_excluded_dir=in_excl,
+                    name_source=record.name_source,
+                )
+            )
+
+        for decision in decisions:
+            installed = active_by_id.get(decision.texture_id, [])
+            decision.active_en_path = installed[0].path if installed else None
+            decision.reference_origin = (
+                "ACTIVE_EN" if decision.bucket == BUCKET_EXISTING
+                else reference_origin
+            )
+            if decision.bucket == BUCKET_SPECIAL_STYLE:
+                decision.reason = "NONE — no automatic generation. " + decision.reason
+            if decision.bucket != BUCKET_EXISTING:
+                decision.reason += f" Reference source: {reference_origin}. Active EN: " + (
+                    str(decision.active_en_path) if decision.active_en_path else "not installed"
+                )
+        # Post-run protected folder verification
+        violations = guard.verify_snapshots_unchanged(pre_snapshots, allow_global_additions=False)
+        if violations:
+            raise ProtectedPathError("Protected folders were modified during run(): " + "; ".join(violations))
+
+        reports = _write_reports(
+            decisions=decisions,
+            work_dir=work_dir,
+            profile_mismatches=profile_mismatches,
+            calibration=calibration,
+            schema_info=schema_info,
+            apply_stage=apply_stage,
+            jp_hash_groups=jp_hash_groups,
+            excluded_draft_ids=excluded_draft_set,
+            embed_images=effective_embed,
+            draft_font_used=resolved_font,
+        )
+        unmapped_count = sum(1 for d in decisions if d.mapping_status == "UNMAPPED_JP_NAME")
+        cal_summary = (
+            f"2D LUT {calibration.v_bins}x{calibration.s_bins}: "
+            f"{calibration.aligned_pair_count}/{calibration.pair_count} aligned Global pairs"
+        )
+        return RunResult(
+            module_id=self.module_id,
+            decisions=decisions,
+            reports=reports,
+            schema_kind=schema_info.schema_kind,
+            unmapped_count=unmapped_count,
+            calibration_summary=cal_summary,
+        )
+
+    def promote(
+        self,
+        config: QuriaConfig,
+        *,
+        apply_changes: bool = False,
+        fan_out: bool = True,
+        move_files: bool = False,
+        from_exact_dir: Optional[Path] = None,
+        from_recolor_dir: Optional[Path] = None,
+        from_draft_dir: Optional[Path] = None,
+        allow_network: bool = True,
+    ) -> PromoteResult:
+        """Promote staged PNGs into pure provenance folders with strict guards.
+
+        Routing:
+          - Staged_Exact_Match/     -> Global/<Character>/   (STRICT ADD-ONLY)
+          - Needs_Review_Recolored/ -> Re_Color/<Character>/ (+ alt fan-out to Re_Color/)
+          - reports/Draft_Rendered/ -> Re_Image/<Character>/ (+ alt fan-out to Re_Image/)
+          - Manual/                 -> STRICTLY READ-ONLY across all operations.
+        """
+        en_dir = config.active_en_path_for("name")
+        if en_dir is None or not en_dir.is_dir():
+            raise FileNotFoundError(f"Active EN directory not found: {en_dir}")
+
+        out_cfg = config.outputs
+        ensure_safe_subdirs(
+            en_dir,
+            (out_cfg.global_subdir, out_cfg.manual_subdir, out_cfg.recolor_subdir, out_cfg.reimage_subdir),
+        )
+        guard = ProtectedFolderGuard(
+            en_dir,
+            global_subdir=out_cfg.global_subdir,
+            manual_subdir=out_cfg.manual_subdir,
+        )
+        pre_snapshots = guard.capture_protected_snapshots()
+
+        resolved = self._resolve_inputs(config, allow_network=allow_network)
+        master_db = resolved["master_db"]
+        jp_dir = resolved["jp_dir"]
+        assert master_db is not None
+
+        work_dir = config.work_path_for("name")
+        exact_src = from_exact_dir or (work_dir / "Staged_Exact_Match")
+        recolor_src = from_recolor_dir or (work_dir / "Needs_Review_Recolored")
+        draft_src = from_draft_dir or (work_dir / "reports" / "Draft_Rendered")
+
+        global_root = en_dir / out_cfg.global_subdir
+        recolor_root = en_dir / out_cfg.recolor_subdir
+        reimage_root = en_dir / out_cfg.reimage_subdir
+
+        active_by_id, _, preferred_folder_map, collab_texture_ids = scan_en_name_tree(
+            en_root=en_dir,
+            global_subdir=out_cfg.global_subdir,
+            manual_subdir=out_cfg.manual_subdir,
+            recolor_subdir=out_cfg.recolor_subdir,
+            reimage_subdir=out_cfg.reimage_subdir,
+            excluded_release_dirs=config.options.excluded_release_dirs,
+            include_excluded=config.options.include_excluded_dirs,
+        )
+        name_resolver = NameResolver(
+            overrides_path=config.name_overrides_path,
+            names_dict_path=resolved["name_dict"],
+            unit_names_path=resolved["unit_names"],
+        )
+        identity_fn = make_identity_resolver(name_resolver)
+        known_collab_names = detect_known_collab_names(master_db, collab_texture_ids, name_resolver)
+        db_records, _, _ = load_master_db(
+            db_path=master_db,
+            resolver=name_resolver,
+            known_collab_names=known_collab_names,
+            preferred_folder_map=preferred_folder_map,
+            identity_fn=identity_fn,
+        )
+
+        jp_dims_by_id: dict[int, tuple[int, int]] = {}
+        if jp_dir is not None and jp_dir.is_dir():
+            for tid, jp_path in require_name_textures(jp_dir).items():
+                jp_dims_by_id[tid] = read_png_dimensions(jp_path)
+
+        result = PromoteResult()
+        claimed_ids = set(active_by_id.keys())
+        fan_out_masters: list[tuple[UnitRecord, Path, tuple[int, int], Path, bool]] = []
+
+        stages = [
+            (exact_src, global_root, True, result.promoted_global),
+            (recolor_src, recolor_root, False, result.promoted_recolor),
+            (draft_src, reimage_root, False, result.promoted_reimage),
+        ]
+
+        external = config.resolve_path(config.sources.global_datamine_root)
+        for src_dir, dest_root, is_global_add_only, bucket_list in stages:
+            src_resolved = src_dir.resolve()
+            if external is not None and (
+                external == src_resolved or external in src_resolved.parents or src_resolved in external.parents
+            ):
+                raise ProtectedPathError("Original Global assets must not be used as promotion staging.")
+            if not src_dir.exists():
+                continue
+            for png_path in sorted(src_dir.rglob("*.png")):
+                tex_id = parse_texture_id(png_path.name)
+                if tex_id is None:
+                    continue
+                record = db_records.get(tex_id)
+                if record is None or record.mapping_status != "MAPPED":
+                    result.skipped.append((png_path, "Unmapped or missing DB metadata"))
+                    continue
+                if tex_id in claimed_ids:
+                    result.skipped.append((png_path, "Texture ID already exists in active EN tree"))
+                    continue
+
+                dest_path = dest_root / record.folder_name / png_path.name
+                if dest_path.exists():
+                    result.skipped.append((png_path, f"Destination already exists: {dest_path}"))
+                    continue
+
+                guard.assert_promote_writable(dest_path, allow_global_add_only=is_global_add_only)
+                dims = read_png_dimensions(png_path)
+                if apply_changes:
+                    dest_path.parent.mkdir(parents=True, exist_ok=True)
+                    if move_files:
+                        shutil.move(str(png_path), str(dest_path))
+                    else:
+                        shutil.copy2(png_path, dest_path)
+
+                claimed_ids.add(tex_id)
+                bucket_list.append((png_path, dest_path))
+                fan_out_masters.append(
+                    (record, dest_path if apply_changes else png_path, dims, dest_root, is_global_add_only)
+                )
+
+        # Audit classifies every ID; never fan out to unreviewed or NONE IDs.
+        if fan_out and jp_dims_by_id and not config.reference_audit:
+            for master_rec, master_path, master_dims, dest_root, is_global_add_only in fan_out_masters:
+                for alt_id, alt_dims in sorted(jp_dims_by_id.items()):
+                    if alt_id in claimed_ids:
+                        continue
+                    alt_rec = db_records.get(alt_id)
+                    if alt_rec is None or alt_rec.mapping_status != "MAPPED":
+                        continue
+                    if voices_conflict(master_rec.voice_jp, alt_rec.voice_jp):
+                        continue
+                    if (
+                        alt_rec.character_key == master_rec.character_key
+                        and alt_rec.target_style == master_rec.target_style
+                        and alt_dims == master_dims
+                    ):
+                        alt_dest = dest_root / alt_rec.folder_name / f"chara_name_{alt_id}.png"
+                        if alt_dest.exists():
+                            continue
+                        guard.assert_promote_writable(alt_dest, allow_global_add_only=is_global_add_only)
+                        if apply_changes:
+                            alt_dest.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(master_path, alt_dest)
+                        claimed_ids.add(alt_id)
+                        result.fanned_out.append((master_path, alt_dest))
+
+        violations = guard.verify_snapshots_unchanged(pre_snapshots, allow_global_additions=apply_changes)
+        if violations:
+            raise ProtectedPathError("Protected folder violation during promote(): " + "; ".join(violations))
+
+        return result
+
+    def approve_single(
+        self,
+        config: QuriaConfig,
+        decision: TriageDecision,
+        *,
+        move_file: bool = False,
+    ) -> Path:
+        """Promote a single reviewed staged asset directly from GUI preview pane."""
+        assert_reference_isolated(config)
+        en_dir = config.active_en_path_for("name")
+        if en_dir is None or not en_dir.is_dir():
+            raise FileNotFoundError(f"Active EN directory not found: {en_dir}")
+        # Match scan_en_name_tree()/promote(): excluded release folders do not
+        # claim an active ID unless include_excluded_dirs is explicitly enabled.
+        excluded_lower = {d.casefold() for d in config.options.excluded_release_dirs}
+        if any(
+            p.is_file()
+            and parse_texture_id(p.name) == decision.texture_id
+            and (
+                config.options.include_excluded_dirs
+                or not any(part.casefold() in excluded_lower for part in p.relative_to(en_dir).parts[:-1])
+            )
+            for p in en_dir.rglob("*.png")
+        ):
+            raise ProtectedPathError(f"ID {decision.texture_id} already exists in EN tree; replacement requires a separate reviewed migration.")
+        if decision.output_path is None or not decision.output_path.is_file():
+            raise FileNotFoundError(f"No staged output file exists for ID {decision.texture_id}.")
+
+        if config.work_path_for("name").resolve() not in decision.output_path.resolve().parents:
+            raise ProtectedPathError("Only generated staging files can be promoted.")
+        out_cfg = config.outputs
+        guard = ProtectedFolderGuard(
+            en_dir, global_subdir=out_cfg.global_subdir, manual_subdir=out_cfg.manual_subdir
+        )
+
+        if decision.bucket == BUCKET_EXACT_MATCH:
+            dest_root = en_dir / out_cfg.global_subdir
+            allow_global = True
+        elif decision.bucket == BUCKET_NEEDS_RECOLOR:
+            dest_root = en_dir / out_cfg.recolor_subdir
+            allow_global = False
+        elif decision.bucket == BUCKET_MISSING_MASTER and decision.draft_rendered:
+            dest_root = en_dir / out_cfg.reimage_subdir
+            allow_global = False
+        else:
+            raise ValueError(f"Cannot auto-approve item in bucket {decision.bucket!r}.")
+
+        dest_path = dest_root / decision.folder_name / decision.filename
+        guard.assert_promote_writable(dest_path, allow_global_add_only=allow_global)
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        if move_file:
+            shutil.move(str(decision.output_path), str(dest_path))
+        else:
+            shutil.copy2(decision.output_path, dest_path)
+        return dest_path
+
+    def reject_staged(self, config: QuriaConfig, staged_path: Path) -> None:
+        """Remove a staged file from work_dir after rejecting it in review (protected folders blocked)."""
+        assert_reference_isolated(config)
+        en_dir = config.active_en_path_for("name")
+        if en_dir is not None:
+            guard = ProtectedFolderGuard(
+                en_dir,
+                global_subdir=config.outputs.global_subdir,
+                manual_subdir=config.outputs.manual_subdir,
+            )
+            guard.assert_deletable(staged_path)
+        resolved = staged_path.resolve()
+        work_root = config.work_path_for("name").resolve()
+        if work_root not in resolved.parents:
+            raise ProtectedPathError(f"Refusing to delete file outside work_dir: {resolved}")
+        if resolved.is_file():
+            resolved.unlink()
+
+    def build_previews(
+        self,
+        config: QuriaConfig,
+        *,
+        embed_images: Optional[bool] = None,
+        output_html: Optional[Path] = None,
+        allow_network: bool = True,
+    ) -> dict[str, Any]:
+        resolved = self._resolve_inputs(config, allow_network=allow_network)
+        jp_dir = resolved["jp_dir"]
+        assert jp_dir is not None
+        effective_embed = (
+            config.options.embed_gallery_images if embed_images is None else bool(embed_images)
+        )
+        return build_previews_from_manifest(
+            work_dir=config.work_path_for("name"),
+            jp_dir=jp_dir,
+            embed_images=effective_embed,
+            output_html=output_html,
+            module_label="Name",
+        )
+
+    def validate(
+        self,
+        config: QuriaConfig,
+        *,
+        check_git_clean: bool = True,
+        allow_network: bool = True,
+    ) -> ValidationSummary:
+        en_dir = config.active_en_path_for("name")
+        if en_dir is None or not en_dir.is_dir():
+            raise FileNotFoundError(f"Active EN directory not found: {en_dir}")
+        resolved = self._resolve_inputs(config, allow_network=allow_network)
+        jp_dir = resolved["jp_dir"]
+        assert jp_dir is not None
+        return validate_name_run(
+            active_en_dir=en_dir,
+            work_dir=config.work_path_for("name"),
+            jp_dir=jp_dir,
+            global_subdir=config.outputs.global_subdir,
+            manual_subdir=config.outputs.manual_subdir,
+            excluded_release_dirs=config.options.excluded_release_dirs,
+            excluded_draft_ids=config.options.excluded_draft_ids,
+            check_git_clean=check_git_clean,
+        )

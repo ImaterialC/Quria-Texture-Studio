@@ -1,0 +1,522 @@
+class NameTextureModule(TextureModule):
+    """Active Nameplate (`chara_name_*.png`) localization module."""
+
+    module_id = "name"
+    display_name = "Name (Gacha Nameplates)"
+    description = "Localizes chara_name_<id>.png gacha nameplates with 2D LUT recoloring, Round 6A drafts, and pure 4-folder provenance."
+    is_implemented = True
+    status_label = "ACTIVE"
+    filename_pattern = r"^chara_name_(\d+)\.png$"
+
+    def preflight(self, config: QuriaConfig) -> PreflightReport:
+        return run_preflight(config, module_id="name")
+
+    def _resolve_inputs(
+        self,
+        config: QuriaConfig,
+        allow_network: bool = True,
+        *,
+        require_jp: bool = True,
+    ) -> dict[str, Optional[Path]]:
+        assert_reference_isolated(config)
+        work_dir = config.work_path_for("name")
+        fetcher = AssetFetcher(cache_dir=work_dir / "cache")
+        base_dir = config.base_dir
+
+        db_res = fetcher.resolve_file(
+            config.sources.master_db, base_dir, "master.db", required=True, allow_network=allow_network
+        )
+        jp_res = fetcher.resolve_directory(
+            config.jp_source_for("name"), base_dir, "jp_name_textures", required=True, allow_network=allow_network
+        ) if require_jp else None
+        names_res = fetcher.resolve_file(
+            config.sources.name_dictionary, base_dir, "1_Names.txt", required=False, allow_network=allow_network
+        )
+        va_res = fetcher.resolve_file(
+            config.sources.va_dictionary, base_dir, "2_Voice Actress.txt", required=False, allow_network=allow_network
+        )
+        unit_fb_res = fetcher.resolve_file(
+            config.sources.unit_names_fallback, base_dir, "unit_names.txt", required=False, allow_network=allow_network
+        )
+        assert db_res is not None and (jp_res is not None or not require_jp)
+        return {
+            "master_db": db_res.path,
+            "jp_dir": resolve_jp_module(jp_res.path, "name") if jp_res else None,
+            "name_dict": names_res.path if names_res else None,
+            "va_dict": va_res.path if va_res else None,
+            "unit_names": unit_fb_res.path if unit_fb_res else None,
+        }
+
+    def run(
+        self,
+        config: QuriaConfig,
+        *,
+        apply_stage: bool = False,
+        recolor: bool = False,
+        render_drafts: Optional[bool] = None,
+        embed_images: Optional[bool] = None,
+        allow_network: bool = True,
+    ) -> RunResult:
+        en_dir = config.active_en_path_for("name")
+        if en_dir is None or not en_dir.is_dir():
+            raise FileNotFoundError(
+                f"Active EN Name directory not configured or moved/missing: {en_dir}. "
+                "Update outputs.active_en_dir in config.json."
+            )
+
+        out_cfg = config.outputs
+        ensure_safe_subdirs(
+            en_dir,
+            (out_cfg.global_subdir, out_cfg.manual_subdir, out_cfg.recolor_subdir, out_cfg.reimage_subdir),
+        )
+        guard = ProtectedFolderGuard(
+            en_dir,
+            global_subdir=out_cfg.global_subdir,
+            manual_subdir=out_cfg.manual_subdir,
+        )
+        pre_snapshots = guard.capture_protected_snapshots()
+
+        resolved = self._resolve_inputs(config, allow_network=allow_network)
+        master_db = resolved["master_db"]
+        jp_dir = resolved["jp_dir"]
+        assert master_db is not None and jp_dir is not None
+
+        issue = name_root_issue(en_dir, (out_cfg.global_subdir, out_cfg.manual_subdir, out_cfg.recolor_subdir, out_cfg.reimage_subdir))
+        if issue:
+            raise ValueError(issue)
+        jp_files = sorted(require_name_textures(jp_dir).items())
+
+        work_dir = config.work_path_for("name")
+        reports_dir = work_dir / "reports"
+        staged_exact_root = work_dir / "Staged_Exact_Match"
+        recolor_root = work_dir / "Needs_Review_Recolored"
+        missing_masters_root = reports_dir / "Missing_Masters"
+        draft_root = reports_dir / "Draft_Rendered"
+
+        effective_render_drafts = bool(recolor) if render_drafts is None else bool(render_drafts)
+        effective_embed = (
+            config.options.embed_gallery_images if embed_images is None else bool(embed_images)
+        )
+        excluded_draft_set = {int(i) for i in config.options.excluded_draft_ids}
+
+        if recolor and not PIL_AVAILABLE:
+            raise RuntimeError("--recolor requires Pillow. Install with: pip install Pillow")
+        if config.options.pad_canvas and apply_stage and not PIL_AVAILABLE:
+            raise RuntimeError("Canvas padding with --apply requires Pillow. Install with: pip install Pillow")
+
+        resolved_font: Optional[Path] = None
+        if effective_render_drafts:
+            if not PIL_AVAILABLE:
+                raise RuntimeError("--render-drafts requires Pillow. Install with: pip install Pillow")
+            resolved_font = resolve_draft_font(config.font_file_path)
+            if resolved_font is None:
+                raise FileNotFoundError(
+                    "Could not locate DejaVuSans-Bold, LiberationSans-Bold, or Arial Bold. "
+                    "Specify a font explicitly via sources.font_path or --font."
+                )
+
+        # Clean staging/report directories inside work_dir (NEVER touching active_en_dir)
+        for p in (staged_exact_root, recolor_root, missing_masters_root, draft_root):
+            guard.assert_run_writable(p)
+        if apply_stage or config.reference_audit:
+            _clean_directory(staged_exact_root)
+        if recolor or config.reference_audit:
+            _clean_directory(recolor_root)
+        _clean_directory(missing_masters_root)
+        _clean_directory(draft_root)
+
+        active_by_id, excluded_ids, preferred_folder_map, collab_texture_ids = scan_en_name_tree(
+            en_root=en_dir,
+            global_subdir=out_cfg.global_subdir,
+            manual_subdir=out_cfg.manual_subdir,
+            recolor_subdir=out_cfg.recolor_subdir,
+            reimage_subdir=out_cfg.reimage_subdir,
+            excluded_release_dirs=config.options.excluded_release_dirs,
+            include_excluded=config.options.include_excluded_dirs,
+        )
+
+        name_resolver = NameResolver(
+            overrides_path=config.name_overrides_path,
+            names_dict_path=resolved["name_dict"],
+            unit_names_path=resolved["unit_names"],
+        )
+        identity_fn = make_identity_resolver(name_resolver)
+        known_collab_names = detect_known_collab_names(master_db, collab_texture_ids, name_resolver)
+        db_records, profile_mismatches, schema_info = load_master_db(
+            db_path=master_db,
+            resolver=name_resolver,
+            known_collab_names=known_collab_names,
+            preferred_folder_map=preferred_folder_map,
+            identity_fn=identity_fn,
+        )
+        reference_by_id, reference_origin = select_global_references(config, active_by_id)
+        # Use original Global (or repository Global fallback) rather than generated/manual assets.
+        use_global_only = True
+        templates_by_char = build_template_index(reference_by_id, db_records, observed_palette=True)
+        calibration = calibrate_recolor_profile(templates_by_char)
+        va_map = load_va_translation_map(resolved["va_dict"])
+
+        jp_hash_groups: dict[str, list[int]] = defaultdict(list)
+        jp_meta_cache: dict[int, tuple[int, int, str, str]] = {}
+        for tex_id, jp_path in jp_files:
+            w, h = read_png_dimensions(jp_path)
+            digest = sha256_file(jp_path)
+            pal, _, _ = classify_png_palette(jp_path)
+            jp_hash_groups[digest].append(tex_id)
+            jp_meta_cache[tex_id] = (w, h, digest, pal)
+
+        decisions: list[TriageDecision] = []
+
+        for tex_id, jp_path in jp_files:
+            jp_w, jp_h, jp_sha, jp_pal = jp_meta_cache[tex_id]
+            jp_dims = f"{jp_w}x{jp_h}"
+            record = db_records.get(tex_id)
+            in_excl = tex_id in excluded_ids
+
+            if record is None:
+                decisions.append(
+                    TriageDecision(
+                        texture_id=tex_id,
+                        filename=jp_path.name,
+                        jp_path=jp_path,
+                        jp_dimensions=jp_dims,
+                        jp_palette=jp_pal,
+                        jp_sha256=jp_sha,
+                        unit_name="",
+                        unit_name_jp="",
+                        base_character="",
+                        folder_name="Unknown",
+                        rarity=None,
+                        target_style=STYLE_UNKNOWN,
+                        mapping_status="NO_METADATA",
+                        profile_status="NOT_CHECKED",
+                        bucket=BUCKET_SPECIAL_STYLE,
+                        reason="Texture ID not found in master.db unit_data.",
+                        in_excluded_dir=in_excl,
+                    )
+                )
+                continue
+
+            voice_jp = record.voice_jp
+            voice_en = translate_va_name(voice_jp, va_map)
+
+            existing_assets = active_by_id.get(tex_id, [])
+            if existing_assets and not config.reference_audit:
+                decisions.append(
+                    TriageDecision(
+                        texture_id=tex_id,
+                        filename=jp_path.name,
+                        jp_path=jp_path,
+                        jp_dimensions=jp_dims,
+                        jp_palette=jp_pal,
+                        jp_sha256=jp_sha,
+                        unit_name=record.unit_name,
+                        unit_name_jp=record.unit_name_jp,
+                        base_character=record.base_character,
+                        folder_name=record.folder_name,
+                        rarity=record.rarity,
+                        target_style=record.target_style,
+                        mapping_status=record.mapping_status,
+                        profile_status=record.profile_status,
+                        bucket=BUCKET_EXISTING,
+                        reason=f"Already present in active EN tree ({existing_assets[0].relative_path}).",
+                        source_en_path=existing_assets[0].path,
+                        source_en_style=existing_assets[0].palette,
+                        source_en_voice_jp=voice_jp,
+                        voice_jp=voice_jp,
+                        voice_en=voice_en,
+                        is_collab=record.is_collab,
+                        is_duo=record.is_duo,
+                        in_excluded_dir=in_excl,
+                        name_source=record.name_source,
+                        unmapped_tokens=record.unmapped_tokens,
+                    )
+                )
+                continue
+
+            # Guardrail: NEVER silently render raw Japanese text onto an English nameplate
+            if record.mapping_status == "UNMAPPED_JP_NAME":
+                toks = ", ".join(record.unmapped_tokens) or record.unit_name_jp
+                decisions.append(
+                    TriageDecision(
+                        texture_id=tex_id,
+                        filename=jp_path.name,
+                        jp_path=jp_path,
+                        jp_dimensions=jp_dims,
+                        jp_palette=jp_pal,
+                        jp_sha256=jp_sha,
+                        unit_name="",
+                        unit_name_jp=record.unit_name_jp,
+                        base_character="",
+                        folder_name="Unmapped",
+                        rarity=record.rarity,
+                        target_style=record.target_style,
+                        mapping_status="UNMAPPED_JP_NAME",
+                        profile_status=record.profile_status,
+                        bucket=BUCKET_SPECIAL_STYLE,
+                        reason=(
+                            f"Unmapped Japanese character name ({toks}). "
+                            "Add mapping to name_overrides.json or 1_Names.txt before rendering."
+                        ),
+                        voice_jp=voice_jp,
+                        voice_en=voice_en,
+                        is_collab=record.is_collab,
+                        is_duo=record.is_duo,
+                        in_excluded_dir=in_excl,
+                        name_source="unmapped",
+                        unmapped_tokens=record.unmapped_tokens,
+                    )
+                )
+                continue
+
+            if record.mapping_status != "MAPPED" or record.target_style not in (STYLE_PINK, STYLE_GOLDEN):
+                decisions.append(
+                    TriageDecision(
+                        texture_id=tex_id,
+                        filename=jp_path.name,
+                        jp_path=jp_path,
+                        jp_dimensions=jp_dims,
+                        jp_palette=jp_pal,
+                        jp_sha256=jp_sha,
+                        unit_name=record.unit_name,
+                        unit_name_jp=record.unit_name_jp,
+                        base_character=record.base_character,
+                        folder_name=record.folder_name,
+                        rarity=record.rarity,
+                        target_style=record.target_style,
+                        mapping_status=record.mapping_status,
+                        profile_status=record.profile_status,
+                        bucket=BUCKET_SPECIAL_STYLE,
+                        reason=f"Ambiguous metadata or unsupported rarity ({record.mapping_status}, {record.target_style}).",
+                        voice_jp=voice_jp,
+                        voice_en=voice_en,
+                        is_collab=record.is_collab,
+                        is_duo=record.is_duo,
+                        in_excluded_dir=in_excl,
+                        name_source=record.name_source,
+                    )
+                )
+                continue
+
+            if config.options.strict_palette and PIL_AVAILABLE and jp_pal not in (STYLE_UNKNOWN, record.target_style):
+                decisions.append(
+                    TriageDecision(
+                        texture_id=tex_id,
+                        filename=jp_path.name,
+                        jp_path=jp_path,
+                        jp_dimensions=jp_dims,
+                        jp_palette=jp_pal,
+                        jp_sha256=jp_sha,
+                        unit_name=record.unit_name,
+                        unit_name_jp=record.unit_name_jp,
+                        base_character=record.base_character,
+                        folder_name=record.folder_name,
+                        rarity=record.rarity,
+                        target_style=record.target_style,
+                        mapping_status=record.mapping_status,
+                        profile_status=record.profile_status,
+                        bucket=BUCKET_SPECIAL_STYLE,
+                        reason=f"JP palette ({jp_pal}) does not match expected rarity style ({record.target_style}).",
+                        voice_jp=voice_jp,
+                        voice_en=voice_en,
+                        is_collab=record.is_collab,
+                        is_duo=record.is_duo,
+                        in_excluded_dir=in_excl,
+                        name_source=record.name_source,
+                    )
+                )
+                continue
+
+            if config.reference_audit and tex_id in excluded_draft_set:
+                decisions.append(TriageDecision(
+                    texture_id=tex_id, filename=jp_path.name, jp_path=jp_path,
+                    jp_dimensions=jp_dims, jp_palette=jp_pal, jp_sha256=jp_sha,
+                    unit_name=record.unit_name, unit_name_jp=record.unit_name_jp,
+                    base_character=record.base_character, folder_name=record.folder_name,
+                    rarity=record.rarity, target_style=record.target_style,
+                    mapping_status=record.mapping_status, profile_status=record.profile_status,
+                    bucket=BUCKET_SPECIAL_STYLE, reason="NONE: excluded ID; no automatic candidate.",
+                    voice_jp=voice_jp, voice_en=voice_en,
+                ))
+                continue
+
+            char_templates = templates_by_char.get(record.character_key, {})
+            same_style_candidates = filter_voice_compatible_templates(
+                char_templates.get(record.target_style, []), voice_jp, db_records
+            )
+            opposite_style = STYLE_GOLDEN if record.target_style == STYLE_PINK else STYLE_PINK
+            opp_style_candidates = filter_voice_compatible_templates(
+                char_templates.get(opposite_style, []), voice_jp, db_records
+            )
+
+            exact_tpl, exact_dim_mismatch = pick_best_template(same_style_candidates, (jp_w, jp_h), preferred_id=tex_id if use_global_only else None)
+            if exact_tpl is not None:
+                src_rec = db_records.get(exact_tpl.texture_id)
+                src_voice_jp = src_rec.voice_jp if src_rec is not None else ""
+                if voices_conflict(src_voice_jp, voice_jp):
+                    raise RuntimeError(
+                        f"VA-parity guardrail violated on EXACT_MATCH {tex_id}: "
+                        f"source {exact_tpl.texture_id} ({src_voice_jp}) != target ({voice_jp})"
+                    )
+                dest_path = staged_exact_root / record.folder_name / jp_path.name
+                guard.assert_run_writable(dest_path)
+                applied = False
+                if apply_stage:
+                    dest_path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(exact_tpl.path, dest_path)
+                    if sha256_file(dest_path) != exact_tpl.sha256:
+                        raise RuntimeError(f"SHA-256 verification failed after copy: {dest_path}")
+                    applied = True
+                decisions.append(
+                    TriageDecision(
+                        texture_id=tex_id,
+                        filename=jp_path.name,
+                        jp_path=jp_path,
+                        jp_dimensions=jp_dims,
+                        jp_palette=jp_pal,
+                        jp_sha256=jp_sha,
+                        unit_name=record.unit_name,
+                        unit_name_jp=record.unit_name_jp,
+                        base_character=record.base_character,
+                        folder_name=record.folder_name,
+                        rarity=record.rarity,
+                        target_style=record.target_style,
+                        mapping_status=record.mapping_status,
+                        profile_status=record.profile_status,
+                        bucket=BUCKET_EXACT_MATCH,
+                        reason=f"Exact ({record.base_character}, {record.target_style}, {jp_dims}) match from {exact_tpl.relative_path}.",
+                        source_en_path=exact_tpl.path,
+                        source_en_style=record.target_style,
+                        source_en_voice_jp=src_voice_jp,
+                        output_path=dest_path,
+                        applied=applied,
+                        voice_jp=voice_jp,
+                        voice_en=voice_en,
+                        is_collab=record.is_collab,
+                        is_duo=record.is_duo,
+                        in_excluded_dir=in_excl,
+                        name_source=record.name_source,
+                    )
+                )
+                continue
+
+            if exact_dim_mismatch is not None:
+                src_rec = db_records.get(exact_dim_mismatch.texture_id)
+                src_voice_jp = src_rec.voice_jp if src_rec is not None else ""
+                offset = (
+                    can_pad_canvas((exact_dim_mismatch.width, exact_dim_mismatch.height), (jp_w, jp_h))
+                    if config.options.pad_canvas
+                    else None
+                )
+                if offset is not None:
+                    if voices_conflict(src_voice_jp, voice_jp):
+                        raise RuntimeError(
+                            f"VA-parity guardrail violated on padded EXACT_MATCH {tex_id}: "
+                            f"source {exact_dim_mismatch.texture_id} ({src_voice_jp}) != target ({voice_jp})"
+                        )
+                    dest_path = staged_exact_root / record.folder_name / jp_path.name
+                    guard.assert_run_writable(dest_path)
+                    applied = False
+                    if apply_stage:
+                        pad_png_canvas(
+                            src_path=exact_dim_mismatch.path,
+                            dst_path=dest_path,
+                            target_size=(jp_w, jp_h),
+                            offset=offset,
+                        )
+                        applied = True
+                    decisions.append(
+                        TriageDecision(
+                            texture_id=tex_id,
+                            filename=jp_path.name,
+                            jp_path=jp_path,
+                            jp_dimensions=jp_dims,
+                            jp_palette=jp_pal,
+                            jp_sha256=jp_sha,
+                            unit_name=record.unit_name,
+                            unit_name_jp=record.unit_name_jp,
+                            base_character=record.base_character,
+                            folder_name=record.folder_name,
+                            rarity=record.rarity,
+                            target_style=record.target_style,
+                            mapping_status=record.mapping_status,
+                            profile_status=record.profile_status,
+                            bucket=BUCKET_EXACT_MATCH,
+                            reason=(
+                                f"Padded same-style ({record.base_character}, {record.target_style}, "
+                                f"{exact_dim_mismatch.width}x{exact_dim_mismatch.height} -> {jp_dims} "
+                                f"at offset {offset[0]},{offset[1]}) from {exact_dim_mismatch.relative_path}."
+                            ),
+                            source_en_path=exact_dim_mismatch.path,
+                            source_en_style=record.target_style,
+                            source_en_voice_jp=src_voice_jp,
+                            output_path=dest_path,
+                            applied=applied,
+                            padded=True,
+                            padding_offset=f"{offset[0]},{offset[1]}",
+                            voice_jp=voice_jp,
+                            voice_en=voice_en,
+                            is_collab=record.is_collab,
+                            is_duo=record.is_duo,
+                            in_excluded_dir=in_excl,
+                            name_source=record.name_source,
+                        )
+                    )
+                    continue
+
+                decisions.append(
+                    TriageDecision(
+                        texture_id=tex_id,
+                        filename=jp_path.name,
+                        jp_path=jp_path,
+                        jp_dimensions=jp_dims,
+                        jp_palette=jp_pal,
+                        jp_sha256=jp_sha,
+                        unit_name=record.unit_name,
+                        unit_name_jp=record.unit_name_jp,
+                        base_character=record.base_character,
+                        folder_name=record.folder_name,
+                        rarity=record.rarity,
+                        target_style=record.target_style,
+                        mapping_status=record.mapping_status,
+                        profile_status=record.profile_status,
+                        bucket=BUCKET_SPECIAL_STYLE,
+                        reason=(
+                            f"Dimension mismatch: JP is {jp_dims} but EN template "
+                            f"({exact_dim_mismatch.relative_path}) is "
+                            f"{exact_dim_mismatch.width}x{exact_dim_mismatch.height}."
+                        ),
+                        source_en_path=exact_dim_mismatch.path,
+                        source_en_style=record.target_style,
+                        source_en_voice_jp=src_voice_jp,
+                        voice_jp=voice_jp,
+                        voice_en=voice_en,
+                        is_collab=record.is_collab,
+                        is_duo=record.is_duo,
+                        in_excluded_dir=in_excl,
+                        name_source=record.name_source,
+                    )
+                )
+                continue
+
+            opp_tpl, opp_dim_mismatch = pick_best_template(opp_style_candidates, (jp_w, jp_h), preferred_id=tex_id if use_global_only else None)
+            if opp_tpl is not None:
+                src_rec = db_records.get(opp_tpl.texture_id)
+                src_voice_jp = src_rec.voice_jp if src_rec is not None else ""
+                if voices_conflict(src_voice_jp, voice_jp):
+                    raise RuntimeError(
+                        f"VA-parity guardrail violated on NEEDS_RECOLOR {tex_id}: "
+                        f"source {opp_tpl.texture_id} ({src_voice_jp}) != target ({voice_jp})"
+                    )
+                staged_path = recolor_root / record.folder_name / jp_path.name
+                guard.assert_run_writable(staged_path)
+                did_recolor = False
+                if recolor:
+                    recolor_png(
+                        src_path=opp_tpl.path,
+                        dst_path=staged_path,
+                        src_style=opposite_style,
+                        dst_style=record.target_style,
+                        calibration=calibration,
+                    )
+                    did_recolor = True
