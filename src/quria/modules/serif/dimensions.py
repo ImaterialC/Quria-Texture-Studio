@@ -53,6 +53,38 @@ def _review_ink(image: Image.Image) -> tuple[Image.Image | None, bool, bool]:
     return image.crop(box), cleaned, suspected_two_line(image.getchannel("A"))
 
 
+def _normalized_row_alpha_profile(band: Image.Image) -> list[float]:
+    """Return each row's alpha sum normalized by the band's strongest row."""
+    alpha = band.getchannel("A")
+    pixels = alpha.load()
+    row_sums = [
+        sum(pixels[x, y] for x in range(alpha.width))
+        for y in range(alpha.height)
+    ]
+    peak = max(row_sums, default=0)
+    return [value / peak for value in row_sums] if peak else [0.0] * len(row_sums)
+
+
+def _baseline_alignment_offset(band1: Image.Image, band2: Image.Image) -> int:
+    """Find band2's vertical offset by normalized horizontal row-alpha correlation."""
+    profile1 = _normalized_row_alpha_profile(band1)
+    profile2 = _normalized_row_alpha_profile(band2)
+    max_shift = max(len(profile1), len(profile2)) // 2
+
+    def overlap_score(dy: int) -> float:
+        # Samples outside either band's vertical extent contribute zero.
+        return sum(
+            value1 * profile2[y - dy]
+            for y, value1 in enumerate(profile1)
+            if 0 <= y - dy < len(profile2)
+        )
+
+    return max(
+        range(-max_shift, max_shift + 1),
+        key=lambda dy: (overlap_score(dy), -abs(dy), dy >= 0),
+    )
+
+
 def fit_ink_to_canvas(ink: Image.Image, target: tuple[int, int]) -> tuple[Image.Image, dict[str, Any]]:
     """Apply the deterministic full-height, width-squash, uniform-scale waterfall."""
     if ink.width <= 0 or ink.height <= 0:
@@ -80,27 +112,6 @@ def fit_ink_to_canvas(ink: Image.Image, target: tuple[int, int]) -> tuple[Image.
     final_w = proportional_w if w_full <= jp_w else jp_w
     if final_w != scaled.width:
         scaled = scaled.resize((final_w, final_h), Image.Resampling.LANCZOS)
-
-    # LANCZOS can zero an edge antialias pixel; retain a 1-alpha edge sample so
-    # the proportional ink occupies its computed height/width without a forced margin.
-    alpha = scaled if scaled.mode == "L" else scaled.getchannel("A")
-    bounds = alpha.getbbox()
-    if bounds:
-        left, top, right, bottom = bounds
-        if top > 0:
-            x = max(range(left, right), key=lambda px: alpha.getpixel((px, top)))
-            alpha.putpixel((x, 0), max(1, alpha.getpixel((x, top))))
-        if bottom < final_h:
-            x = max(range(left, right), key=lambda px: alpha.getpixel((px, bottom - 1)))
-            alpha.putpixel((x, final_h - 1), max(1, alpha.getpixel((x, bottom - 1))))
-        if final_w == jp_w and left > 0:
-            y = max(range(top, bottom), key=lambda py: alpha.getpixel((left, py)))
-            alpha.putpixel((0, y), max(1, alpha.getpixel((left, y))))
-        if final_w == jp_w and right < final_w:
-            y = max(range(top, bottom), key=lambda py: alpha.getpixel((right - 1, py)))
-            alpha.putpixel((final_w - 1, y), max(1, alpha.getpixel((right - 1, y))))
-        if scaled.mode != "L":
-            scaled.putalpha(alpha)
 
     canvas = Image.new(ink.mode, target)
     canvas.paste(scaled, ((jp_w - final_w) // 2, (jp_h - final_h) // 2))
@@ -150,13 +161,18 @@ def review_transform_details(image: Image.Image, target: tuple[int, int]) -> Rev
             )
             if valid_bands:
                 bands = [band.crop(band.getchannel("A").getbbox()) for band in bands]
-                band_height = max(b.height for b in bands)
-                gap = max(1, round(band_height * 0.25))
-                stitched = Image.new("RGBA", (sum(b.width for b in bands) + gap, band_height))
-                x = 0
-                for band in bands:
-                    stitched.paste(band, (x, (band_height - band.height) // 2))
-                    x += band.width + gap
+                band1, band2 = bands
+                dy = _baseline_alignment_offset(band1, band2)
+                y1 = max(0, -dy)
+                y2 = max(0, dy)
+                stitched_h = max(y1 + band1.height, y2 + band2.height)
+                gap = max(2, round(stitched_h * 0.30))
+                stitched = Image.new(
+                    "RGBA",
+                    (band1.width + gap + band2.width, stitched_h),
+                )
+                stitched.paste(band1, (0, y1))
+                stitched.paste(band2, (band1.width + gap, y2))
                 ink = stitched
                 unwrapped = True
         if not unwrapped and ink.width * (target[1] / ink.height) <= 20 * target[0]:

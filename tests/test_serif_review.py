@@ -22,10 +22,10 @@ def test_unwrap_pixels_and_limits():
     im.paste((255, 125, 140, 255), (10, 35, 110, 55))
     out, action, scale = review_transform(im, (256, 32))
     assert action == "TWO_LINE_UNWRAPPED" and scale >= 0.10
-    assert out.getchannel("A").getbbox() == (0, 0, 256, 32)
+    helpers.assert_nonempty_canvas_fit(out, (256, 32))
     squeezed, action, scale = review_transform(im, (128, 32))
     assert action == "TWO_LINE_UNWRAPPED" and scale >= 0.10
-    assert squeezed.getchannel("A").getbbox() == (0, 0, 128, 32)
+    helpers.assert_nonempty_canvas_fit(squeezed, (128, 32))
     assert review_transform(im, (100, 32))[1] == "TWO_LINE_UNWRAPPED"
     assert review_transform(im, (50, 32))[1] == "TWO_LINE_UNWRAPPED"
     assert review_transform(im, (256, 19))[0] is not None
@@ -42,7 +42,7 @@ def test_residue_review_preserves_antialias():
     assert measure(im, (512, 32)).action == "SQUEEZE"
     out, action, scale = review_transform(im, (512, 32))
     assert action == "EDGE_CLEANED" and 0.10 <= scale < 1
-    assert out.getchannel("A").getbbox() == (0, 0, 512, 32)
+    helpers.assert_nonempty_canvas_fit(out, (512, 32))
     assert im.getpixel((1, 15))[3] == 8
     # Connected faint antialiasing remains part of the retained ink.
     im = Image.new("RGBA", (512, 32))

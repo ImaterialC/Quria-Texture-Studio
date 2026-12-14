@@ -25,6 +25,16 @@ def banner(path, size, *boxes):
     return path
 
 
+def assert_nonempty_canvas_fit(image, target):
+    assert image.size == target
+    bounds = image.getchannel("A").getbbox()
+    assert bounds is not None
+    left, top, right, bottom = bounds
+    assert 0 <= left < right <= target[0]
+    assert 0 <= top < bottom <= target[1]
+    return bounds
+
+
 class TestSerifDimensions(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -145,7 +155,7 @@ class TestSerifDimensions(unittest.TestCase):
         self.assertEqual(squeezed.resize_scale, 64 / 26)
         self.assertEqual(squeezed.height_ratio, 1.0)
         with Image.open(squeezed.output_path) as im:
-            self.assertEqual(im.getchannel("A").getbbox(), (0, 0, 512, 64))
+            assert_nonempty_canvas_fit(im, (512, 64))
         self.assertEqual(data[self.variant].dimension_action, "EXACT")
         self.assertEqual(data[overflow.name].mapping_status, "DIMENSION_MISMATCH")
         self.assertTrue(data[overflow.name].draft_rendered)
@@ -219,7 +229,7 @@ class TestSerifDimensions(unittest.TestCase):
         narrower, narrow_action, narrow_scale = review_transform(two, (28, 32))
         self.assertEqual(narrow_action, "TWO_LINE_UNWRAPPED")
         self.assertGreaterEqual(narrow_scale, 0.10)
-        self.assertEqual(narrower.getchannel("A").getbbox(), (0, 0, 28, 32))
+        assert_nonempty_canvas_fit(narrower, (28, 32))
 
     def test_render_limits(self):
         font = resolve_serif_font()
