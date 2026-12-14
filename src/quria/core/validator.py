@@ -497,7 +497,7 @@ def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int]
     exact = row["bucket"] == "EXACT_MATCH"
     stage = "Staged_Exact_Match" if exact else ("reports/Draft_Rendered" if draft else ("reports/Unwrapped_Review" if row.get("dimension_action") == "TWO_LINE_UNWRAPPED" else "reports/Squeezed_Review"))
     if row.get("mapping_status") == "TEXT_TOO_LONG":
-        raise RuntimeError(f"Correction requires shortening: {name}")
+        raise RuntimeError(f"Serif layout exceeds the safe fit floor; manual layout review is required: {name}")
     root = work.resolve() / stage
     if (not output.is_file() or output.parent.parent != root or output.name != name
             or output.parent.name != row["folder_name"] or path.is_symlink() or path.absolute() != output):
@@ -507,14 +507,18 @@ def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int]
     if result.size != target or not box or min(box[0], box[1], target[0] - box[2], target[1] - box[3]) < 2:
         raise RuntimeError(f"Invalid Serif dimensions or border alpha: {name}")
     scale = float(row["scale_x"])
-    if not 0.5 <= scale <= 1:
+    if not 0.25 <= scale <= 1:
         raise RuntimeError(f"Invalid Serif scale: {name}")
     if draft:
         text = row["target_text_en"].strip()
+        font_size = int(row["font_size"])
+        font_floor = 16 if target[1] <= 32 else 20
+        font_ceiling = max(font_floor, round((target[1] - 4) * 0.94))
         if (exact or row["bucket"] not in {"MISSING_MASTER", "SPECIAL_STYLE_REVIEW"}
                 or row["mapping_status"] == "UNMAPPED_TEXT"
                 or not text or contains_japanese_script(text) or len(text.splitlines()) != 1
-                or "\\n" in text or int(row["font_size"]) < (16 if target[1] <= 32 else 20)):
+                or "\\n" in text or not font_floor <= font_size <= font_ceiling
+                or box[3] - box[1] > target[1] - 4):
             raise RuntimeError(f"Invalid single-line Serif draft: {name}")
     else:
         source = Path(row["source_en_path"])

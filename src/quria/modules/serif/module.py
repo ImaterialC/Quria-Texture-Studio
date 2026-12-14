@@ -707,7 +707,7 @@ class SerifTextureModule(TextureModule):
                 voice_en=voice_en, in_excluded_dir=in_excl, name_source=record.name_source if record else "",
                 source_text_jp=text_res.jp_text, target_text_en=text_res.en_text,
                 text_source=text_res.source if text_res.resolved else "",
-                active_en_path=active or paths.get("Root"), reference_path=ref, reference_origin=origin,
+                active_en_path=active, reference_path=ref, reference_origin=origin,
                 mapping_status="MAPPED" if text_res.resolved else "UNMAPPED_TEXT",
                 bucket=BUCKET_MISSING_MASTER if text_res.resolved else BUCKET_UNMAPPED_TEXT,
                 reason=text_res.reason,
@@ -728,14 +728,14 @@ class SerifTextureModule(TextureModule):
                 dec.suspected_two_line = fit.two_line
                 dec.mapping_status = "MAPPED" if text_res.resolved else "IMAGE_ONLY"
                 dec.reason = f"{fit.action} from {source.parent.name}/{source.name}."
-                dec.problem = {"EXACT": "EXACT_MATCH", "PAD": "LOSSLESS_PAD", "REFRAME": "LOSSLESS_PAD", "SQUEEZE": "WIDTH_SQUEEZE", "INSUFFICIENT_MARGIN": "TIGHT_VERTICAL_MARGIN"}.get(fit.action, "WIDTH_OVERFLOW" if fit.box[2] - fit.box[0] > 2 * (target[0] - 4) else "HEIGHT_OVERFLOW")
+                dec.problem = {"EXACT": "EXACT_MATCH", "PAD": "LOSSLESS_PAD", "REFRAME": "LOSSLESS_PAD", "SQUEEZE": "WIDTH_SQUEEZE", "INSUFFICIENT_MARGIN": "TIGHT_VERTICAL_MARGIN"}.get(fit.action, "WIDTH_OVERFLOW" if fit.box[2] - fit.box[0] > 4 * (target[0] - 4) else "HEIGHT_OVERFLOW")
                 problems = []
                 ink_w, ink_h = fit.box[2] - fit.box[0], fit.box[3] - fit.box[1]
                 if ink_h > target[1]:
                     problems.append("HEIGHT_OVERFLOW")
                 elif ink_h > target[1] - 4:
                     problems.append("TIGHT_VERTICAL_MARGIN")
-                if ink_w > 2 * (target[0] - 4):
+                if ink_w > 4 * (target[0] - 4):
                     problems.append("WIDTH_OVERFLOW")
                 if problems:
                     dec.problem = " + ".join(problems)
@@ -755,6 +755,11 @@ class SerifTextureModule(TextureModule):
                     dec.problem = diagnosis
                     dec.scale_x = review_scale
                     dec.proposal = "Review transformed artwork for Re_Image promotion."
+                    dec.reason = {
+                        "TWO_LINE_UNWRAPPED": "Separated two-line artwork staged as a single line for review.",
+                        "WIDTH_SQUEEZE": "Width-only squeeze staged for review.",
+                        "EDGE_CLEANED": "Edge cleanup staged for review.",
+                    }.get(diagnosis, "Transformed EN artwork staged for review.")
                     dest = (unwrap_root if diagnosis == "TWO_LINE_UNWRAPPED" else squeeze_root) / folder_name / jp_path.name
                     guard.assert_run_writable(dest)
                     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -816,7 +821,7 @@ class SerifTextureModule(TextureModule):
                     dec.bucket = BUCKET_SPECIAL_STYLE
                     dec.mapping_status = "TEXT_TOO_LONG"
                     dec.problem = "TEXT_TOO_LONG"
-                    dec.proposal = "Shorten the correction and rerun. Promotion is blocked."
+                    dec.proposal = "Layout review required; promotion is blocked until the text fits the calibrated height and 25% width floor."
                     continue
                 dec.target_text_en = meta["lines"][0]
                 dec.scale_x = meta["scale_x"]

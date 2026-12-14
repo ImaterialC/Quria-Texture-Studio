@@ -3,10 +3,13 @@ import re
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PIL import Image
 import test_serif_dimensions as helpers
 from quria.modules.serif.dimensions import review_transform, measure
+from quria.core.gallery import render_gallery_html
 from quria.modules.serif.text_resolver import add_serif_override, _parse_csv_serif_dictionary
 
 
@@ -23,9 +26,10 @@ def test_unwrap_pixels_and_limits():
     assert out.getpixel((27, 6)) == im.getpixel((4, 3))
     assert out.getpixel((128, 6)) == im.getpixel((10, 35))
     squeezed, action, scale = review_transform(im, (128, 32))
-    assert action == "TWO_LINE_UNWRAPPED" and .5 <= scale < .7
+    assert action == "TWO_LINE_UNWRAPPED" and .25 <= scale < .7
     assert squeezed.height == 32
-    assert review_transform(im, (100, 32))[1] == "WIDTH_OVERFLOW"
+    assert review_transform(im, (100, 32))[1] == "TWO_LINE_UNWRAPPED"
+    assert review_transform(im, (50, 32))[1] == "WIDTH_OVERFLOW"
     assert review_transform(im, (256, 19))[1] == "HEIGHT_OVERFLOW"
     # A touching bridge cannot be removed to fabricate a clean split.
     im.paste("white", (45, 23, 48, 35))
@@ -46,6 +50,123 @@ def test_residue_review_preserves_antialias():
     im.paste("white", (4, 4, 500, 28))
     im.paste((255, 100, 120, 8), (3, 4, 4, 28))
     assert review_transform(im, (512, 32))[0] is None
+
+
+
+def test_serif_gallery_source_reference_output_order_and_details():
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        jp = banner(root / "jp.png", (256, 64), (10, 10, 200, 40))
+        source = banner(root / "source.png", (512, 64), (10, 10, 400, 40))
+        staged = banner(root / "staged.png", (256, 64), (2, 10, 252, 40))
+        page = root / "gallery.html"
+        item = {
+            "bucket": "SPECIAL_STYLE_REVIEW",
+            "texture_id": "1058",
+            "unit_id": "105801",
+            "variant": "base",
+            "variant_label": "Base",
+            "filename": "chara_serif_105801.png",
+            "unit_name": "Test Character",
+            "unit_name_jp": "テスト",
+            "folder_name": "Unit Folder",
+            "target_style": "PINK",
+            "jp_dimensions": "256x64",
+            "en_dimensions": "512x64",
+            "voice_en": "Voice Artist",
+            "mapping_status": "TWO_LINE",
+            "problem": "TWO_LINE_UNWRAPPED",
+            "proposal": "Review transformed artwork for Re_Image promotion.",
+            "dimension_action": "TWO_LINE_UNWRAPPED",
+            "suspected_two_line": "true",
+            "scale_x": "0.5",
+            "scale_x_percent": "50.0%",
+            "jp_path": str(jp),
+            "source_en_path": str(source),
+            "en_source_label": "Patch — Root Manual (Alpha/Serif/)",
+            "active_en_path": str(root / "Alpha/Serif/Global/chara_serif_105801.png"),
+            "output_path": str(staged),
+            "target_text_en": "Verified translation",
+            "source_text_jp": "JP source",
+            "ink_bbox": "(10, 10, 400, 40)",
+            "visible_ink_bbox": "(10, 10, 400, 40)",
+            "reason": "TWO_LINE_UNWRAPPED from Crunchyroll/chara_serif_105801.png.",
+        }
+        render_gallery_html([item], page, module_label="Serif")
+        rendered = page.read_text(encoding="utf-8")
+        jp_at = rendered.index("JP Datamine (256x64)")
+        reference_at = rendered.index("EN Reference — Patch — Root Manual (Alpha/Serif/) (512x64)")
+        staged_at = rendered.index("Staged Output — Unwrapped 1-Line (256x64 · 50.0% width)")
+        assert jp_at < reference_at < staged_at
+        assert "Style: PINK" not in rendered
+        assert "JP Size:" not in rendered and "EN Size:" not in rendered
+        assert "Recommended budget" not in rendered
+        assert '<details class="serif-technical">' in rendered
+        assert "<summary>ⓘ Technical details</summary>" in rendered
+        assert "Raw ink bounds" in rendered and "Visible ink bounds" in rendered
+        assert "Active in Patch" in rendered and "Source Path" in rendered
+        assert "Folder" in rendered and "Voice Artist" in rendered
+        assert '<details class="serif-override">' in rendered
+        toolbar_start = rendered.index('<div class="toolbar">')
+        toolbar_end = rendered.index("</div>", toolbar_start)
+        assert toolbar_start < rendered.index('id="serif-export"') < toolbar_end
+
+        unmapped = dict(
+            item,
+            bucket="UNMAPPED_TEXT",
+            unit_id="105802",
+            filename="chara_serif_105802.png",
+            mapping_status="UNMAPPED_TEXT",
+            problem="UNMAPPED_TEXT",
+            dimension_action="",
+            output_path="",
+            source_en_path="",
+            en_source_label="",
+            en_dimensions="",
+            active_en_path="",
+            target_text_en="",
+        )
+        render_gallery_html([item, unmapped], page, module_label="Serif")
+        cards = re.findall(r'<article class="card".*?</article>', page.read_text(encoding="utf-8"), re.S)
+        assert len(cards) == 2
+        assert '<details class="serif-override">' in cards[0]
+        assert '<details class="serif-override">' not in cards[1]
+        assert '<div class="serif-composer"' in cards[1]
+
+
+def test_validator_accepts_25_percent_review_and_rejects_below_floor():
+    from quria.core.guards import sha256_file
+    from quria.core.validator import verify_serif_output
+
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        source = banner(root / "chara_serif_105801.png", (1000, 32), (0, 4, 1000, 28))
+        with Image.open(source) as image:
+            expected, action, scale = review_transform(image.convert("RGBA"), (254, 32))
+        assert action == "WIDTH_SQUEEZE" and scale == 0.25
+        work = root / "work"
+        staged = work / "reports/Squeezed_Review/Unit" / source.name
+        staged.parent.mkdir(parents=True)
+        expected.save(staged)
+        row = {
+            "filename": source.name,
+            "unit_id": "105801",
+            "variant": "base",
+            "bucket": "SPECIAL_STYLE_REVIEW",
+            "draft_rendered": "false",
+            "output_path": str(staged),
+            "folder_name": "Unit",
+            "mapping_status": "IMAGE_ONLY",
+            "dimension_action": action,
+            "scale_x": str(scale),
+            "source_en_path": str(source),
+            "source_sha256": sha256_file(source),
+            "output_sha256": sha256_file(staged),
+        }
+        verify_serif_output(row, work, (254, 32), (root,))
+        row["scale_x"] = "0.249"
+        with unittest.TestCase().assertRaisesRegex(RuntimeError, "Invalid Serif scale"):
+            verify_serif_output(row, work, (254, 32), (root,))
 
 
 class TestReviewWorkflow(unittest.TestCase):
@@ -74,7 +195,10 @@ class TestReviewWorkflow(unittest.TestCase):
                       "Proposal / Next Step", "Patch — Crunchyroll/ (Legacy Fallback)",
                       "Download Serif Translations CSV"):
             assert label in page
-        assert "EN Size: <code>" in page
+        assert "EN Size:" not in page
+        assert "Style: PINK" not in page
+        assert "Recommended budget" not in page
+        assert '<details class="serif-technical">' in page
         node = shutil.which("node")
         if not node:
             self.skipTest("Node is needed to execute gallery JavaScript")

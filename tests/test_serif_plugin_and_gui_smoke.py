@@ -137,6 +137,41 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             app.processEvents()
             self.assertTrue(window.btn_add_override.isEnabled())
 
+            # Every reviewed Serif transform can be approved into Re_Image/.
+            from types import SimpleNamespace
+            from unittest.mock import patch
+
+            staged_preview = self.root / "serif-reviewed.png"
+            root_manual = alpha / "Serif" / "chara_serif_105801.png"
+            write_solid_rgba_png(staged_preview, 256, 64, (255, 102, 120, 255))
+            write_solid_rgba_png(root_manual, 256, 64, (255, 102, 120, 255))
+            for action in ("SQUEEZE", "WIDTH_SQUEEZE", "TWO_LINE_UNWRAPPED", "EDGE_CLEANED"):
+                decision = SimpleNamespace(
+                    jp_path=staged_preview,
+                    output_path=staged_preview,
+                    source_en_path=root_manual,
+                    en_source_label="Patch — Root Manual (Alpha/Serif/)",
+                    dimension_action=action,
+                    draft_rendered=False,
+                    bucket="SPECIAL_STYLE_REVIEW",
+                    active_en_path=None,
+                    scale_x=0.25,
+                    unit_id=105801,
+                    texture_id=1058,
+                    variant="base",
+                    variant_label="Base",
+                    unit_name="Test Character",
+                    unit_name_jp="テスト",
+                    jp_dimensions="256x64",
+                    reason="Reviewed Serif transform",
+                    mapping_status="MAPPED",
+                    padding_offset="",
+                )
+                with patch.object(window, "_selected_decision", return_value=decision):
+                    window._on_row_selected()
+                    self.assertTrue(window.btn_approve_one.isEnabled(), action)
+                    self.assertEqual(window.btn_approve_one.text(), "Approve → Re_Image/")
+
             # Switch back to Name mode and confirm Name work_dir stayed isolated
             window._switch_mode("name")
             self.assertTrue(window.name_tabs.isTabVisible(1))

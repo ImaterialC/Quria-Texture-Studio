@@ -67,7 +67,7 @@ def review_transform(image: Image.Image, target: tuple[int, int]):
     if ink.height > target[1] - 4:
         return None, "HEIGHT_OVERFLOW" if ink.height > target[1] else "TIGHT_VERTICAL_MARGIN", 1.0
     scale = min(1.0, (target[0] - 4) / ink.width)
-    if scale < .5:
+    if scale < .25:
         return None, "WIDTH_OVERFLOW", scale
     if scale < 1:
         ink = ink.resize((target[0] - 4, ink.height), Image.Resampling.LANCZOS)
@@ -117,7 +117,7 @@ def measure(image: Image.Image, target: tuple[int, int]) -> Fit:
     w, h = r - l, b - t
     W, H = target
     scale = 1.0
-    if h > H or w > 2 * (W - 4):
+    if h > H or w > 4 * (W - 4):
         action = "DIMENSION_MISMATCH"
     elif h > H - 4:
         action = "INSUFFICIENT_MARGIN"

@@ -68,7 +68,7 @@ def resolve_serif_font(font_path: Optional[Path] = None) -> Optional[Path]:
 
 
 class SerifFitError(ValueError):
-    """Verified text needs shorter wording to fit at readable size."""
+    """Verified text exceeds the safe layout floor and needs layout review."""
 
 
 def wrap_serif_lines(text: str, max_lines: int = 1) -> list[str]:
@@ -79,18 +79,20 @@ def wrap_serif_lines(text: str, max_lines: int = 1) -> list[str]:
 def render_serif_png(
     text: str, width: int, height: int, font_path: Path, dst_path: Path,
 ) -> dict[str, Any]:
-    """Draw an unconstrained 2x mask before measuring and centering final ink."""
+    """Render at the calibrated vertical size, then squash width only when needed."""
     lines = wrap_serif_lines(text)
     line = lines[0]
     if not line:
         raise ValueError("Cannot render empty Serif text.")
     floor = 16 if height <= 32 else 20
     max_w, max_h = width - 4, height - 4
+    width_error = (
+        f"Exceeds 25% minimum width floor on {width}x{height}; "
+        "flagged for layout review."
+    )
     for size in range(max(floor, round(max_h * 0.94)), floor - 1, -1):
         font = ImageFont.truetype(str(font_path), size * 2)
         l, t, r, b = font.getbbox(line)
-        if r - l > 4 * width + 32:
-            continue
         mask = Image.new("L", (r - l + 16, b - t + 16))
         ImageDraw.Draw(mask).text((8 - l, 8 - t), line, font=font, fill=255)
         mask = mask.resize(((mask.width + 1) // 2, (mask.height + 1) // 2), Image.Resampling.LANCZOS)
@@ -98,12 +100,14 @@ def render_serif_png(
         if bounds is None:
             continue
         ink = mask.crop(bounds)
-        if ink.height > max_h or ink.width > 2 * max_w:
+        if ink.height > max_h:
             continue
+        if ink.width > 4 * max_w:
+            raise SerifFitError(width_error)
         scale = min(1.0, max_w / ink.width)
+        if scale < 0.25:
+            raise SerifFitError(width_error)
         if scale < 1:
-            if size > floor:
-                continue
             ink = ink.resize((max_w, ink.height), Image.Resampling.LANCZOS)
         y = (height - ink.height) // 2
         alpha = Image.new("L", (width, height))
@@ -114,4 +118,6 @@ def render_serif_png(
         canvas.save(dst_path, format="PNG")
         return {"lines": lines, "font_size": size, "scale_x": scale, "horiz_scale": scale,
                 "scale_warning": scale < 0.70, "size": (width, height)}
-    raise SerifFitError(f"Shorten the text to fit {width}x{height} at {floor}px and at least 50% width.")
+    raise SerifFitError(
+        f"Exceeds calibrated vertical fit area on {width}x{height}; flagged for layout review."
+    )

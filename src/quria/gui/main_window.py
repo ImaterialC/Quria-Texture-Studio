@@ -1084,7 +1084,7 @@ class QuriaMainWindow(QMainWindow):
         body = (
             "Promote reviewed Serif files?\n\n"
             "• Staged_Exact_Match/ → Global/ (add only)\n"
-            "• Draft_Rendered/ and Squeezed_Review/ → Re_Image/<Character>/\n"
+            "• Draft_Rendered/, Unwrapped_Review/ and Squeezed_Review/ → Re_Image/<Character>/\n"
             "• Existing files, Crunchyroll/ and Manual/ remain untouched."
             if is_serif
             else "Promote staged assets into active provenance folders?\n\n"
@@ -1310,7 +1310,7 @@ class QuriaMainWindow(QMainWindow):
         en_target = dec.output_path if (dec.output_path and dec.output_path.is_file()) else dec.source_en_path
         self.preview_en.set_image_path(en_target)
 
-        if (is_serif and dec.dimension_action == "SQUEEZE" and not dec.draft_rendered
+        if (is_serif and dec.dimension_action in {"SQUEEZE", "WIDTH_SQUEEZE", "TWO_LINE_UNWRAPPED", "EDGE_CLEANED"} and not dec.draft_rendered
                 and dec.output_path and dec.output_path.is_file()):
             self.en_preview_title.setText(f"EN width {dec.scale_x:.2%} (→ Re_Image/)")
             self.btn_approve_one.setText("Approve → Re_Image/")

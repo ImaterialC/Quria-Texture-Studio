@@ -202,14 +202,19 @@ def render_gallery_html(
             variant_pill = f'<span class="badge VARIANT">{html.escape(v_tag)}{html.escape(v_desc)}</span>'
 
         serif_lines_html = ""
+        serif_details_html = ""
+        compare_images_html = ""
+        reason_line = reason
         two = is_truthy(item.get("suspected_two_line"))
         mismatch = mapping_status == "DIMENSION_MISMATCH"
         scale = float(item.get("scale_x") or 1)
         size_html = f"Size: <code>{html.escape(jp_dims)}</code>"
         comparison = ""
+        checker_cls = "checker serif-checker" if is_serif else "checker"
         if is_serif:
             raw_box = str(item.get("ink_bbox") or "")
             visible = str(item.get("visible_ink_bbox") or "")
+
             def ink_size(value):
                 import ast
                 try:
@@ -217,9 +222,8 @@ def render_gallery_html(
                     return f"{r-l}×{b-t}"
                 except (ValueError, TypeError, SyntaxError):
                     return "—"
-            size_html = (f'JP Size: <code>{html.escape(jp_dims)}</code> | '
-                         f'EN Size: <code>{html.escape(item.get("en_dimensions") or "—")}</code>')
-            action = item.get("dimension_action") or ""
+
+            action = str(item.get("dimension_action") or "")
             if action:
                 variant_pill += f' <span class="badge VARIANT">{html.escape(action)}</span>'
             if two:
@@ -228,38 +232,150 @@ def render_gallery_html(
                 style = "UNMAPPED" if scale < 0.7 else "VARIANT"
                 percent = html.escape(item.get("scale_x_percent") or f"{scale:.2%}")
                 variant_pill += f' <span class="badge {style}">Width {percent}{" · Review" if scale < 0.7 else ""}</span>'
-            shown = {preview_target}
-            for field, label in (("source_en_path", "Source EN"), ("reference_path", "Reference"),
-                                 ("active_en_path", "Active EN")):
+
+            output_exists = bool(out_path and out_path.is_file())
+            ref_candidates = [src_en_path]
+            for field in ("reference_path", "active_en_path"):
                 raw = item.get(field)
-                if not raw or Path(raw) in shown:
-                    continue
-                shown.add(Path(raw))
-                src = encode_png_data_uri(Path(raw)) if embed_images else _rel_url(Path(raw), reports_dir)
-                if src:
-                    comparison += (f'<figure><figcaption>{label}</figcaption><div class="checker serif-checker">'
-                                   f'<img loading="lazy" src="{html.escape(src)}" alt="{label}"></div></figure>')
-            size_html += ('<br>EN Source / Reference — ' + html.escape(str(item.get("en_source_label") or "No EN asset"))
-                          + '<br>Active in Patch — ' + html.escape(str(item.get("active_en_path") or "Not installed in an organized patch folder"))
-                          + '<br>Problem / Diagnosis — ' + html.escape(str(item.get("problem") or mapping_status))
-                          + '<br>Ink dimensions raw / visible — ' + ink_size(raw_box) + " / " + ink_size(visible)
-                          + '<br>Raw ink bounds — ' + html.escape(str(item.get("ink_bbox") or "—"))
-                          + ' | Visible ink bounds — ' + html.escape(str(item.get("visible_ink_bbox") or "—"))
-                          + '<br>Proposal / Next Step — ' + html.escape(str(item.get("proposal") or reason)))
-        if is_serif and bucket not in {"EXISTING", "EXACT_MATCH"}:
-            width, height = (int(n) for n in jp_dims.split("x"))
-            budget = max(1, int((width - 4) / (max(16, height - 8) * .5)))
-            attrs = (f'data-filename="{html.escape(str(item.get("filename", "")), quote=True)}" '
-                     f'data-unit="{html.escape(unit_id_str, quote=True)}" data-variant="{html.escape(variant, quote=True)}"')
-            serif_lines_html = (
-                f'<div class="serif-composer" {attrs}>'
-                f'<label>EN Serif <input class="serif-en" aria-label="EN Serif" value="{html.escape(target_text_en, quote=True)}"></label>'
-                f'<label>JP (optional) <input class="serif-jp" aria-label="JP transcription" value="{html.escape(source_text_jp, quote=True)}"></label>'
-                f'<small>Recommended budget about {budget} characters. Actual fit depends on letter widths.</small></div>')
+                if raw:
+                    ref_candidates.append(Path(raw))
+            reference_path = next(
+                (
+                    candidate for candidate in ref_candidates
+                    if candidate is not None and candidate.is_file()
+                    and (not output_exists or candidate.resolve() != out_path.resolve())
+                ),
+                None,
+            )
+
+            reference_html = ""
+            if reference_path is not None:
+                reference_src = (
+                    encode_png_data_uri(reference_path)
+                    if embed_images else _rel_url(reference_path, reports_dir)
+                )
+                if reference_src:
+                    reference_label = html.escape(str(item.get("en_source_label") or "EN Reference"))
+                    reference_dims = html.escape(str(item.get("en_dimensions") or "—"))
+                    reference_html = (
+                        f'<figure><figcaption>EN Reference — {reference_label} ({reference_dims})</figcaption>'
+                        f'<div class="checker serif-checker"><img loading="lazy" src="{html.escape(reference_src)}" alt="EN reference"></div></figure>'
+                    )
+
+            staged_html = ""
+            if output_exists:
+                output_src = (
+                    encode_png_data_uri(out_path)
+                    if embed_images else _rel_url(out_path, reports_dir)
+                )
+                if output_src:
+                    scale_suffix = (
+                        f' · {html.escape(str(item.get("scale_x_percent") or f"{scale:.0%}"))} width'
+                        if scale < 1 else ""
+                    )
+                    if draft_rendered:
+                        staged_caption = f"Draft Rendered ({html.escape(jp_dims)}{scale_suffix})"
+                    else:
+                        action_label = {
+                            "TWO_LINE_UNWRAPPED": "Unwrapped 1-Line",
+                            "WIDTH_SQUEEZE": "Squeezed",
+                            "SQUEEZE": "Squeezed",
+                            "EDGE_CLEANED": "Edge Cleaned",
+                            "PAD": "Lossless Pad",
+                            "REFRAME": "Lossless Reframe",
+                            "EXACT": "Exact",
+                        }.get(action, "Staged")
+                        staged_caption = f"Staged Output — {action_label} ({html.escape(jp_dims)}{scale_suffix})"
+                    staged_html = (
+                        f'<figure><figcaption>{staged_caption}</figcaption>'
+                        f'<div class="checker serif-checker"><img loading="lazy" src="{html.escape(output_src)}" alt="Staged output"></div></figure>'
+                    )
+
+            jp_caption = f"JP Datamine ({html.escape(jp_dims)})"
+            compare_images_html = (
+                f'<figure><figcaption>{jp_caption}</figcaption>'
+                f'<div class="{checker_cls}">{jp_img_html}</div></figure>'
+                + reference_html + staged_html
+            )
+
+            diagnosis = "" if bucket == "EXISTING" else str(item.get("problem") or mapping_status or "")
+            proposal = str(item.get("proposal") or "")
+            if output_exists and action in {"TWO_LINE_UNWRAPPED", "WIDTH_SQUEEZE", "SQUEEZE", "EDGE_CLEANED"}:
+                reason_line = {
+                    "TWO_LINE_UNWRAPPED": "Separated two-line artwork staged as a single line for review.",
+                    "WIDTH_SQUEEZE": "Width-only squeeze staged for review.",
+                    "SQUEEZE": "Width-only squeeze staged for review.",
+                    "EDGE_CLEANED": "Edge cleanup staged for review.",
+                }.get(action, "Transformed EN artwork staged for review.")
+            elif diagnosis or proposal:
+                reason_line = " — ".join(part for part in (
+                    diagnosis.replace("_", " ").title() if diagnosis else "",
+                    proposal,
+                ) if part)
+            else:
+                reason_line = reason
+
+            technical_rows = (
+                ("EN Source / Reference", str(item.get("en_source_label") or "No EN asset")),
+                ("Folder", folder_name or "—"),
+                ("VA", voice_en or "—"),
+                ("Active in Patch", str(item.get("active_en_path") or "Not installed in an organized patch folder")),
+                ("Source Path", str(src_en_path or "—")),
+                ("Reference Path", str(item.get("reference_path") or "—")),
+                ("Raw ink bounds", raw_box or "—"),
+                ("Visible ink bounds", visible or "—"),
+                ("Ink dimensions raw / visible", f"{ink_size(raw_box)} / {ink_size(visible)}"),
+                ("Problem / Diagnosis", diagnosis or "—"),
+                ("Proposal / Next Step", proposal or reason or "—"),
+            )
+            details_rows = "".join(
+                f'<div><strong>{html.escape(label)}:</strong> <code>{html.escape(value)}</code></div>'
+                for label, value in technical_rows
+            )
+            serif_details_html = (
+                '<details class="serif-technical"><summary>ⓘ Technical details</summary>'
+                f'<div class="technical-grid">{details_rows}</div></details>'
+            )
+
+            if bucket not in {"EXISTING", "EXACT_MATCH"}:
+                attrs = (
+                    f'data-filename="{html.escape(str(item.get("filename", "")), quote=True)}" '
+                    f'data-unit="{html.escape(unit_id_str, quote=True)}" '
+                    f'data-variant="{html.escape(variant, quote=True)}"'
+                )
+                composer = (
+                    f'<div class="serif-composer" {attrs}>'
+                    f'<label>EN Serif <input class="serif-en" aria-label="EN Serif" value="{html.escape(target_text_en, quote=True)}"></label>'
+                    f'<label>JP (optional) <input class="serif-jp" aria-label="JP transcription" value="{html.escape(source_text_jp, quote=True)}"></label>'
+                    '</div>'
+                )
+                transformed_output = output_exists and action in {
+                    "TWO_LINE_UNWRAPPED", "WIDTH_SQUEEZE", "SQUEEZE", "EDGE_CLEANED"
+                }
+                if transformed_output:
+                    serif_lines_html = (
+                        '<details class="serif-override"><summary>Override EN text…</summary>'
+                        f'{composer}</details>'
+                    )
+                else:
+                    serif_lines_html = composer
+        else:
+            compare_images_html = (
+                f'<figure><figcaption>JP Datamine</figcaption><div class="{checker_cls}">{jp_img_html}</div></figure>'
+                f'<figure><figcaption>{html.escape(en_label)}</figcaption><div class="{checker_cls}">{en_img_html}</div></figure>'
+                f'{comparison}'
+            )
 
         id_display = unit_id_str if is_serif else texture_id
         compare_cls = "compare serif-compare" if is_serif else "compare"
         checker_cls = "checker serif-checker" if is_serif else "checker"
+        meta_html = (
+            ""
+            if is_serif
+            else f'<div class="meta">Folder: <code>{html.escape(folder_name)}</code> | '
+                 f'Style: <code class="style-{html.escape(target_style)}">{html.escape(target_style)}</code> | '
+                 f'{size_html}{pad_badge}{va_badge}</div>'
+        )
 
         cards_html.append(
             f"""
@@ -270,24 +386,13 @@ def render_gallery_html(
                 {unmapped_pill}
                 <strong>{html.escape(id_display)}</strong> &mdash; {html.escape(title_text)}
               </header>
-              <div class="meta">
-                Folder: <code>{html.escape(folder_name)}</code> |
-                Style: <code class="style-{html.escape(target_style)}">{html.escape(target_style)}</code> |
-                {size_html}{pad_badge}{va_badge}
-              </div>
+              {meta_html}
               {serif_lines_html}
               <div class="{compare_cls}">
-                <figure>
-                  <figcaption>JP Datamine</figcaption>
-                  <div class="{checker_cls}">{jp_img_html}</div>
-                </figure>
-                <figure>
-                  <figcaption>{html.escape(en_label)}</figcaption>
-                  <div class="{checker_cls}">{en_img_html}</div>
-                </figure>
-                {comparison}
+                {compare_images_html}
               </div>
-              <p class="reason">{html.escape(reason)}</p>
+              {serif_details_html}
+              <p class="reason">{html.escape(reason_line)}</p>
             </article>
             """
         )
@@ -320,6 +425,7 @@ def render_gallery_html(
   .toolbar button {{ background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 6px 12px; cursor: pointer; font-size: 0.84rem; transition: border-color 0.15s; }}
   .toolbar button:hover {{ border-color: var(--gold); }}
   .toolbar button.active {{ background: linear-gradient(90deg, #3b2f16, #3d1d30); border-color: var(--gold); color: #fff; font-weight: 600; }}
+  .toolbar #serif-export {{ background: linear-gradient(90deg, #3b2f16, #3d1d30); border-color: var(--gold); color: #fff; font-weight: 600; }}
   .toolbar input {{ background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 7px 11px; min-width: 260px; }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax({'560px' if is_serif else '460px'}, 1fr)); gap: 14px; }}
   .card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 13px; }}
@@ -327,8 +433,14 @@ def render_gallery_html(
   .meta {{ font-size: 0.83rem; color: var(--muted); margin: 6px 0 10px; }}
   .meta code {{ color: #dbe7fb; }}
   .muted {{ color: var(--muted); }}
-  .serif-lines {{ font-size: 0.82rem; background: #131924; border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 3px; }}
-  .serif-lines code {{ color: #fce7f3; white-space: pre-wrap; }}
+  .serif-composer {{ display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 0 0 10px; padding: 9px 10px; background: #131924; border: 1px solid var(--border); border-radius: 7px; }}
+  .serif-composer label {{ display: flex; flex: 1 1 220px; flex-direction: column; gap: 4px; color: var(--muted); font-size: 0.8rem; }}
+  .serif-composer input {{ width: 100%; min-width: 0; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 7px 11px; }}
+  .serif-override {{ margin: 0 0 10px; }}
+  .serif-override summary, .serif-technical summary {{ cursor: pointer; color: var(--gold); font-size: 0.8rem; padding: 6px 0; }}
+  .serif-technical {{ margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border); }}
+  .serif-technical .technical-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 12px; font-size: 0.75rem; color: var(--muted); }}
+  .serif-technical code {{ color: #dbe7fb; white-space: normal; overflow-wrap: anywhere; }}
   .style-GOLDEN {{ color: var(--gold) !important; font-weight: 600; }}
   .style-PINK {{ color: var(--pink) !important; font-weight: 600; }}
   .compare {{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }}
@@ -342,7 +454,7 @@ def render_gallery_html(
   .checker.serif-checker {{ min-height: 54px; padding: 8px 10px; }}
   .checker img {{ max-width: 100%; height: auto; }}
   .empty {{ color: #64748b; font-size: 0.83rem; }}
-  .reason {{ font-size: 0.81rem; color: #cbd5e1; margin: 9px 0 0; }}
+  .reason {{ font-size: 0.81rem; color: #cbd5e1; margin: 9px 0 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; }}
   .badge {{ display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 0.71rem; font-weight: 700; margin-right: 5px; }}
   .EXISTING {{ background: #1e3a5f; color: #93c5fd; }}
   .EXACT_MATCH {{ background: #14532d; color: #86efac; }}
@@ -372,8 +484,8 @@ def render_gallery_html(
     <button data-filter="SPECIAL_STYLE_REVIEW">{"Special Review" if is_serif else "None / skipped"} ({counts['SPECIAL_STYLE_REVIEW']})</button>
     <button data-filter="EXISTING">Existing ({counts['EXISTING']})</button>
     <input id="search" type="search" placeholder="{'Filter by unit ID, variant, character, or JP/EN serif text...' if is_serif else 'Filter by ID, EN/JP name, VA, or folder...'}">
+    <button id="serif-export" type="button" {'hidden' if not is_serif else ''}>Download Serif Translations CSV</button>
   </div>
-<button id="serif-export" type="button" {'hidden' if not is_serif else ''}>Download Serif Translations CSV</button>
   <main class="grid" id="grid">
     {''.join(cards_html)}
   </main>
@@ -394,7 +506,7 @@ document.getElementById('serif-export').addEventListener('click', () => {{
 }});
 
   let activeFilter = 'ALL';
-  const buttons = document.querySelectorAll('.toolbar button');
+  const buttons = document.querySelectorAll('.toolbar button[data-filter]');
   const searchInput = document.getElementById('search');
   const cards = document.querySelectorAll('.card');
   function applyFilters() {{
