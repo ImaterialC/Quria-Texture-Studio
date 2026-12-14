@@ -69,6 +69,11 @@ class TriageDecision:
     en_dimensions: str = ""
     dimension_action: str = ""
     ink_bbox: str = ""
+    visible_ink_bbox: str = ""
+    en_source_label: str = ""
+    problem: str = ""
+    proposal: str = ""
+    source_sha256: str = ""
     scale_x: float = 1.0
     suspected_two_line: bool = False
     font_size: int = 0

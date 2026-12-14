@@ -753,7 +753,7 @@ class QuriaMainWindow(QMainWindow):
         self.btn_run_quality_control.setVisible(is_name)
         self.name_gallery_path = self.config.work_path / "reports/gallery.html"
         self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
-        self.table.setColumnCount(11 if is_serif else 9)
+        self.table.setColumnCount(16 if is_serif else 9)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive if is_serif else QHeaderView.ResizeMode.Stretch)
         for col in ((0, 2, 4, 5, 6, 7, 8) if is_serif else (0, 4, 5)):
@@ -778,7 +778,7 @@ class QuriaMainWindow(QMainWindow):
             self.table.setColumnWidth(1, 110)
             self.table.setColumnWidth(3, 105)
             self.table.setHorizontalHeaderLabels(
-                ["Unit ID", "Variant", "Bucket", "Character", "JP Size", "EN Size", "Fit", "Review", "Width", "EN Serif", "Folder"]
+                ["Unit ID", "Variant", "Bucket", "Character", "JP Size", "EN Size", "Fit", "Review", "Width", "EN Serif", "Folder", "EN Source / Reference", "Active in Patch", "Raw / Visible Ink", "Proposal / Next Step", "Source Path"]
             )
             self.search_input.setPlaceholderText("Filter unit ID, variant, character, JP/EN serif...")
             self.preview_group.setTitle("Live Stacked Checkerboard Preview (JP vs EN Serif Banner)")
@@ -1264,8 +1264,9 @@ class QuriaMainWindow(QMainWindow):
                 char_disp = dec.unit_name or dec.unit_name_jp or "(Unknown)"
                 vals = [
                     uid_disp, var_disp, dec.bucket, char_disp, dec.jp_dimensions, dec.en_dimensions,
-                    dec.dimension_action, "Two-line?" if dec.suspected_two_line else "",
-                    ("! " if dec.scale_x < .7 else "") + f"{dec.scale_x:.2%}", dec.target_text_en, dec.folder_name,
+                    dec.problem or dec.dimension_action, "Two-line?" if dec.suspected_two_line else "",
+                    ("! " if dec.scale_x < .7 else "") + f"{dec.scale_x:.2%}", dec.target_text_en, dec.folder_name, dec.en_source_label, str(dec.active_en_path or "Not installed"),
+                    f"{dec.ink_bbox} / {dec.visible_ink_bbox}", dec.proposal, str(dec.source_en_path or ""),
                 ]
             else:
                 en_disp = dec.unit_name or (f"(UNMAPPED: {dec.unit_name_jp})" if dec.unit_name_jp else "(Unmapped)")
@@ -1283,7 +1284,7 @@ class QuriaMainWindow(QMainWindow):
             for col_idx, val in enumerate(vals):
                 item = QTableWidgetItem(val)
                 if is_serif:
-                    item.setToolTip(f"{val}\n{dec.reason}\n{dec.reference_origin} {dec.reference_path or ''}")
+                    item.setToolTip(f"{val}\nEN Source / Reference — {dec.en_source_label}\nActive in Patch — {dec.active_en_path or 'Not installed'}\nProblem / Diagnosis — {dec.problem}\nRaw ink — {dec.ink_bbox}\nVisible ink — {dec.visible_ink_bbox}\nProposal / Next Step — {dec.proposal}\n{dec.reason}")
                 elif col_idx == 8 and dec.active_en_path:
                     item.setToolTip(str(dec.active_en_path))
                 self.table.setItem(row_idx, col_idx, item)

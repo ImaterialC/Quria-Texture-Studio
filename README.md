@@ -207,7 +207,7 @@ quria preview --config config.json --module serif --embed-images --offline
 quria promote --config config.json --module serif --offline
 ```
 
-The last command previews additions. Review the gallery and staged files before adding `--apply` to **promote**. Lossless copies, padding and transparent trims go to `Global/` in add-only mode. Horizontally squeezed PNGs and single-line drafts go to `Re_Image/`. Existing organized variants block automatic additions. Runs preserve the original files.
+The last command previews additions. Review the gallery and staged files before adding `--apply` to **promote**. Lossless copies, padding and transparent trims go to `Global/` in add-only mode. Reviewed two-line unwraps, isolated edge cleanup, horizontally squeezed PNGs and single-line drafts go to `Re_Image/`. Existing organized variants block automatic additions. Runs preserve the original files.
 
 See the [Serif dimension audit and review guide](docs/reports/SERIF_DIMENSION_AUDIT.md) for the size matrix, staging rules and translation workflow.
 

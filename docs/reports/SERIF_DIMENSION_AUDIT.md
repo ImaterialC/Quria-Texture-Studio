@@ -2,6 +2,41 @@
 
 On 2026-12-14, the offline audit found 519 matching EN variants among 1,277 JP files. Only **26** qualify for lossless export under the two-pixel rule. The remaining 758 JP files have no matching English image. No external Global datamine was configured.
 
+## Revised single-line audit
+
+The revised offline run measured the same 519 pairs and 758 missing English images. It staged 26 lossless files for add-only Global promotion and 292 transformed files for Re_Image review. Of the transformed files, 167 are width squeezes and 125 are two-line unwraps. No verified replacement text was configured, so this run generated no text drafts. SHA-256 hashes of all 1,802 JP and EN PNGs matched before and after the run. Promotion was a dry run.
+
+Whole-image bounds were unchanged for every pair at alpha cutoffs 0, 1, 2, 4, 8 and 16. The original 167 near-100% squeezes and 96 width overflows therefore cannot be attributed to invisible edge residue in this dataset.
+
+The outer pixel perimeter contains 833,572 pixels. Of these, 753,793 are transparent, 11,662 have alpha 1–16, 66,274 have alpha 17–254 and 1,843 are opaque. Alpha 1–8 accounts for 6,142 perimeter pixels. These faint pixels coexist with real strokes at the same edges.
+
+Rei `100301_02` has raw bounds 1,024 × 32. Even fully opaque pixels span 1,018 × 31, exceeding the 508 × 28 usable area. Removing translucent pixels would still require less than 50% width and leave insufficient vertical clearance. It remains held for verified English.
+
+The review path uses an alpha cutoff of 8 to locate visible bounds. It removes a faint outer region only when a transparent row or column separates it from retained ink. Connected antialiasing remains intact. This conservative rule recovers no whole-image bounds in the current dataset. Raw bounds continue to control every lossless Global decision.
+
+| Outcome among 145 suspected images | Count |
+|---|---:|
+| Unwrapped at full width | 72 |
+| Unwrapped at 70% to below 100% | 10 |
+| Unwrapped at 50% to below 70%, warning required | 43 |
+| Held because a band exceeds usable height | 17 |
+| Held because width needs below 50% | 2 |
+| Held because no safe horizontal gap exists | 1 |
+
+A safe separation is available in 144 files at alpha 8. The additional separator compared with raw alpha is `111301` at row 31, with four faint pixels and maximum alpha 7. The implementation prefers fully transparent rows and removes at most the selected separator row. Retained bands use raw alpha bounds. The stitched space is one quarter of the taller band's height, rounded to a minimum of one pixel.
+
+`113701_04` has touching lines, with the weakest intervening row reaching alpha 56. `108901_04` and `110601_03` exceed the width floor. They remain held for text.
+
+Stitched images stage under `reports/Unwrapped_Review/`. Width changes and isolated edge cleanup stage under `reports/Squeezed_Review/`. Both routes promote only to `Re_Image/<Character>/`. Verified text drafts remain under `reports/Draft_Rendered/`.
+
+An explicit `serif_overrides.json` correction takes priority over reusable pixels. Dictionary text is a fallback when pixels cannot be reused. If a correction is too long, `TEXT_TOO_LONG` blocks promotion and a rerun removes earlier staging for that asset. The original remains available as a preview.
+
+Missing and held gallery cards provide EN Serif and optional JP fields. **Download Serif Translations CSV** exports UTF-8 CSV with `filename`, `unit_id`, `variant`, `en_text` and `jp_text`. Configure this file as `sources.serif_dictionary` and rerun. Fields are quoted, embedded quotes are escaped, and blank English rows are omitted. The budget is a canvas-based guide. Rendering remains the final fit check. A dictionary entry alone leaves a successful stitch intact. Use **Add / Edit EN Serif Text…** in the GUI for an explicit override.
+
+The gallery, manifest and GUI separate EN source from active patch status and show the diagnosis, raw and visible bounds, and next step. Validation reproduces reviewed pixels. Promotion repeats the same check and rejects changed pixels, changed sources, incorrect staging and stale output.
+
+The baseline matrix and classifications below are retained for comparison.
+
 ## Measured canvases
 
 The rows are JP targets and the columns are EN sources. Each cell counts one pair per matching unit and variant. This snapshot contains no duplicate keys.

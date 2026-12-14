@@ -482,9 +482,9 @@ def validate_name_run(
     )
 
 
-def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int]) -> None:
+def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int], source_roots: tuple[Path, ...] = ()) -> None:
     """Recheck the source and exact transform for QA and both promotion entry points."""
-    from quria.modules.serif.dimensions import centered, measure, read_rgba
+    from quria.modules.serif.dimensions import centered, measure, read_rgba, review_transform
 
     name = row["filename"]
     path = Path(row["output_path"])
@@ -495,7 +495,9 @@ def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int]
         raise RuntimeError(f"Serif manifest variant mismatch: {name}")
     draft = _is_truthy(row.get("draft_rendered"))
     exact = row["bucket"] == "EXACT_MATCH"
-    stage = "Staged_Exact_Match" if exact else ("reports/Draft_Rendered" if draft else "reports/Squeezed_Review")
+    stage = "Staged_Exact_Match" if exact else ("reports/Draft_Rendered" if draft else ("reports/Unwrapped_Review" if row.get("dimension_action") == "TWO_LINE_UNWRAPPED" else "reports/Squeezed_Review"))
+    if row.get("mapping_status") == "TEXT_TOO_LONG":
+        raise RuntimeError(f"Correction requires shortening: {name}")
     root = work.resolve() / stage
     if (not output.is_file() or output.parent.parent != root or output.name != name
             or output.parent.name != row["folder_name"] or path.is_symlink() or path.absolute() != output):
@@ -520,7 +522,19 @@ def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int]
         if (not src_match or int(match[1]) != int(src_match[1])
                 or int(match[2] or -1) != int(src_match[2] or -1)):
             raise RuntimeError(f"Serif source variant mismatch: {name}")
+        if (source.resolve().is_relative_to(work.resolve()) or source.is_symlink()
+                or (source_roots and not any(source.resolve().is_relative_to(root.resolve()) for root in source_roots))
+                or (row.get("source_sha256") and sha256_file(source) != row["source_sha256"])):
+            raise RuntimeError(f"Invalid or changed original Serif source: {name}")
         original = read_rgba(source)
+        if not exact:
+            expected, action, expected_scale = review_transform(original, target)
+            if (expected is None or action != row["dimension_action"] or expected_scale != scale
+                    or expected.tobytes() != result.tobytes()):
+                raise RuntimeError(f"Changed reviewed Serif pixels: {name}")
+            if sha256_file(output) != row["output_sha256"]:
+                raise RuntimeError(f"Changed Serif output: {name}")
+            return
         fit = measure(original, target)
         allowed = {"EXACT", "PAD", "REFRAME"} if exact else {"SQUEEZE"}
         if (fit.action not in allowed or fit.action != row["dimension_action"] or fit.scale != scale
@@ -535,7 +549,7 @@ def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int]
         raise RuntimeError(f"Changed Serif output: {name}")
 
 
-def verify_serif_staging(work: Path, jp: Path, rows: list[dict[str, str]]) -> tuple[int, int, int]:
+def verify_serif_staging(work: Path, jp: Path, rows: list[dict[str, str]], source_roots: tuple[Path, ...] = ()) -> tuple[int, int, int]:
     """Check current pixels and account for every staging file, including stale copies."""
     lookup = _serif_jp_lookup(jp)
     expected = set()
@@ -553,12 +567,12 @@ def verify_serif_staging(work: Path, jp: Path, rows: list[dict[str, str]]) -> tu
                     or row["jp_dimensions"] != sizes or _is_truthy(row.get("suspected_two_line"))):
                 raise RuntimeError(f"Invalid EXISTING Serif dimensions or layout: {name}")
         if row["bucket"] == "EXACT_MATCH" or row.get("output_path") or _is_truthy(row.get("draft_rendered")):
-            verify_serif_output(row, work, _dimensions(original))
+            verify_serif_output(row, work, _dimensions(original), source_roots)
             expected.add(Path(row["output_path"]).resolve())
             exact += row["bucket"] == "EXACT_MATCH"
             padded += _is_truthy(row.get("padded"))
             drafts += _is_truthy(row.get("draft_rendered"))
-    for stage in ("Staged_Exact_Match", "reports/Squeezed_Review", "reports/Draft_Rendered"):
+    for stage in ("Staged_Exact_Match", "reports/Squeezed_Review", "reports/Unwrapped_Review", "reports/Draft_Rendered"):
         for png in (work / stage).rglob("*.png"):
             if png.resolve() not in expected:
                 raise RuntimeError(f"Unreferenced Serif output: {png}")
@@ -574,6 +588,7 @@ def validate_serif_run(
     excluded_release_dirs: Iterable[str] = ("New folder", "[Dump]", "Template"),
     check_git_clean: bool = True,
     pre_run_snapshots: Optional[dict[str, dict[str, str]]] = None,
+    reference_root: Optional[Path] = None,
 ) -> ValidationSummary:
     """Execute the fail-fast QA suite on a Serif pipeline run."""
     en_root = active_en_dir.resolve()
@@ -602,7 +617,7 @@ def validate_serif_run(
             raise RuntimeError("Protected folder snapshot mismatch:\n" + "\n".join(violations))
 
     unique_count = verify_unique_active_filenames(en_root, excluded_dirs=excluded_release_dirs, serif=True)
-    exact_count, padded_count, draft_count = verify_serif_staging(work_root, jp_root, rows)
+    exact_count, padded_count, draft_count = verify_serif_staging(work_root, jp_root, rows, tuple(p for p in (en_root, reference_root) if p))
     missing_count = verify_missing_masters(
         work_root, jp_root, rows, buckets=("MISSING_MASTER", "UNMAPPED_TEXT", "SPECIAL_STYLE_REVIEW"), serif=True
     )

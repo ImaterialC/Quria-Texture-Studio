@@ -156,7 +156,8 @@ class TestSerifDimensions(unittest.TestCase):
         banner(self.legacy, (512, 64), (4, 5, 502, 26), (4, 33, 502, 60))
         first = self.run_offline()[self.legacy.name]
         self.assertTrue(first.suspected_two_line)
-        self.assertIsNone(first.output_path)
+        self.assertIn("Unwrapped_Review", first.output_path.parts)
+        self.assertEqual(first.problem, "TWO_LINE_UNWRAPPED")
         self.assertIn("TWO_LINE", self.reports["gallery"].read_text(encoding="utf8"))
         stale = self.work / "Staged_Exact_Match/Pecorine" / self.legacy.name
         banner(stale, (512, 64), (4, 5, 502, 26), (4, 33, 502, 60))

@@ -53,7 +53,7 @@ from quria.modules.serif.assets import (
     scan_en_serif_tree,
     variant_display_label,
 )
-from quria.modules.serif.dimensions import centered, measure, read_rgba
+from quria.modules.serif.dimensions import review_transform, visible_box, centered, measure, read_rgba
 from quria.modules.serif.layout import SerifFitError, render_serif_png, resolve_serif_font
 from quria.modules.serif.text_resolver import SerifTextResolver
 
@@ -131,7 +131,8 @@ def _write_serif_reports(
     manifest_fields.extend([
         "active_en_path", "reference_path", "reference_origin", "en_dimensions", "dimension_action",
         "padded", "padding_offset", "ink_bbox", "suspected_two_line", "scale_x", "scale_x_percent",
-        "scale_warning", "font_size", "output_sha256",
+        "scale_warning", "font_size", "output_sha256", "visible_ink_bbox",
+        "en_source_label", "problem", "proposal", "source_sha256",
     ])
     with manifest_path.open("w", newline="", encoding="utf-8-sig") as stream:
         writer = csv.DictWriter(stream, fieldnames=manifest_fields)
@@ -546,7 +547,8 @@ class SerifTextureModule(TextureModule):
 
         exact_root = work_dir / "Staged_Exact_Match"
         squeeze_root = reports_dir / "Squeezed_Review"
-        for p in (missing_masters_root, draft_root, exact_root, squeeze_root):
+        unwrap_root = reports_dir / "Unwrapped_Review"
+        for p in (missing_masters_root, draft_root, exact_root, squeeze_root, unwrap_root):
             guard.assert_run_writable(p)
             if p.resolve() != p:
                 raise ProtectedPathError(f"Unexpected stage location: {p}")
@@ -649,6 +651,7 @@ class SerifTextureModule(TextureModule):
                     filename=jp_path.name, source=kind, path=path, jp_dimensions=jp_dims,
                     en_dimensions=f"{image.width}x{image.height}", canvas=canvas, ink_bbox=fit.box,
                     dimension_action=fit.action, suspected_two_line=fit.two_line, scale_x=fit.scale,
+                    visible_ink_bbox=str(visible_box(image)),
                 ))
             active = next((path for kind, path in candidates if kind in ORGANIZED), None)
             ref = paths.get("External") or paths.get("Global") or paths.get("Crunchyroll")
@@ -704,14 +707,20 @@ class SerifTextureModule(TextureModule):
                 voice_en=voice_en, in_excluded_dir=in_excl, name_source=record.name_source if record else "",
                 source_text_jp=text_res.jp_text, target_text_en=text_res.en_text,
                 text_source=text_res.source if text_res.resolved else "",
-                active_en_path=active, reference_path=ref, reference_origin=origin,
+                active_en_path=active or paths.get("Root"), reference_path=ref, reference_origin=origin,
                 mapping_status="MAPPED" if text_res.resolved else "UNMAPPED_TEXT",
                 bucket=BUCKET_MISSING_MASTER if text_res.resolved else BUCKET_UNMAPPED_TEXT,
                 reason=text_res.reason,
             )
             decisions.append(dec)
+            dec.problem = "MISSING_EN_ASSET"
+            dec.proposal = "Supply verified EN Serif text and rerun to create a Re_Image draft."
             if source:
                 fit = fits[source]
+                kind = next(kind for kind, path in candidates if path == source)
+                dec.en_source_label = {"External": "External Global Datamine", "Crunchyroll": "Patch — Crunchyroll/ (Legacy Fallback)", "Global": "Patch — Global/ (Installed)", "Root": "Patch — Root Manual (Alpha/Serif/)"}.get(kind, f"Patch — {kind}/ (Installed)")
+                dec.source_sha256 = sha256_file(source)
+                dec.visible_ink_bbox = str(visible_box(read_rgba(source)))
                 dec.source_en_path = source
                 dec.en_dimensions = f"{fit.size[0]}x{fit.size[1]}"
                 dec.ink_bbox = str(fit.box)
@@ -719,9 +728,42 @@ class SerifTextureModule(TextureModule):
                 dec.suspected_two_line = fit.two_line
                 dec.mapping_status = "MAPPED" if text_res.resolved else "IMAGE_ONLY"
                 dec.reason = f"{fit.action} from {source.parent.name}/{source.name}."
-                if fit.two_line or fit.action in {"EMPTY", "INSUFFICIENT_MARGIN", "DIMENSION_MISMATCH"}:
+                dec.problem = {"EXACT": "EXACT_MATCH", "PAD": "LOSSLESS_PAD", "REFRAME": "LOSSLESS_PAD", "SQUEEZE": "WIDTH_SQUEEZE", "INSUFFICIENT_MARGIN": "TIGHT_VERTICAL_MARGIN"}.get(fit.action, "WIDTH_OVERFLOW" if fit.box[2] - fit.box[0] > 2 * (target[0] - 4) else "HEIGHT_OVERFLOW")
+                problems = []
+                ink_w, ink_h = fit.box[2] - fit.box[0], fit.box[3] - fit.box[1]
+                if ink_h > target[1]:
+                    problems.append("HEIGHT_OVERFLOW")
+                elif ink_h > target[1] - 4:
+                    problems.append("TIGHT_VERTICAL_MARGIN")
+                if ink_w > 2 * (target[0] - 4):
+                    problems.append("WIDTH_OVERFLOW")
+                if problems:
+                    dec.problem = " + ".join(problems)
+                dec.proposal = "Review lossless staging for add-only Global promotion."
+                override = text_res.source == "serif_override" and text_res.resolved
+                reviewed, diagnosis, review_scale = review_transform(read_rgba(source), target)
+                if override:
+                    if fit.action in {"DIMENSION_MISMATCH", "INSUFFICIENT_MARGIN"}:
+                        dec.mapping_status = fit.action
+                    dec.bucket = BUCKET_SPECIAL_STYLE
+                    dec.proposal = "Review the explicit correction as a Re_Image draft."
+                elif record and reviewed is not None:
+                    dec.bucket = BUCKET_SPECIAL_STYLE
+                    dec.dimension_action = diagnosis
+                    dec.problem = diagnosis
+                    dec.scale_x = review_scale
+                    dec.proposal = "Review transformed artwork for Re_Image promotion."
+                    dest = (unwrap_root if diagnosis == "TWO_LINE_UNWRAPPED" else squeeze_root) / folder_name / jp_path.name
+                    guard.assert_run_writable(dest)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    reviewed.save(dest)
+                    dec.output_path = dest
+                    continue
+                elif fit.two_line or fit.action in {"EMPTY", "INSUFFICIENT_MARGIN", "DIMENSION_MISMATCH"}:
                     dec.bucket = BUCKET_SPECIAL_STYLE
                     dec.mapping_status = fit.action if not fit.two_line or fit.action == "DIMENSION_MISMATCH" else "TWO_LINE"
+                    dec.problem = "TWO_LINE_NEEDS_RERENDER" if fit.two_line else (dec.problem if problems else diagnosis)
+                    dec.proposal = "Supply verified EN text to render a single-line Re_Image draft."
                     if fit.two_line:
                         dec.reason += " Suspected two-line original held for review."
                 elif not record:
@@ -769,21 +811,23 @@ class SerifTextureModule(TextureModule):
                     meta = render_serif_png(text_res.en_text, jp_w, jp_h, resolved_font, draft_path)
                 except SerifFitError as err:
                     dec.reason += f" {err}"
-                    if not source:
-                        dec.bucket = BUCKET_SPECIAL_STYLE
-                        dec.mapping_status = "TEXT_TOO_LONG"
+                    dec.bucket = BUCKET_SPECIAL_STYLE
+                    dec.mapping_status = "TEXT_TOO_LONG"
+                    dec.problem = "TEXT_TOO_LONG"
+                    dec.proposal = "Shorten the correction and rerun. Promotion is blocked."
                     continue
                 dec.target_text_en = meta["lines"][0]
                 dec.scale_x = meta["scale_x"]
                 dec.font_size = meta["font_size"]
                 dec.output_path = draft_path
                 dec.draft_rendered = True
+                dec.proposal = "Review the verified single-line draft for Re_Image promotion."
                 dec.reason += f" Single-line draft from {text_res.source}."
 
         with (reports_dir / "dimension_audit.csv").open("w", encoding="utf-8-sig", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=(
                 "filename", "source", "path", "jp_dimensions", "en_dimensions", "canvas", "ink_bbox",
-                "dimension_action", "suspected_two_line", "scale_x",
+                "dimension_action", "suspected_two_line", "scale_x", "visible_ink_bbox",
             ))
             writer.writeheader()
             writer.writerows(audit)
@@ -875,6 +919,9 @@ class SerifTextureModule(TextureModule):
         claimed = {key for key, assets in active.items() if any(a.provenance in ORGANIZED for a in assets)}
         result = PromoteResult()
         pending = []
+        current_text = SerifTextResolver(overrides_path=config.serif_overrides_path,
+                                         dictionary_path=resolved["serif_dict"],
+                                         character_text_dir=resolved["char_text_dir"])
         for row in rows:
             if not row["output_path"]:
                 continue
@@ -888,6 +935,11 @@ class SerifTextureModule(TextureModule):
             if parsed is None:
                 raise ValueError(f"Invalid Serif filename: {path}")
             key = parsed[0], format_variant_key(parsed[1])
+            correction = current_text.resolve(*key)
+            if (key in current_text.override_entries and
+                    (not correction.resolved or not row.get("draft_rendered", "").lower() == "true"
+                     or " ".join(correction.en_text.split()) != row["target_text_en"])):
+                raise RuntimeError(f"Serif override changed or requires correction. Rerun before promotion: {path.name}")
             if key in claimed or key in excluded:
                 result.skipped.append((path, "Organized or excluded Serif variant already exists"))
                 continue
@@ -896,7 +948,7 @@ class SerifTextureModule(TextureModule):
             if requested and not path.resolve().is_relative_to(requested.resolve()):
                 continue
             jp = jp_paths[path.name.casefold()]
-            verify_serif_output(row, work_dir, read_png_dimensions(jp))
+            verify_serif_output(row, work_dir, read_png_dimensions(jp), tuple(p for p in (en_dir, config.global_serif_reference_path) if p))
             subdir = out_cfg.global_subdir if exact else out_cfg.reimage_subdir
             dest = en_dir / subdir / path.parent.name / path.name
             guard.assert_promote_writable(dest, allow_global_add_only=exact)
@@ -999,4 +1051,5 @@ class SerifTextureModule(TextureModule):
             manual_subdir=config.outputs.manual_subdir,
             excluded_release_dirs=config.options.excluded_release_dirs,
             check_git_clean=check_git_clean,
+            reference_root=config.global_serif_reference_path,
         )
