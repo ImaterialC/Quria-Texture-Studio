@@ -1,4 +1,4 @@
-"""Offline tests for Serif plugin scaffold and offscreen PySide6 desktop GUI smoke test."""
+"""Offline tests for active Serif plugin contract and offscreen PySide6 desktop GUI smoke test."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import populate_sample_workspace, write_solid_rgba_png
 from quria.core.config import save_config
 from quria.modules import SerifTextureModule, create_default_registry
+from quria.modules.serif.text_resolver import add_serif_override
 
 try:
     import PySide6  # noqa: F401
@@ -31,12 +32,13 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_serif_module_scaffold_contract_and_preflight(self) -> None:
+    def test_serif_module_active_contract_and_preflight(self) -> None:
         cfg = populate_sample_workspace(self.root, raw_jp_db=False)
         registry = create_default_registry()
         serif = registry.get("serif")
         self.assertIsInstance(serif, SerifTextureModule)
-        self.assertFalse(serif.is_implemented)
+        self.assertTrue(serif.is_implemented)
+        self.assertEqual(serif.status_label, "ACTIVE")
         self.assertEqual(SerifTextureModule.parse_serif_filename("chara_serif_100101_03.png"), (100101, 3))
         self.assertEqual(SerifTextureModule.parse_serif_filename("chara_serif_100101.png"), (100101, None))
         self.assertIsNone(SerifTextureModule.parse_serif_filename("chara_name_1001.png"))
@@ -45,9 +47,7 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
         by_key = {item.key: item for item in report.items}
         self.assertIn("serif_catch_copy", by_key)
         self.assertEqual(by_key["serif_catch_copy"].status, "OK")
-
-        with self.assertRaises(NotImplementedError):
-            serif.run(cfg)
+        self.assertEqual(by_key["serif_module_status"].status, "OK")
 
     @unittest.skipUnless(PYSIDE6_AVAILABLE, "PySide6 is not installed in this interpreter")
     def test_pyside6_gui_offscreen_smoke(self) -> None:
@@ -116,7 +116,7 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
 
             # Switch Mode Switcher to Serif and back to Name
             window._switch_mode("serif")
-            self.assertEqual(window.center_stack.currentIndex(), 1)
+            self.assertEqual(window.active_module_id, "serif")
             self.assertIn("--module serif", window.cli_strip.text())
             self.assertIn("Ready", window.preflight_pill.text())
             self.assertEqual(window.row_jp_dir.local_value(), str(cdn_root))
@@ -124,8 +124,57 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             self.assertIn(str(alpha / "Serif"), window.resolved_paths_lbl.text())
             self.assertIn(str(cdn_root / "a/unit/serif"), window.resolved_paths_lbl.text())
 
+            # Execute synchronous Serif run and populate GUI table + preview
+            serif_mod = window.registry.get("serif")
+            serif_res = serif_mod.run(window.config, render_drafts=True, allow_network=False)
+            window.decisions = serif_res.decisions
+            window._update_badges_and_table()
+            self.assertEqual(window.table.rowCount(), 1)
+            self.assertEqual(window.table.horizontalHeaderItem(5).text(), "EN Size")
+            self.assertFalse(window.name_tabs.isTabVisible(1))
+            self.assertTrue(window.badge_buttons["TWO_LINE"].isVisible())
+            window.table.selectRow(0)
+            app.processEvents()
+            self.assertTrue(window.btn_add_override.isEnabled())
+
+            # Every reviewed Serif transform can be approved into Re_Image/.
+            from types import SimpleNamespace
+            from unittest.mock import patch
+
+            staged_preview = self.root / "serif-reviewed.png"
+            root_manual = alpha / "Serif" / "chara_serif_105801.png"
+            write_solid_rgba_png(staged_preview, 256, 64, (255, 102, 120, 255))
+            write_solid_rgba_png(root_manual, 256, 64, (255, 102, 120, 255))
+            for action in ("SQUEEZE", "WIDTH_SQUEEZE", "TWO_LINE_UNWRAPPED", "EDGE_CLEANED"):
+                decision = SimpleNamespace(
+                    jp_path=staged_preview,
+                    output_path=staged_preview,
+                    source_en_path=root_manual,
+                    en_source_label="Patch — Root Manual (Alpha/Serif/)",
+                    dimension_action=action,
+                    draft_rendered=False,
+                    bucket="SPECIAL_STYLE_REVIEW",
+                    active_en_path=None,
+                    scale_x=0.25,
+                    unit_id=105801,
+                    texture_id=1058,
+                    variant="base",
+                    variant_label="Base",
+                    unit_name="Test Character",
+                    unit_name_jp="テスト",
+                    jp_dimensions="256x64",
+                    reason="Reviewed Serif transform",
+                    mapping_status="MAPPED",
+                    padding_offset="",
+                )
+                with patch.object(window, "_selected_decision", return_value=decision):
+                    window._on_row_selected()
+                    self.assertTrue(window.btn_approve_one.isEnabled(), action)
+                    self.assertEqual(window.btn_approve_one.text(), "Approve → Re_Image/")
+
+            # Switch back to Name mode and confirm Name work_dir stayed isolated
             window._switch_mode("name")
-            self.assertEqual(window.center_stack.currentIndex(), 0)
+            self.assertTrue(window.name_tabs.isTabVisible(1))
             self.assertEqual(window.row_jp_dir.local_value(), str(cdn_root))
             self.assertEqual(window.row_en_dir.local_value(), str(repo_root))
             self.assertIn(str(alpha / "Name"), window.resolved_paths_lbl.text())
@@ -143,9 +192,8 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             window.reference_mode_combo.setCurrentIndex(window.reference_mode_combo.findData("incremental"))
             self.assertFalse(window.config.reference_audit)
 
-            # Execute synchronous Name run and populate GUI table + preview
             name_mod = window.registry.get("name")
-            run_res = name_mod.run(cfg, apply_stage=True, recolor=True, render_drafts=True, allow_network=False)
+            run_res = name_mod.run(window.config, apply_stage=True, recolor=True, render_drafts=True, allow_network=False)
             window.decisions = run_res.decisions
             window._update_badges_and_table()
             self.assertGreater(window.table.rowCount(), 10)

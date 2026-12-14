@@ -18,6 +18,7 @@ from quria.core.plugin import (
     BUCKET_MISSING_MASTER,
     BUCKET_NEEDS_RECOLOR,
     BUCKET_SPECIAL_STYLE,
+    BUCKET_UNMAPPED_TEXT,
 )
 from quria.modules import create_default_registry
 
@@ -66,9 +67,13 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
     _apply_source_override(config.sources.name_dictionary, getattr(args, "name_dict", None))
     _apply_source_override(config.sources.va_dictionary, getattr(args, "va_dict", None))
     _apply_source_override(config.sources.unit_names_fallback, getattr(args, "unit_names", None))
+    _apply_source_override(config.sources.serif_dictionary, getattr(args, "serif_dict", None))
+    _apply_source_override(config.sources.character_text_dir, getattr(args, "char_text_dir", None))
 
     if getattr(args, "name_overrides", None):
         config.sources.name_overrides = str(args.name_overrides)
+    if getattr(args, "serif_overrides", None):
+        config.sources.serif_overrides = str(args.serif_overrides)
     if getattr(args, "font", None):
         config.sources.font_path = str(args.font)
     if getattr(args, "active_en_dir", None):
@@ -117,6 +122,7 @@ def build_cli_command(
     if config.active_module and config.active_module != "name":
         parts.extend(["--module", config.active_module])
 
+    is_serif = (config.active_module or "name").strip().lower() == "serif"
     if config.config_path is None:
         if config.sources.master_db.local_path:
             parts.extend(["--master-db", config.sources.master_db.local_path])
@@ -126,18 +132,20 @@ def build_cli_command(
             parts.extend(["--jp-dir", config.sources.jp_textures.local_path])
         elif config.sources.jp_textures.cdn_url:
             parts.extend(["--jp-dir", config.sources.jp_textures.cdn_url])
-        if config.outputs.active_en_dir:
-            parts.extend(["--active-en-dir", config.outputs.active_en_dir])
-        if config.outputs.work_dir:
-            parts.extend(["--work-dir", config.outputs.work_dir])
+        en_val = config.outputs.active_en_dir
+        if en_val:
+            parts.extend(["--active-en-dir", en_val])
+        work_val = config.outputs.work_dir
+        if work_val:
+            parts.extend(["--work-dir", work_val])
 
     if config.sources.global_datamine_root:
         parts.extend(["--global-datamine-root", config.sources.global_datamine_root])
     if subcommand == "run":
         parts.extend(["--reference-mode", config.options.reference_mode])
-        if apply_stage:
+        if apply_stage and not is_serif:
             parts.append("--apply")
-        if recolor:
+        if recolor and not is_serif:
             parts.append("--recolor")
         if render_drafts is True:
             parts.append("--render-drafts")
@@ -145,7 +153,7 @@ def build_cli_command(
             parts.append("--no-render-drafts")
         if not config.options.pad_canvas:
             parts.append("--no-pad-canvas")
-        if config.options.strict_palette:
+        if not is_serif and config.options.strict_palette:
             parts.append("--strict-palette")
         effective_embed = config.options.embed_gallery_images if embed_images is None else embed_images
         parts.append("--embed-images" if effective_embed else "--no-embed-images")
@@ -172,6 +180,9 @@ def _add_common_source_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--va-dict", type=str, default=None, help="Override 2_Voice Actress.txt local path or CDN URL.")
     parser.add_argument("--unit-names", type=str, default=None, help="Override unit_names.txt fallback path or CDN URL.")
     parser.add_argument("--name-overrides", type=str, default=None, help="Override name_overrides.json path.")
+    parser.add_argument("--serif-dict", type=str, default=None, help="Override Serif dictionary (.csv/.tsv/.txt/.json) path or CDN URL.")
+    parser.add_argument("--serif-overrides", type=str, default=None, help="Override serif_overrides.json path.")
+    parser.add_argument("--char-text-dir", type=str, default=None, help="Override Text/Character/ directory path for Serif JP->EN lookup.")
     parser.add_argument("--font", type=str, default=None, help="Override TrueType/OpenType font path for draft rendering.")
     parser.add_argument("--global-subdir", type=str, default=None, help="Override Global subdir name (default: Global).")
     parser.add_argument("--recolor-subdir", type=str, default=None, help="Override Re_Color subdir name (default: Re_Color).")
@@ -210,7 +221,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Stage 2D LUT Pink <-> Golden recolors in work_dir/Needs_Review_Recolored/ (also enables drafts unless --no-render-drafts).",
     )
-    run_p.add_argument("--render-drafts", action="store_true", help="Render Round 6A two-line drafts into work_dir/reports/Draft_Rendered/.")
+    run_p.add_argument("--render-drafts", action="store_true", help="Render Name or single-line Serif drafts into work_dir/reports/Draft_Rendered/.")
     run_p.add_argument("--no-render-drafts", action="store_true", help="Disable draft rendering even when --recolor is passed.")
     run_p.add_argument("--no-pad-canvas", action="store_true", help="Disable 256x128 -> 512x128 transparent canvas padding.")
     run_p.add_argument("--strict-palette", action="store_true", help="Route JP palette/rarity mismatches to SPECIAL_STYLE_REVIEW.")
@@ -352,23 +363,39 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 3
 
         counts = Counter(d.bucket for d in res.decisions)
-        mode = "STAGE-EXACT" if args.apply else "DRY-RUN"
+        mode = "SERIF-RUN" if module.module_id == "serif" else ("STAGE-EXACT" if args.apply else "DRY-RUN")
         print(f"[quria] {APP_BRANDING} — {module.display_name} ({mode})")
         print(f"  - DB Schema Detected   : {res.schema_kind}")
         print(f"  - Total JP Textures    : {len(res.decisions)}")
-        for bucket in (
-            BUCKET_EXISTING,
-            BUCKET_EXACT_MATCH,
-            BUCKET_NEEDS_RECOLOR,
-            BUCKET_MISSING_MASTER,
-            BUCKET_SPECIAL_STYLE,
-        ):
-            print(f"  - {bucket:22s}: {counts[bucket]}")
-        if res.unmapped_count > 0:
-            print(
-                f"  ! WARNING: {res.unmapped_count} unmapped JP character name(s) detected — "
-                f"see {res.reports.get('unmapped_names')}"
+        if len(res.decisions) == 0 and res.calibration_summary:
+            print(f"  ! {res.calibration_summary}")
+        buckets_to_show = (
+            (BUCKET_EXISTING, BUCKET_EXACT_MATCH, BUCKET_MISSING_MASTER, BUCKET_UNMAPPED_TEXT, BUCKET_SPECIAL_STYLE)
+            if module.module_id == "serif"
+            else (
+                BUCKET_EXISTING,
+                BUCKET_EXACT_MATCH,
+                BUCKET_NEEDS_RECOLOR,
+                BUCKET_MISSING_MASTER,
+                BUCKET_SPECIAL_STYLE,
             )
+        )
+        for bucket in buckets_to_show:
+            print(f"  - {bucket:22s}: {counts[bucket]}")
+        if module.module_id == "serif":
+            print(f"  - Dimension Audit      : {res.reports['dimension_audit']}")
+            print(f"  - {res.calibration_summary}")
+        if res.unmapped_count > 0:
+            if module.module_id == "serif":
+                print(
+                    f"  ! WARNING: {res.unmapped_count} unmapped Serif line(s) detected — "
+                    f"fill {res.reports.get('unmapped_serifs')} or serif_overrides.json"
+                )
+            else:
+                print(
+                    f"  ! WARNING: {res.unmapped_count} unmapped JP character name(s) detected — "
+                    f"see {res.reports.get('unmapped_names')}"
+                )
         print(f"  - Coverage Report      : {res.reports['coverage_report']}")
         print(f"  - Visual Gallery       : {res.reports['gallery']}")
         return 0

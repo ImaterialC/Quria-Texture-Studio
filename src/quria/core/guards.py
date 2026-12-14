@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Optional
 
 
 class ProtectedPathError(PermissionError):
@@ -46,10 +46,17 @@ class ProtectedFolderGuard:
         active_en_dir: Path,
         global_subdir: str = "Global",
         manual_subdir: str = "Manual",
+        readonly_fallback_subdirs: Iterable[str] = ("Crunchyroll",),
     ) -> None:
         self.active_en_dir = active_en_dir.resolve()
         self.global_dir = (self.active_en_dir / global_subdir).resolve()
         self.manual_dir = (self.active_en_dir / manual_subdir).resolve()
+        seen_names = {global_subdir.casefold(), manual_subdir.casefold()}
+        self.readonly_fallback_dirs: tuple[tuple[str, Path], ...] = tuple(
+            (sub, (self.active_en_dir / sub).resolve())
+            for sub in readonly_fallback_subdirs
+            if sub and sub.casefold() not in seen_names
+        )
 
     @staticmethod
     def _is_within(path: Path, parent: Path) -> bool:
@@ -66,11 +73,22 @@ class ProtectedFolderGuard:
     def is_in_global(self, target_path: Path) -> bool:
         return self._is_within(target_path, self.global_dir)
 
+    def matching_readonly_fallback(self, target_path: Path) -> Optional[tuple[str, Path]]:
+        for name, folder in self.readonly_fallback_dirs:
+            if self._is_within(target_path, folder):
+                return name, folder
+        return None
+
     def assert_run_writable(self, target_path: Path) -> None:
-        """During automated `run`, forbid ANY write inside Global/ or Manual/."""
+        """During automated `run`, forbid ANY write inside Global/, Crunchyroll/, or Manual/."""
         if self.is_in_manual(target_path):
             raise ProtectedPathError(
                 f"Write blocked: '{target_path}' is inside strictly read-only Manual/ ({self.manual_dir})."
+            )
+        fb = self.matching_readonly_fallback(target_path)
+        if fb is not None:
+            raise ProtectedPathError(
+                f"Write blocked: '{target_path}' is inside strictly read-only legacy {fb[0]}/ ({fb[1]})."
             )
         if self.is_in_global(target_path):
             raise ProtectedPathError(
@@ -79,10 +97,15 @@ class ProtectedFolderGuard:
             )
 
     def assert_promote_writable(self, target_path: Path, allow_global_add_only: bool = False) -> None:
-        """During explicit `promote`: Manual/ is forbidden; Global/ is strict add-only."""
+        """During explicit `promote`: Manual/ & legacy Crunchyroll/ are forbidden; Global/ is strict add-only."""
         if self.is_in_manual(target_path):
             raise ProtectedPathError(
                 f"Promote blocked: '{target_path}' targets strictly read-only Manual/ ({self.manual_dir})."
+            )
+        fb = self.matching_readonly_fallback(target_path)
+        if fb is not None:
+            raise ProtectedPathError(
+                f"Promote blocked: '{target_path}' targets strictly read-only legacy {fb[0]}/ ({fb[1]})."
             )
         if self.is_in_global(target_path):
             if not allow_global_add_only:
@@ -95,18 +118,25 @@ class ProtectedFolderGuard:
                 )
 
     def assert_deletable(self, target_path: Path) -> None:
-        """Refuse deleting anything inside Global/ or Manual/."""
-        if self.is_in_manual(target_path) or self.is_in_global(target_path):
+        """Refuse deleting anything inside Global/, legacy Crunchyroll/, or Manual/."""
+        if (
+            self.is_in_manual(target_path)
+            or self.is_in_global(target_path)
+            or self.matching_readonly_fallback(target_path) is not None
+        ):
             raise ProtectedPathError(
-                f"Delete blocked: '{target_path}' is inside a protected folder (Global/ or Manual/)."
+                f"Delete blocked: '{target_path}' is inside a protected folder (Global/, Crunchyroll/, or Manual/)."
             )
 
     def capture_protected_snapshots(self) -> dict[str, dict[str, str]]:
-        """Take pre-operation SHA-256 snapshots of Global/ and Manual/."""
-        return {
+        """Take pre-operation SHA-256 snapshots of Global/, Manual/, and legacy read-only folders."""
+        snaps: dict[str, dict[str, str]] = {
             "global": snapshot_directory_hashes(self.global_dir),
             "manual": snapshot_directory_hashes(self.manual_dir),
         }
+        for name, folder in self.readonly_fallback_dirs:
+            snaps[f"readonly::{name}"] = snapshot_directory_hashes(folder)
+        return snaps
 
     def verify_snapshots_unchanged(
         self,
@@ -129,6 +159,21 @@ class ProtectedFolderGuard:
             violations.append(
                 f"Manual/ was mutated (added={len(added)}, removed={len(removed)}, modified={len(changed)})."
             )
+
+        # Legacy read-only fallback folders (e.g. Crunchyroll/) must be 100% identical
+        for name, _folder in self.readonly_fallback_dirs:
+            key = f"readonly::{name}"
+            fb_before = before.get(key, {})
+            fb_after = after.get(key, {})
+            if fb_before != fb_after:
+                added = sorted(set(fb_after) - set(fb_before))
+                removed = sorted(set(fb_before) - set(fb_after))
+                changed = sorted(
+                    k for k in (set(fb_before) & set(fb_after)) if fb_before[k] != fb_after[k]
+                )
+                violations.append(
+                    f"Legacy {name}/ was mutated (added={len(added)}, removed={len(removed)}, modified={len(changed)})."
+                )
 
         # Global/: identical unless allow_global_additions=True (still zero removals/modifications)
         global_before = before.get("global", {})

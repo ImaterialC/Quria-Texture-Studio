@@ -29,6 +29,17 @@
     },
     "name_overrides": "name_overrides.json",
     "font_path": "",
+    "serif_dictionary": {
+      "local_path": "",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "character_text_dir": {
+      "local_path": "",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "serif_overrides": "serif_overrides.json",
     "global_datamine_root": ""
   },
   "outputs": {

@@ -14,6 +14,7 @@ BUCKET_EXISTING = "EXISTING"
 BUCKET_EXACT_MATCH = "EXACT_MATCH"
 BUCKET_NEEDS_RECOLOR = "NEEDS_RECOLOR"
 BUCKET_MISSING_MASTER = "MISSING_MASTER"
+BUCKET_UNMAPPED_TEXT = "UNMAPPED_TEXT"
 BUCKET_SPECIAL_STYLE = "SPECIAL_STYLE_REVIEW"
 
 
@@ -55,8 +56,31 @@ class TriageDecision:
     name_source: str = ""
     unmapped_tokens: tuple[str, ...] = ()
     extra_notes: list[str] = field(default_factory=list)
+    # Optional Serif-specific fields (unused / empty in Name module)
+    unit_id: Optional[int] = None
+    variant: str = ""
+    variant_label: str = ""
+    source_text_jp: str = ""
+    target_text_en: str = ""
+    text_source: str = ""
     active_en_path: Optional[Path] = None
     reference_origin: str = ""
+    reference_path: Optional[Path] = None
+    en_dimensions: str = ""
+    dimension_action: str = ""
+    ink_bbox: str = ""
+    visible_ink_bbox: str = ""
+    en_source_label: str = ""
+    problem: str = ""
+    proposal: str = ""
+    source_sha256: str = ""
+    scale_x: float = 1.0
+    resize_scale: float = 1.0
+    height_ratio: float = 1.0
+    limit_exceeded: bool = False
+    font_path: str = ""
+    suspected_two_line: bool = False
+    font_size: int = 0
 
 
 @dataclass
