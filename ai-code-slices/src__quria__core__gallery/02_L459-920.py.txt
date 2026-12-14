@@ -1,0 +1,462 @@
+    gallery_html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="generator" content="{html.escape(APP_BRANDING)} v{html.escape(__version__)}">
+<title>{html.escape(APP_BRANDING)} — {html.escape(module_label)} Gallery</title>
+<style>
+  :root {{
+    --bg: #11151e;
+    --surface: #19202d;
+    --border: #2a3447;
+    --text: #e9eef7;
+    --muted: #98a6bd;
+    --gold: #f4c86a;
+    --pink: #f576ae;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{ font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 22px; background: var(--bg); color: var(--text); }}
+  .hero {{ display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 10px; border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 16px; }}
+  .hero h1 {{ margin: 0; font-size: 1.35rem; background: linear-gradient(90deg, var(--gold), var(--pink)); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }}
+  .hero .sub {{ font-size: 0.85rem; color: var(--muted); }}
+  .toolbar {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; align-items: center; }}
+  .toolbar button {{ background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 6px 12px; cursor: pointer; font-size: 0.84rem; transition: border-color 0.15s; }}
+  .toolbar button:hover {{ border-color: var(--gold); }}
+  .toolbar button.active {{ background: linear-gradient(90deg, #3b2f16, #3d1d30); border-color: var(--gold); color: #fff; font-weight: 600; }}
+  .toolbar #serif-export {{ background: linear-gradient(90deg, #3b2f16, #3d1d30); border-color: var(--gold); color: #fff; font-weight: 600; }}
+  .toolbar input {{ background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 7px 11px; min-width: 260px; }}
+  .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax({'560px' if is_serif else '460px'}, 1fr)); gap: 14px; }}
+  .card {{ background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 13px; }}
+  .card.hidden {{ display: none; }}
+  .meta {{ font-size: 0.83rem; color: var(--muted); margin: 6px 0 10px; }}
+  .meta code {{ color: #dbe7fb; }}
+  .muted {{ color: var(--muted); }}
+  .serif-composer {{ display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 0 0 10px; padding: 9px 10px; background: #131924; border: 1px solid var(--border); border-radius: 7px; }}
+  .serif-composer label {{ display: flex; flex: 1 1 220px; flex-direction: column; gap: 4px; color: var(--muted); font-size: 0.8rem; }}
+  .serif-composer input {{ width: 100%; min-width: 0; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 7px 11px; }}
+  .serif-override {{ margin: 0 0 10px; }}
+  .serif-override summary, .serif-technical summary {{ cursor: pointer; color: var(--gold); font-size: 0.8rem; padding: 6px 0; }}
+  .serif-technical {{ margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border); }}
+  .serif-technical .technical-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 12px; font-size: 0.75rem; color: var(--muted); }}
+  .serif-technical code {{ color: #dbe7fb; white-space: normal; overflow-wrap: anywhere; }}
+  .style-GOLDEN {{ color: var(--gold) !important; font-weight: 600; }}
+  .style-PINK {{ color: var(--pink) !important; font-weight: 600; }}
+  .compare {{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }}
+  .compare.serif-compare {{ grid-template-columns: 1fr; gap: 8px; }}
+  figure {{ margin: 0; }}
+  figcaption {{ display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 0.77rem; line-height: 1; color: var(--muted); margin-bottom: 4px; }}
+  .caption-actions {{ display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; }}
+  .caption-copy {{ height: 12px; padding: 0 3px; border: 1px solid var(--border); border-radius: 3px; background: #202a3a; color: #dbe7fb; font: inherit; font-size: 0.58rem; line-height: 1; cursor: pointer; }}
+  .caption-copy:hover {{ border-color: var(--gold); }}
+  .caption-copy:disabled {{ opacity: 0.32; cursor: not-allowed; }}
+  .OVER_LIMIT_PROPOSAL {{ background: #991b1b; color: #fff; border: 1px solid #ef4444; }}
+  .checker {{ min-height: 78px; display: flex; align-items: center; justify-content: center; border-radius: 7px; padding: 6px;
+    background-image: linear-gradient(45deg, #272f3d 25%, transparent 25%), linear-gradient(-45deg, #272f3d 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #272f3d 75%), linear-gradient(-45deg, transparent 75%, #272f3d 75%);
+    background-size: 16px 16px; background-position: 0 0, 0 8px, 8px -8px, -8px 0; background-color: #1c222e; }}
+  .checker.serif-checker {{ min-height: 54px; padding: 8px 10px; }}
+  .checker img {{ max-width: 100%; height: auto; }}
+  .empty {{ color: #64748b; font-size: 0.83rem; }}
+  .reason {{ font-size: 0.81rem; color: #cbd5e1; margin: 9px 0 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; }}
+  .badge {{ display: inline-block; padding: 2px 7px; border-radius: 5px; font-size: 0.71rem; font-weight: 700; margin-right: 5px; }}
+  .EXISTING {{ background: #1e3a5f; color: #93c5fd; }}
+  .EXACT_MATCH {{ background: #14532d; color: #86efac; }}
+  .NEEDS_RECOLOR {{ background: #5c3a0d; color: var(--gold); }}
+  .MISSING_MASTER {{ background: #4c1d59; color: #f5b8db; }}
+  .UNMAPPED_TEXT {{ background: #7c2d12; color: #fdba74; }}
+  .SPECIAL_STYLE_REVIEW {{ background: #7f1d1d; color: #fca5a5; }}
+  .UNMAPPED {{ background: #7c2d12; color: #fdba74; }}
+  .VARIANT {{ background: #263147; color: #f4c86a; }}
+  footer {{ margin-top: 22px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 0.8rem; color: var(--muted); text-align: center; }}
+</style>
+</head>
+<body>
+  <div class="hero">
+    <h1>{html.escape(APP_BRANDING)}</h1>
+    <div class="sub">Version: <code>v{html.escape(__version__)}</code> | Module: <code>{html.escape(module_label)}</code> | Items: <strong>{len(items)}</strong> | Mode: <code>{html.escape(mode_badge)}</code>{schema_pill}</div>
+  </div>
+  <div class="toolbar">
+    <button class="active" data-filter="ALL">All ({len(items)})</button>
+    <button data-filter="EXACT_MATCH">Exact Match ({counts["EXACT_MATCH"]})</button>
+    {'' if is_serif else f'<button data-filter="NEEDS_RECOLOR">Needs Recolor ({counts["NEEDS_RECOLOR"]})</button>'}
+    <button data-filter="PADDED">Padded ({padded_total})</button>
+    {extra_filters}
+    <button data-filter="DRAFT_RENDERED">Draft Rendered ({draft_total})</button>
+    <button data-filter="MISSING_MASTER">Missing Master ({counts['MISSING_MASTER']})</button>
+    <button data-filter="UNMAPPED_JP">{'Unmapped Text' if is_serif else 'Unmapped JP'} ({unmapped_total})</button>
+    <button data-filter="SPECIAL_STYLE_REVIEW">{"Special Review" if is_serif else "None / skipped"} ({counts['SPECIAL_STYLE_REVIEW']})</button>
+    <button data-filter="EXISTING">Existing ({counts['EXISTING']})</button>
+    <input id="search" type="search" placeholder="{'Filter by unit ID, variant, character, or JP/EN serif text...' if is_serif else 'Filter by ID, EN/JP name, VA, or folder...'}">
+    <button id="serif-export" type="button" {'hidden' if not is_serif else ''}>Download Serif Translations CSV</button>
+  </div>
+  <main class="grid" id="grid">
+    {''.join(cards_html)}
+  </main>
+  <footer>Generated by {html.escape(APP_BRANDING)} (v{html.escape(__version__)}) &bull; {html.escape(mode_badge)}</footer>
+<script>
+function serifTranslationsCSV() {{
+  const rows = [['filename', 'unit_id', 'variant', 'en_text', 'jp_text']];
+  document.querySelectorAll('.serif-composer').forEach(card => {{
+    const en = card.querySelector('.serif-en').value.trim();
+    if (en) rows.push([card.dataset.filename, card.dataset.unit, card.dataset.variant, en, card.querySelector('.serif-jp').value.trim()]);
+  }});
+  return '\ufeff' + rows.map(row => row.map(value => '"' + String(value).replaceAll('"', '""') + '"').join(',')).join('\\r\\n') + '\\r\\n';
+}}
+async function quriaCopyCaptionText(value) {{
+  if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {{
+    try {{ await navigator.clipboard.writeText(value); return; }} catch (error) {{}}
+  }}
+  const area = document.createElement('textarea');
+  area.value = value;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  const copied = document.execCommand('copy');
+  area.remove();
+  if (!copied) throw new Error('Clipboard copy failed');
+}}
+document.addEventListener('click', async event => {{
+  const button = event.target.closest('button.caption-copy[data-copy]');
+  if (!button || button.disabled) return;
+  const original = button.textContent;
+  try {{
+    await quriaCopyCaptionText(button.dataset.copy);
+    button.textContent = 'Copied';
+  }} catch (error) {{
+    button.textContent = 'Copy failed';
+  }}
+  setTimeout(() => {{ button.textContent = original; }}, 1000);
+}});
+
+document.getElementById('serif-export').addEventListener('click', () => {{
+  const url = URL.createObjectURL(new Blob([serifTranslationsCSV()], {{type: 'text/csv;charset=utf-8'}}));
+  const a = document.createElement('a'); a.href = url; a.download = 'serif_translations.csv'; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}});
+
+  let activeFilter = 'ALL';
+  const buttons = document.querySelectorAll('.toolbar button[data-filter]');
+  const searchInput = document.getElementById('search');
+  const cards = document.querySelectorAll('.card');
+  function applyFilters() {{
+    const q = searchInput.value.trim().toLowerCase();
+    cards.forEach(card => {{
+      let matchBucket = activeFilter === 'ALL' || card.dataset.bucket === activeFilter;
+      if (activeFilter === 'TWO_LINE') matchBucket = card.dataset.two === '1';
+      if (activeFilter === 'DIMENSION_MISMATCH') matchBucket = card.dataset.mismatch === '1';
+      if (activeFilter === 'SQUEEZE') matchBucket = card.dataset.squeezed === '1';
+      if (activeFilter === 'OVER_LIMIT_PROPOSAL') matchBucket = card.dataset.limit === '1';
+      if (activeFilter === 'PADDED') matchBucket = card.dataset.padded === '1';
+      if (activeFilter === 'DRAFT_RENDERED') matchBucket = card.dataset.draft === '1';
+      if (activeFilter === 'UNMAPPED_JP') matchBucket = card.dataset.unmapped === '1';
+      const matchSearch = !q || card.dataset.search.includes(q);
+      card.classList.toggle('hidden', !(matchBucket && matchSearch));
+    }});
+  }}
+  buttons.forEach(btn => btn.addEventListener('click', () => {{
+    buttons.forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    activeFilter = btn.dataset.filter;
+    applyFilters();
+  }}));
+  searchInput.addEventListener('input', applyFilters);
+</script>
+</body>
+</html>
+"""
+    gallery_path.write_text(gallery_html, encoding="utf-8")
+    return gallery_path
+
+
+def write_contact_sheets(
+    entries: list[dict[str, Any]],
+    output_prefix: str,
+    previews_dir: Path,
+    images_per_entry: int,
+    rows_per_sheet: int,
+    *,
+    stacked_wide: bool = False,
+) -> list[Path]:
+    """Render checkerboard PNG contact sheets grouped by review bucket."""
+    if not PIL_AVAILABLE:
+        raise RuntimeError("Pillow is required to build contact sheets. Install with: pip install Pillow")
+
+    previews_dir.mkdir(parents=True, exist_ok=True)
+    columns = 2 if stacked_wide else 3
+    card_width = 780 if stacked_wide else 540
+    card_height = (104 + images_per_entry * 72) if stacked_wide else 228
+    outer = 18
+    gap = 14
+    images: list[Path] = []
+
+    if not entries:
+        entries = [{"title": "No items in this review bucket.", "images": []}]
+
+    for page_number, offset in enumerate(range(0, len(entries), rows_per_sheet * columns), start=1):
+        page_entries = entries[offset : offset + rows_per_sheet * columns]
+        row_count = (len(page_entries) + columns - 1) // columns
+        sheet_width = outer * 2 + columns * card_width + (columns - 1) * gap
+        sheet_height = outer * 2 + row_count * card_height + (row_count - 1) * gap
+        sheet = Image.new("RGB", (sheet_width, sheet_height), (21, 26, 36))
+        draw = ImageDraw.Draw(sheet)
+        title_font = _load_ui_font(16)
+        label_font = _load_ui_font(12)
+        detail_font = _load_ui_font(11)
+
+        for index, entry in enumerate(page_entries):
+            col = index % columns
+            row = index // columns
+            x = outer + col * (card_width + gap)
+            y = outer + row * (card_height + gap)
+            draw.rounded_rectangle(
+                (x, y, x + card_width, y + card_height),
+                radius=10,
+                fill=(32, 39, 52),
+                outline=(74, 86, 108),
+                width=1,
+            )
+            draw.text((x + 12, y + 9), str(entry["title"])[:96], font=title_font, fill=(244, 200, 106))
+            detail = str(entry.get("detail", ""))
+            if detail:
+                draw.text((x + 12, y + 31), detail[:128], font=detail_font, fill=(185, 197, 213))
+
+            image_entries = list(entry.get("images", []))
+            if not image_entries:
+                draw.text((x + 12, y + 94), "No visual items to display.", font=label_font, fill=(185, 197, 213))
+                continue
+
+            if stacked_wide:
+                slot_w = card_width - 24
+                slot_h = 48
+                cur_y = y + 56
+                for image_index in range(min(images_per_entry, len(image_entries))):
+                    label, image_path = image_entries[image_index]
+                    draw.text((x + 12, cur_y), str(label)[:64], font=label_font, fill=(219, 228, 240))
+                    thumb = make_thumbnail(Path(image_path), (slot_w, slot_h))
+                    sheet.paste(thumb, (x + 12, cur_y + 16))
+                    draw.rectangle(
+                        (x + 12, cur_y + 16, x + 12 + slot_w - 1, cur_y + 16 + slot_h - 1),
+                        outline=(112, 126, 148),
+                        width=1,
+                    )
+                    cur_y += slot_h + 24
+            else:
+                image_top = y + 60
+                image_bottom = y + card_height - 12
+                image_height = image_bottom - image_top - 20
+                slot_width = (card_width - 24 - (images_per_entry - 1) * 8) // images_per_entry
+                for image_index in range(images_per_entry):
+                    slot_x = x + 12 + image_index * (slot_width + 8)
+                    if image_index >= len(image_entries):
+                        continue
+                    label, image_path = image_entries[image_index]
+                    draw.text((slot_x, image_top), str(label)[:32], font=label_font, fill=(219, 228, 240))
+                    thumb = make_thumbnail(Path(image_path), (slot_width, image_height))
+                    sheet.paste(thumb, (slot_x, image_top + 18))
+                    draw.rectangle(
+                        (slot_x, image_top + 18, slot_x + slot_width - 1, image_top + 18 + image_height - 1),
+                        outline=(112, 126, 148),
+                        width=1,
+                    )
+
+        suffix = "" if output_prefix == "exact_match_sample_sheet" else f"_{page_number:03d}"
+        output_path = previews_dir / f"{output_prefix}{suffix}.png"
+        sheet.save(output_path, format="PNG", optimize=True)
+        images.append(output_path)
+
+    return images
+
+
+def build_previews_from_manifest(
+    work_dir: Path,
+    jp_dir: Path,
+    embed_images: bool = True,
+    output_html: Optional[Path] = None,
+    module_label: str = "Name",
+) -> dict[str, Any]:
+    """Rebuild gallery.html (Base64 self-contained or relative) and PNG contact sheets from manifest.csv."""
+    reports_dir = work_dir.resolve() / "reports"
+    previews_dir = reports_dir / "previews"
+    manifest_path = reports_dir / "manifest.csv"
+    gallery_path = output_html.resolve() if output_html is not None else (reports_dir / "gallery.html")
+
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Manifest not found ({manifest_path}). Run pipeline first.")
+
+    with manifest_path.open("r", encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    if not rows:
+        raise ValueError("The pipeline manifest contains 0 assets. Correct JP/EN Name folders and run the pipeline before exporting HTML.")
+
+    jp_dir = jp_dir.resolve()
+    sources = (discover_jp_textures(jp_dir, SERIF_RE) if module_label.lower() == "serif"
+               else require_name_textures(jp_dir).values())
+    jp_index = {p.name.casefold(): p for p in sources}
+
+    def _resolve_jp_path(row: dict[str, str]) -> Path:
+        name = row["filename"]
+        return jp_index.get(name.casefold(), jp_dir / name)
+
+    jp_ref_dir = reports_dir / "jp_ref"
+    copied_count = 0
+
+    if not embed_images:
+        if jp_ref_dir.exists():
+            shutil.rmtree(jp_ref_dir)
+        jp_ref_dir.mkdir(parents=True, exist_ok=True)
+        for row in rows:
+            fname = row.get("filename", "")
+            src = _resolve_jp_path(row)
+            if fname and src.is_file():
+                shutil.copy2(src, jp_ref_dir / fname)
+                copied_count += 1
+
+    gallery_items: list[dict[str, Any]] = []
+    for row in rows:
+        fname = row.get("filename", "")
+        resolved_jp = _resolve_jp_path(row)
+        jp_path = (jp_ref_dir / fname) if (not embed_images and fname and (jp_ref_dir / fname).is_file()) else resolved_jp
+        item = dict(row)
+        item["jp_path"] = str(jp_path)
+        gallery_items.append(item)
+
+    render_gallery_html(
+        items=gallery_items,
+        gallery_path=gallery_path,
+        embed_images=embed_images,
+        module_label=module_label,
+    )
+
+    if previews_dir.exists():
+        shutil.rmtree(previews_dir)
+    previews_dir.mkdir(parents=True, exist_ok=True)
+
+    is_serif = (module_label or "").strip().lower() == "serif"
+    recolor_entries: list[dict[str, Any]] = []
+    padded_entries: list[dict[str, Any]] = []
+    draft_entries: list[dict[str, Any]] = []
+    exact_entries: list[dict[str, Any]] = []
+    unmapped_entries: list[dict[str, Any]] = []
+    special_entries: list[dict[str, Any]] = []
+
+    for row in rows:
+        texture_id = row.get("unit_id") or row.get("texture_id", "")
+        filename = row.get("filename", "")
+        jp_path = _resolve_jp_path(row)
+        name = row.get("unit_name") or f"(Unmapped: {row.get('unit_name_jp', '')})"
+        padded = is_truthy(row.get("padded"))
+        pad_offset = row.get("padding_offset", "")
+        voice_en = (row.get("voice_en") or "").strip()
+        variant = (row.get("variant") or "").strip()
+        variant_tag = f" | {variant}" if variant else ""
+        detail = f"ID {texture_id}{variant_tag} | {row.get('jp_dimensions', '')} | {name}"
+
+        src_en = Path(row["source_en_path"]) if row.get("source_en_path") else None
+        out_p = Path(row["output_path"]) if row.get("output_path") else None
+
+        if padded and src_en and out_p and src_en.is_file() and out_p.is_file():
+            kind = "Recolored + Padded" if row.get("bucket") == "NEEDS_RECOLOR" else "Same-style Padded"
+            padded_entries.append(
+                {
+                    "title": f"Padded canvas | {filename}",
+                    "detail": f"{detail} | {kind} ({pad_offset})",
+                    "images": [("Original EN", src_en), ("Padded Output", out_p), ("JP target", jp_path)],
+                }
+            )
+
+        bucket = row.get("bucket", "")
+        if bucket == "NEEDS_RECOLOR" and src_en and out_p and src_en.is_file() and out_p.is_file():
+            pad_tag = f" | Padded {pad_offset}" if padded else ""
+            recolor_entries.append(
+                {
+                    "title": f"Recolor review | {filename}",
+                    "detail": f"{detail} | {row.get('source_en_style', '')}->{row.get('target_style', '')}{pad_tag}",
+                    "images": [("Original EN", src_en), ("Recolored EN", out_p), ("JP target", jp_path)],
+                }
+            )
+        elif bucket == "EXACT_MATCH" and out_p and out_p.is_file():
+            pad_tag = f" | Padded {pad_offset}" if padded else ""
+            exact_entries.append(
+                {
+                    "title": f"Staged exact | {filename}",
+                    "detail": f"{detail}{pad_tag}",
+                    "images": [("Staged EN", out_p), ("JP target", jp_path)],
+                }
+            )
+        elif (is_serif or bucket == "MISSING_MASTER") and is_truthy(row.get("draft_rendered")) and out_p and out_p.is_file():
+            en_text = (row.get("target_text_en") or "").strip()
+            extra_tag = f" | {en_text[:60]}" if (is_serif and en_text) else (f" | VA: {voice_en}" if voice_en else "")
+            draft_entries.append(
+                {
+                    "title": f"Draft rendered | {filename}",
+                    "detail": f"{detail} | {row.get('target_style', '')}{extra_tag}",
+                    "images": [("Draft Rendered EN", out_p), ("JP target", jp_path)],
+                }
+            )
+        elif bucket == "UNMAPPED_TEXT" and jp_path.is_file():
+            unmapped_entries.append(
+                {
+                    "title": f"Unmapped serif | {filename}",
+                    "detail": f"{detail} | {row.get('variant_label', '')}",
+                    "images": [("JP serif source", jp_path)],
+                }
+            )
+        elif bucket == "SPECIAL_STYLE_REVIEW" and jp_path.is_file():
+            special_entries.append(
+                {
+                    "title": f"Special review | {filename}",
+                    "detail": f"{detail} | {row.get('reason', '')}",
+                    "images": [("JP texture", jp_path)],
+                }
+            )
+
+    exact_entries.sort(key=lambda item: item["title"])
+    exact_limit = 24
+    if len(exact_entries) > exact_limit:
+        step = (len(exact_entries) - 1) / (exact_limit - 1)
+        exact_entries = [exact_entries[round(i * step)] for i in range(exact_limit)]
+
+    sheets: dict[str, list[Path]] = {}
+    if PIL_AVAILABLE:
+        if is_serif:
+            sheets["exact"] = write_contact_sheets(
+                exact_entries, "exact_match_sample_sheet", previews_dir, images_per_entry=2, rows_per_sheet=5, stacked_wide=True
+            )
+            sheets["padded"] = write_contact_sheets(
+                padded_entries, "padded_canvas_review_sheet", previews_dir, images_per_entry=3, rows_per_sheet=4, stacked_wide=True
+            )
+            sheets["draft"] = write_contact_sheets(
+                draft_entries, "draft_rendered_sheet", previews_dir, images_per_entry=2, rows_per_sheet=5, stacked_wide=True
+            )
+            unmapped_sample = unmapped_entries[:40]
+            sheets["unmapped"] = write_contact_sheets(
+                unmapped_sample, "unmapped_serif_sheet", previews_dir, images_per_entry=1, rows_per_sheet=8, stacked_wide=True
+            )
+            sheets["special"] = write_contact_sheets(
+                special_entries, "special_style_review_sheet", previews_dir, images_per_entry=1, rows_per_sheet=6, stacked_wide=True
+            )
+        else:
+            sheets["recolor"] = write_contact_sheets(
+                recolor_entries, "recolor_review_sheet", previews_dir, images_per_entry=3, rows_per_sheet=4
+            )
+            sheets["padded"] = write_contact_sheets(
+                padded_entries, "padded_canvas_review_sheet", previews_dir, images_per_entry=3, rows_per_sheet=4
+            )
+            sheets["draft"] = write_contact_sheets(
+                draft_entries, "draft_rendered_sheet", previews_dir, images_per_entry=2, rows_per_sheet=6
+            )
+            sheets["exact"] = write_contact_sheets(
+                exact_entries, "exact_match_sample_sheet", previews_dir, images_per_entry=2, rows_per_sheet=8
+            )
+            sheets["special"] = write_contact_sheets(
+                special_entries, "special_style_review_sheet", previews_dir, images_per_entry=1, rows_per_sheet=6
+            )
+
+    return {
+        "gallery": gallery_path,
+        "embed_images": embed_images,
+        "jp_ref_copied": copied_count,
+        "sheets": sheets,
+    }

@@ -1,0 +1,332 @@
+def verify_draft_rendered(
+    work_dir: Path,
+    jp_dir: Path,
+    rows: list[dict[str, str]],
+    excluded_draft_ids: Iterable[int] = DEFAULT_HARD_EXCLUDED_DRAFT_IDS,
+) -> int:
+    """Verify Draft_Rendered/ PNGs: zero-clipping, non-empty alpha, Karin 1185 absent, zero raw JP text."""
+    jp_sources = {path.name.casefold(): path for path in require_name_textures(jp_dir).values()}
+    draft_root = (work_dir / "reports/Draft_Rendered").resolve()
+    excluded_set = frozenset(int(i) for i in excluded_draft_ids)
+    expected_paths: set[Path] = set()
+
+    for row in rows:
+        tex_id_raw = (row.get("texture_id") or "").strip()
+        tex_id = int(tex_id_raw) if tex_id_raw.isdigit() else -1
+        is_draft = _is_truthy(row.get("draft_rendered"))
+
+        if tex_id in excluded_set and is_draft:
+            raise RuntimeError(f"Hard-excluded texture ID {tex_id} was rendered as a draft in manifest.csv.")
+
+        if not is_draft:
+            continue
+
+        if row.get("mapping_status") == "UNMAPPED_JP_NAME" or contains_japanese_script(row.get("base_character") or ""):
+            raise RuntimeError(
+                f"Unmapped JP guardrail violation: draft rendered for unmapped JP name ({row.get('filename')})."
+            )
+
+        filename = row.get("filename", "")
+        draft_path = Path(row.get("output_path", "")).resolve()
+        jp = jp_sources.get(filename.casefold(), jp_dir / filename)
+        if draft_root not in draft_path.parents:
+            raise RuntimeError(f"Draft output is not under reports/Draft_Rendered/: {draft_path}")
+        if not draft_path.is_file() or not jp.is_file():
+            raise RuntimeError(f"Missing draft PNG or JP target for {filename}: {draft_path}")
+        jp_w, jp_h = _dimensions(jp)
+        if _dimensions(draft_path) != (jp_w, jp_h):
+            raise RuntimeError(f"Draft dimensions differ from JP target: {filename}")
+        with Image.open(draft_path) as img:
+            alpha = img.convert("RGBA").getchannel("A")
+            _, max_alpha = alpha.getextrema()
+            if max_alpha == 0:
+                raise RuntimeError(f"Rendered draft is completely transparent: {filename}")
+            bounds = alpha.getbbox()
+            if bounds is None or bounds[0] <= 0 or bounds[1] <= 0 or bounds[2] >= jp_w or bounds[3] >= jp_h:
+                raise RuntimeError(f"Rendered draft clipped canvas boundary for {filename}: {bounds} in {(jp_w, jp_h)}")
+        expected_paths.add(draft_path)
+
+    actual_paths = {p.resolve() for p in draft_root.rglob("*.png")} if draft_root.exists() else set()
+    for excluded_id in excluded_set:
+        forbidden = f"chara_name_{excluded_id}.png"
+        for path in actual_paths:
+            if path.name.casefold() == forbidden:
+                raise RuntimeError(f"Forbidden draft texture exists on disk: {path}")
+
+    unexpected = actual_paths - expected_paths
+    missing = expected_paths - actual_paths
+    if unexpected:
+        raise RuntimeError("Draft_Rendered contains unreferenced PNGs: " + ", ".join(str(p) for p in sorted(unexpected)))
+    if missing:
+        raise RuntimeError("Manifest drafts are missing from Draft_Rendered/: " + ", ".join(str(p) for p in sorted(missing)))
+    return len(actual_paths)
+
+
+def validate_name_run(
+    active_en_dir: Path,
+    work_dir: Path,
+    jp_dir: Path,
+    global_subdir: str = "Global",
+    manual_subdir: str = "Manual",
+    excluded_release_dirs: Iterable[str] = ("New folder", "[Dump]", "Template"),
+    excluded_draft_ids: Iterable[int] = DEFAULT_HARD_EXCLUDED_DRAFT_IDS,
+    check_git_clean: bool = True,
+    pre_run_snapshots: Optional[dict[str, dict[str, str]]] = None,
+) -> ValidationSummary:
+    """Execute the complete fail-fast QA suite on a pipeline run."""
+    en_root = active_en_dir.resolve()
+    work_root = work_dir.resolve()
+    jp_root = jp_dir.resolve()
+    manifest_path = work_root / "reports/manifest.csv"
+
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Missing pipeline manifest: {manifest_path}")
+
+    rows = read_manifest(manifest_path)
+    if not rows:
+        raise ValueError("Name manifest contains 0 assets; run the pipeline with a valid JP Name source.")
+    counts = Counter(row.get("bucket", "") for row in rows)
+
+    if check_git_clean:
+        verify_protected_git_clean(en_root, protected_subdirs=(global_subdir, manual_subdir))
+
+    if pre_run_snapshots is not None:
+        guard = ProtectedFolderGuard(en_root, global_subdir=global_subdir, manual_subdir=manual_subdir)
+        violations = guard.verify_snapshots_unchanged(pre_run_snapshots, allow_global_additions=False)
+        if violations:
+            raise RuntimeError("Protected folder snapshot mismatch:\n" + "\n".join(violations))
+
+    unique_count = verify_unique_active_filenames(en_root, excluded_dirs=excluded_release_dirs)
+    va_checked = verify_va_parity(rows)
+    staged_exact_count, staged_exact_padded = verify_staged_exact(work_root, jp_root, rows)
+    recolor_count, recolor_padded = verify_recolors(work_root, jp_root, rows)
+    missing_count = verify_missing_masters(work_root, jp_root, rows)
+    draft_count = verify_draft_rendered(work_root, jp_root, rows, excluded_draft_ids=excluded_draft_ids)
+    unmapped_count = sum(1 for r in rows if r.get("mapping_status") == "UNMAPPED_JP_NAME")
+
+    return ValidationSummary(
+        unique_active_filenames=unique_count,
+        va_parity_checked=va_checked,
+        staged_exact_count=staged_exact_count,
+        staged_exact_padded=staged_exact_padded,
+        staged_recolor_count=recolor_count,
+        staged_recolor_padded=recolor_padded,
+        missing_master_count=missing_count,
+        draft_rendered_count=draft_count,
+        unmapped_jp_count=unmapped_count,
+        bucket_counts=dict(counts),
+    )
+
+
+def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int], source_roots: tuple[Path, ...] = ()) -> None:
+    """Recheck lossless provenance and reproduce every deterministic Serif proposal."""
+    import math
+    import tempfile
+    from quria.modules.serif.dimensions import centered, measure, read_rgba, review_transform_details
+    from quria.modules.serif.layout import render_serif_png, resolve_serif_font
+
+    name = row["filename"]
+    path = Path(row["output_path"])
+    output = path.resolve()
+    match = _SERIF_FILENAME_RE.fullmatch(name)
+    if (not match or str(int(match[1])) != row["unit_id"]
+            or (f"{int(match[2]):02d}" if match[2] else "base") != row["variant"]):
+        raise RuntimeError(f"Serif manifest variant mismatch: {name}")
+    draft = _is_truthy(row.get("draft_rendered"))
+    exact = row["bucket"] == "EXACT_MATCH"
+    action = row.get("dimension_action", "")
+    stage = "Staged_Exact_Match" if exact else (
+        "reports/Draft_Rendered" if draft else
+        ("reports/Unwrapped_Review" if action == "TWO_LINE_UNWRAPPED" else "reports/Squeezed_Review")
+    )
+    if row.get("mapping_status") == "TEXT_TOO_LONG":
+        raise RuntimeError(f"Serif layout exceeds the safe fit floor; manual layout review is required: {name}")
+    root = work.resolve() / stage
+    if (not output.is_file() or output.parent.parent != root or output.name != name
+            or output.parent.name != row["folder_name"] or path.is_symlink() or path.absolute() != output):
+        raise RuntimeError(f"Unexpected or missing Serif output: {output}")
+    result = read_rgba(output)
+    box = result.getchannel("A").getbbox()
+    if (result.size != target or not box
+            or not (0 <= box[0] <= box[2] <= target[0] and 0 <= box[1] <= box[3] <= target[1])):
+        raise RuntimeError(f"Invalid Serif dimensions or full-canvas bounds: {name}")
+
+    scale = float(row.get("scale_x") or 1.0)
+    resize_scale = float(row.get("resize_scale") or 1.0)
+    height_ratio = float(row.get("height_ratio") or 1.0)
+    limit_exceeded = _is_truthy(row.get("limit_exceeded"))
+    minimum_height_ratio = max(1, round(target[1] * 0.50)) / target[1]
+    if not (0 < scale <= 1.0 and minimum_height_ratio <= height_ratio <= 1.0 and resize_scale > 0):
+        raise RuntimeError(f"Invalid Serif fit metrics: {name}")
+    if limit_exceeded:
+        if scale >= 0.10 or not math.isclose(height_ratio, minimum_height_ratio, abs_tol=1e-9) or row.get("problem") != "OVER_LIMIT_PROPOSAL":
+            raise RuntimeError(f"Invalid OVER_LIMIT_PROPOSAL metrics: {name}")
+    elif scale < 0.10:
+        raise RuntimeError(f"Invalid Serif squash floor: {name}")
+
+    source_value = str(row.get("source_en_path") or "").strip()
+    source = Path(source_value) if source_value else None
+    if source is not None:
+        src_match = _SERIF_FILENAME_RE.fullmatch(source.name)
+        if (not src_match or int(match[1]) != int(src_match[1])
+                or int(match[2] or -1) != int(src_match[2] or -1)):
+            raise RuntimeError(f"Serif source variant mismatch: {name}")
+        if (source.resolve().is_relative_to(work.resolve()) or source.is_symlink()
+                or not source.is_file()
+                or (source_roots and not any(source.resolve().is_relative_to(root.resolve()) for root in source_roots))
+                or (row.get("source_sha256") and sha256_file(source) != row["source_sha256"])):
+            raise RuntimeError(f"Invalid or changed original Serif source: {name}")
+    elif not draft:
+        raise RuntimeError(f"Missing original Serif source: {name}")
+
+    if draft:
+        text = row["target_text_en"].strip()
+        font_size = int(row["font_size"])
+        font_floor = 16 if target[1] <= 32 else 20
+        font_ceiling = max(font_floor, round(target[1] * 0.94))
+        if (exact or row["bucket"] not in {"MISSING_MASTER", "SPECIAL_STYLE_REVIEW"}
+                or row["mapping_status"] == "UNMAPPED_TEXT"
+                or not text or contains_japanese_script(text) or len(text.splitlines()) != 1
+                or "\\n" in text or not font_floor <= font_size <= font_ceiling
+                or box[3] - box[1] > target[1]):
+            raise RuntimeError(f"Invalid single-line Serif draft: {name}")
+        font_value = str(row.get("font_path") or "")
+        font_path = Path(font_value) if font_value else resolve_serif_font()
+        if font_path is None or not font_path.is_file():
+            raise RuntimeError(f"Missing Serif draft font for deterministic validation: {name}")
+        with tempfile.TemporaryDirectory(prefix="quria-serif-qa-") as temp:
+            expected_path = Path(temp) / name
+            meta = render_serif_png(text, target[0], target[1], font_path, expected_path)
+            expected = read_rgba(expected_path)
+        if (expected.tobytes() != result.tobytes()
+                or meta["font_size"] != font_size
+                or not math.isclose(meta["scale_x"], scale, rel_tol=0, abs_tol=1e-9)
+                or not math.isclose(meta["resize_scale"], resize_scale, rel_tol=0, abs_tol=1e-9)
+                or not math.isclose(meta["height_ratio"], height_ratio, rel_tol=0, abs_tol=1e-9)
+                or bool(meta["limit_exceeded"]) != limit_exceeded
+                or meta["action"] != action):
+            raise RuntimeError(f"Changed or non-deterministic Serif draft pixels: {name}")
+        if sha256_file(output) != row["output_sha256"]:
+            raise RuntimeError(f"Changed Serif output: {name}")
+        return
+
+    assert source is not None
+    original = read_rgba(source)
+    if not exact:
+        expected = review_transform_details(original, target)
+        if (expected.image is None or expected.action != action
+                or not math.isclose(expected.scale_x, scale, rel_tol=0, abs_tol=1e-9)
+                or not math.isclose(expected.resize_scale, resize_scale, rel_tol=0, abs_tol=1e-9)
+                or not math.isclose(expected.height_ratio, height_ratio, rel_tol=0, abs_tol=1e-9)
+                or expected.limit_exceeded != limit_exceeded
+                or expected.image.tobytes() != result.tobytes()):
+            raise RuntimeError(f"Changed reviewed Serif pixels: {name}")
+        if sha256_file(output) != row["output_sha256"]:
+            raise RuntimeError(f"Changed Serif output: {name}")
+        return
+
+    fit = measure(original, target)
+    if (fit.action not in {"EXACT", "PAD", "REFRAME"} or fit.action != action
+            or fit.two_line or _is_truthy(row.get("suspected_two_line"))
+            or not math.isclose(scale, 1.0, abs_tol=1e-9)
+            or not math.isclose(resize_scale, 1.0, abs_tol=1e-9)
+            or not math.isclose(height_ratio, 1.0, abs_tol=1e-9)
+            or limit_exceeded):
+        raise RuntimeError(f"Ineligible Serif source for lossless {stage}: {name}")
+    if fit.action == "EXACT":
+        if sha256_file(output) != sha256_file(source):
+            raise RuntimeError(f"Changed exact Serif copy: {name}")
+    elif centered(original, fit, target).tobytes() != result.tobytes():
+        raise RuntimeError(f"Changed centered Serif pixels: {name}")
+    if sha256_file(output) != row["output_sha256"]:
+        raise RuntimeError(f"Changed Serif output: {name}")
+
+
+def verify_serif_staging(work: Path, jp: Path, rows: list[dict[str, str]], source_roots: tuple[Path, ...] = ()) -> tuple[int, int, int]:
+    """Check current pixels and account for every staging file, including stale copies."""
+    lookup = _serif_jp_lookup(jp)
+    expected = set()
+    exact = padded = drafts = 0
+    for row in rows:
+        name = row["filename"]
+        original = lookup.get(name.casefold())
+        if not original:
+            raise RuntimeError(f"Missing JP Serif: {name}")
+        if row["bucket"] == "EXISTING":
+            en = Path(row["source_en_path"])
+            target = _dimensions(original)
+            sizes = f"{target[0]}x{target[1]}"
+            if (not en.is_file() or _dimensions(en) != target or row["en_dimensions"] != sizes
+                    or row["jp_dimensions"] != sizes or _is_truthy(row.get("suspected_two_line"))):
+                raise RuntimeError(f"Invalid EXISTING Serif dimensions or layout: {name}")
+        if row["bucket"] == "EXACT_MATCH" or row.get("output_path") or _is_truthy(row.get("draft_rendered")):
+            verify_serif_output(row, work, _dimensions(original), source_roots)
+            expected.add(Path(row["output_path"]).resolve())
+            exact += row["bucket"] == "EXACT_MATCH"
+            padded += _is_truthy(row.get("padded"))
+            drafts += _is_truthy(row.get("draft_rendered"))
+    for stage in ("Staged_Exact_Match", "reports/Squeezed_Review", "reports/Unwrapped_Review", "reports/Draft_Rendered"):
+        for png in (work / stage).rglob("*.png"):
+            if png.resolve() not in expected:
+                raise RuntimeError(f"Unreferenced Serif output: {png}")
+    return exact, padded, drafts
+
+
+def validate_serif_run(
+    active_en_dir: Path,
+    work_dir: Path,
+    jp_dir: Path,
+    global_subdir: str = "Global",
+    manual_subdir: str = "Manual",
+    excluded_release_dirs: Iterable[str] = ("New folder", "[Dump]", "Template"),
+    check_git_clean: bool = True,
+    pre_run_snapshots: Optional[dict[str, dict[str, str]]] = None,
+    reference_root: Optional[Path] = None,
+) -> ValidationSummary:
+    """Execute the fail-fast QA suite on a Serif pipeline run."""
+    en_root = active_en_dir.resolve()
+    work_root = work_dir.resolve()
+    jp_root = jp_dir.resolve()
+    manifest_path = work_root / "reports/manifest.csv"
+
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Missing Serif pipeline manifest: {manifest_path}")
+
+    rows = read_manifest(manifest_path)
+    counts = Counter(row.get("bucket", "") for row in rows)
+
+    if check_git_clean:
+        verify_protected_git_clean(en_root, protected_subdirs=(global_subdir, manual_subdir, "Crunchyroll"))
+
+    if pre_run_snapshots is not None:
+        guard = ProtectedFolderGuard(
+            en_root,
+            global_subdir=global_subdir,
+            manual_subdir=manual_subdir,
+            readonly_fallback_subdirs=("Crunchyroll",),
+        )
+        violations = guard.verify_snapshots_unchanged(pre_run_snapshots, allow_global_additions=False)
+        if violations:
+            raise RuntimeError("Protected folder snapshot mismatch:\n" + "\n".join(violations))
+
+    unique_count = verify_unique_active_filenames(en_root, excluded_dirs=excluded_release_dirs, serif=True)
+    exact_count, padded_count, draft_count = verify_serif_staging(work_root, jp_root, rows, tuple(p for p in (en_root, reference_root) if p))
+    missing_count = verify_missing_masters(
+        work_root, jp_root, rows, buckets=("MISSING_MASTER", "UNMAPPED_TEXT", "SPECIAL_STYLE_REVIEW"), serif=True
+    )
+    unmapped_count = sum(
+        1 for r in rows if r.get("bucket") == "UNMAPPED_TEXT" or r.get("mapping_status") == "UNMAPPED_TEXT"
+    )
+
+    return ValidationSummary(
+        unique_active_filenames=unique_count,
+        va_parity_checked=0,
+        staged_exact_count=exact_count,
+        staged_exact_padded=padded_count,
+        staged_recolor_count=0,
+        staged_recolor_padded=0,
+        missing_master_count=missing_count,
+        draft_rendered_count=draft_count,
+        unmapped_jp_count=unmapped_count,
+        bucket_counts=dict(counts),
+    )

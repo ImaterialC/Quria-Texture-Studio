@@ -1,0 +1,394 @@
+"""NameTextureModule: Round 6A Nameplate localization pipeline with pure 4-folder provenance.
+
+Staging & Provenance Contract:
+  - Automated `run`:
+      * NEVER mutates `Global/`, `Manual/`, `Re_Color/`, or `Re_Image/`.
+      * Stages verified EXACT_MATCH clones & padded canvases in `work_dir/Staged_Exact_Match/<Character>/`.
+      * Stages 2D LUT recolors in `work_dir/Needs_Review_Recolored/<Character>/`.
+      * Copies missing-master JP references into `work_dir/reports/Missing_Masters/<Character>/`.
+      * Renders Round 6A drafts into `work_dir/reports/Draft_Rendered/<Character>/`
+        (strictly excluding `1185` Karin and ANY `UNMAPPED_JP_NAME` unit).
+  - Explicit `promote`:
+      * `Staged_Exact_Match/`      -> `Global/<Character>/` (STRICT ADD-ONLY; refuses overwrite/delete)
+      * `Needs_Review_Recolored/`  -> `Re_Color/<Character>/` (+ optional alt fan-out to `Re_Color/`)
+      * `reports/Draft_Rendered/`  -> `Re_Image/<Character>/` (+ optional alt fan-out to `Re_Image/`)
+      * `Manual/`                  -> STRICTLY READ-ONLY across all operations.
+"""
+
+from __future__ import annotations
+
+import csv
+import shutil
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from quria import APP_BRANDING
+from quria.core.config import PreflightReport, QuriaConfig, run_preflight
+from quria.core.database import (
+    DatabaseSchemaInfo,
+    STYLE_GOLDEN,
+    STYLE_PINK,
+    STYLE_UNKNOWN,
+    UnitRecord,
+    detect_known_collab_names,
+    load_master_db,
+)
+from quria.core.fetcher import AssetFetcher
+from quria.core.name_paths import name_root_issue, require_name_textures
+from quria.core.module_paths import resolve_jp_module
+from quria.core.gallery import build_previews_from_manifest, render_gallery_html
+from quria.core.guards import ProtectedFolderGuard, ProtectedPathError, ensure_safe_subdirs, sha256_file
+from quria.core.name_resolver import (
+    NameResolver,
+    contains_japanese_script,
+    load_va_translation_map,
+    translate_va_name,
+    voices_conflict,
+)
+from quria.core.plugin import (
+    BUCKET_EXACT_MATCH,
+    BUCKET_EXISTING,
+    BUCKET_MISSING_MASTER,
+    BUCKET_NEEDS_RECOLOR,
+    BUCKET_SPECIAL_STYLE,
+    PromoteResult,
+    RunResult,
+    TextureModule,
+    TriageDecision,
+)
+from quria.core.recolor import (
+    PIL_AVAILABLE,
+    PaletteCalibration,
+    calibrate_recolor_profile,
+    can_pad_canvas,
+    classify_png_palette,
+    pad_png_canvas,
+    read_png_dimensions,
+    recolor_png,
+)
+from quria.core.typography import render_draft_png, resolve_draft_font
+from quria.core.validator import ValidationSummary, validate_name_run
+from quria.modules.name.assets import (
+    build_template_index,
+    filter_voice_compatible_templates,
+    parse_texture_id,
+    pick_best_template,
+    scan_en_name_tree,
+    select_global_references,
+    assert_reference_isolated,
+)
+from quria.modules.name.identity import format_draft_display_name, make_identity_resolver
+
+
+def _clean_directory(path: Path) -> None:
+    if path.exists():
+        shutil.rmtree(path)
+
+
+def _write_reports(
+    decisions: list[TriageDecision],
+    work_dir: Path,
+    profile_mismatches: list[dict[str, Any]],
+    calibration: PaletteCalibration,
+    schema_info: DatabaseSchemaInfo,
+    apply_stage: bool,
+    jp_hash_groups: dict[str, list[int]],
+    excluded_draft_ids: set[int],
+    embed_images: bool,
+    draft_font_used: Optional[Path] = None,
+) -> dict[str, Path]:
+    """Write manifest.csv, missing_masters.csv, special_style_review.csv, unmapped_names.csv, coverage MD, and gallery.html."""
+    reports_dir = work_dir / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+
+    manifest_path = reports_dir / "manifest.csv"
+    missing_path = reports_dir / "missing_masters.csv"
+    special_path = reports_dir / "special_style_review.csv"
+    unmapped_path = reports_dir / "unmapped_names.csv"
+    coverage_path = reports_dir / "name_coverage_report.md"
+    gallery_path = reports_dir / "gallery.html"
+
+    manifest_fields = [
+        "texture_id",
+        "filename",
+        "bucket",
+        "unit_name",
+        "unit_name_jp",
+        "base_character",
+        "folder_name",
+        "rarity",
+        "target_style",
+        "jp_dimensions",
+        "jp_palette",
+        "jp_sha256",
+        "identical_jp_ids",
+        "mapping_status",
+        "name_source",
+        "unmapped_tokens",
+        "profile_status",
+        "source_en_path",
+        "active_en_path",
+        "reference_origin",
+        "source_en_style",
+        "source_en_voice_jp",
+        "output_path",
+        "applied",
+        "recolored",
+        "draft_rendered",
+        "padded",
+        "padding_offset",
+        "voice_jp",
+        "voice_en",
+        "missing_master_path",
+        "in_excluded_dir",
+        "reason",
+    ]
+    with manifest_path.open("w", newline="", encoding="utf-8-sig") as stream:
+        writer = csv.DictWriter(stream, fieldnames=manifest_fields)
+        writer.writeheader()
+        for dec in decisions:
+            siblings = [str(i) for i in jp_hash_groups.get(dec.jp_sha256, []) if i != dec.texture_id]
+            writer.writerow(
+                {
+                    "texture_id": dec.texture_id,
+                    "filename": dec.filename,
+                    "bucket": dec.bucket,
+                    "unit_name": dec.unit_name,
+                    "unit_name_jp": dec.unit_name_jp,
+                    "base_character": dec.base_character,
+                    "folder_name": dec.folder_name,
+                    "rarity": "" if dec.rarity is None else dec.rarity,
+                    "target_style": dec.target_style,
+                    "jp_dimensions": dec.jp_dimensions,
+                    "jp_palette": dec.jp_palette,
+                    "jp_sha256": dec.jp_sha256,
+                    "identical_jp_ids": ";".join(siblings),
+                    "mapping_status": dec.mapping_status,
+                    "name_source": dec.name_source,
+                    "unmapped_tokens": ";".join(dec.unmapped_tokens),
+                    "profile_status": dec.profile_status,
+                    "source_en_path": str(dec.source_en_path) if dec.source_en_path else "",
+                    "active_en_path": str(dec.active_en_path) if dec.active_en_path else "",
+                    "reference_origin": dec.reference_origin,
+                    "source_en_style": dec.source_en_style,
+                    "source_en_voice_jp": dec.source_en_voice_jp,
+                    "output_path": str(dec.output_path) if dec.output_path else "",
+                    "applied": dec.applied,
+                    "recolored": dec.recolored,
+                    "draft_rendered": dec.draft_rendered,
+                    "padded": dec.padded,
+                    "padding_offset": dec.padding_offset,
+                    "voice_jp": dec.voice_jp,
+                    "voice_en": dec.voice_en,
+                    "missing_master_path": str(dec.missing_master_path) if dec.missing_master_path else "",
+                    "in_excluded_dir": dec.in_excluded_dir,
+                    "reason": dec.reason,
+                }
+            )
+
+    # Grouped missing_masters.csv
+    grouped_missing: dict[tuple[str, str, str, str], list[TriageDecision]] = defaultdict(list)
+    for dec in decisions:
+        if dec.bucket == BUCKET_MISSING_MASTER:
+            key = (dec.folder_name, dec.base_character or dec.unit_name, dec.target_style, dec.jp_dimensions)
+            grouped_missing[key].append(dec)
+
+    with missing_path.open("w", newline="", encoding="utf-8-sig") as stream:
+        fields = [
+            "folder_name",
+            "base_character",
+            "sample_unit_name_jp",
+            "voice_en",
+            "target_style",
+            "jp_dimensions",
+            "alt_count",
+            "texture_ids",
+            "sample_filename",
+            "draft_rendered",
+        ]
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        for (folder, char_name, style, dims), group in sorted(
+            grouped_missing.items(), key=lambda item: (-len(item[1]), item[0][0], item[0][1])
+        ):
+            writer.writerow(
+                {
+                    "folder_name": folder,
+                    "base_character": char_name,
+                    "sample_unit_name_jp": group[0].unit_name_jp,
+                    "voice_en": group[0].voice_en,
+                    "target_style": style,
+                    "jp_dimensions": dims,
+                    "alt_count": len(group),
+                    "texture_ids": ";".join(str(d.texture_id) for d in group),
+                    "sample_filename": group[0].filename,
+                    "draft_rendered": any(d.draft_rendered for d in group),
+                }
+            )
+
+    # special_style_review.csv
+    special_items = [d for d in decisions if d.bucket == BUCKET_SPECIAL_STYLE]
+    with special_path.open("w", newline="", encoding="utf-8-sig") as stream:
+        fields = [
+            "texture_id",
+            "filename",
+            "unit_name",
+            "unit_name_jp",
+            "mapping_status",
+            "folder_name",
+            "target_style",
+            "jp_dimensions",
+            "jp_palette",
+            "source_en_path",
+            "reason",
+        ]
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        for dec in special_items:
+            writer.writerow(
+                {
+                    "texture_id": dec.texture_id,
+                    "filename": dec.filename,
+                    "unit_name": dec.unit_name,
+                    "unit_name_jp": dec.unit_name_jp,
+                    "mapping_status": dec.mapping_status,
+                    "folder_name": dec.folder_name,
+                    "target_style": dec.target_style,
+                    "jp_dimensions": dec.jp_dimensions,
+                    "jp_palette": dec.jp_palette,
+                    "source_en_path": str(dec.source_en_path) if dec.source_en_path else "",
+                    "reason": dec.reason,
+                }
+            )
+
+    # unmapped_names.csv (guardrail report for raw Cygames JP CDN DBs)
+    unmapped_items = [d for d in decisions if d.mapping_status == "UNMAPPED_JP_NAME"]
+    with unmapped_path.open("w", newline="", encoding="utf-8-sig") as stream:
+        fields = ["texture_id", "filename", "unit_name_jp", "unmapped_tokens", "voice_jp", "voice_en", "target_style"]
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        for dec in unmapped_items:
+            writer.writerow(
+                {
+                    "texture_id": dec.texture_id,
+                    "filename": dec.filename,
+                    "unit_name_jp": dec.unit_name_jp,
+                    "unmapped_tokens": ";".join(dec.unmapped_tokens),
+                    "voice_jp": dec.voice_jp,
+                    "voice_en": dec.voice_en,
+                    "target_style": dec.target_style,
+                }
+            )
+
+    # name_coverage_report.md
+    counts = Counter(d.bucket for d in decisions)
+    applied_count = sum(1 for d in decisions if d.applied)
+    recolored_count = sum(1 for d in decisions if d.recolored)
+    draft_count = sum(1 for d in decisions if d.draft_rendered)
+    padded_exact_count = sum(1 for d in decisions if d.bucket == BUCKET_EXACT_MATCH and d.padded)
+    padded_recolor_count = sum(1 for d in decisions if d.bucket == BUCKET_NEEDS_RECOLOR and d.padded)
+    missing_copied_count = sum(1 for d in decisions if d.missing_master_path is not None)
+    excluded_dir_count = sum(1 for d in decisions if d.in_excluded_dir)
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    excluded_label = ", ".join(str(i) for i in sorted(excluded_draft_ids)) if excluded_draft_ids else "none"
+    lines = [
+        f"# {APP_BRANDING} — Name Coverage Report",
+        "",
+        f"- Generated: `{timestamp}`",
+        f"- Mode: `{'STAGE-EXACT' if apply_stage else 'DRY-RUN'}` (Active EN folders `Global/`, `Manual/`, `Re_Color/`, `Re_Image/` untouched during `run`)",
+        f"- Detected DB Schema: `{schema_info.schema_kind}`",
+        f"- Pillow available: `{PIL_AVAILABLE}`",
+        f"- Total JP datamined textures scanned: **{len(decisions)}**",
+        f"- Active EN already installed: **{sum(d.active_en_path is not None for d in decisions)}**",
+        f"- Reference provenance: **{', '.join(sorted({d.reference_origin for d in decisions if d.reference_origin})) or 'none'}**",
+        (
+            f"- Recolor 2D `(V, S)` LUT (`{calibration.v_bins}x{calibration.s_bins}`): "
+            f"**{calibration.aligned_pair_count}/{calibration.pair_count}** pixel-aligned `Global/` pairs "
+            f"(populated bins: P->G `{calibration.populated_p2g_bins}`, G->P `{calibration.populated_g2p_bins}`)"
+        ),
+        (
+            f"- Canvas padding (`256x128 -> 512x128` at `(128, 0)`): "
+            f"**{padded_exact_count + padded_recolor_count}** total "
+            f"({padded_exact_count} same-style in `Staged_Exact_Match/`, {padded_recolor_count} recolored in `Needs_Review_Recolored/`)"
+        ),
+        (
+            f"- Draft renderer: **{draft_count}** rendered into `reports/Draft_Rendered/` "
+            f"(excluded IDs: `{excluded_label}`; font: `{draft_font_used.name if draft_font_used else 'none'}`)"
+        ),
+        f"- Unmapped JP guardrail hits: **{len(unmapped_items)}** (see `unmapped_names.csv`)",
+        "",
+        "## Triage Summary",
+        "",
+        "| Bucket | Count | Action / Destination |",
+        "|---|---:|---|",
+        f"| `{BUCKET_EXISTING}` | {counts[BUCKET_EXISTING]} | Preserved untouched in active EN Name tree |",
+        f"| `{BUCKET_EXACT_MATCH}` | {counts[BUCKET_EXACT_MATCH]} | Staged in `Staged_Exact_Match/<Character>/` ({applied_count} written; {padded_exact_count} padded) -> promote add-only to `Global/` |",
+        f"| `{BUCKET_NEEDS_RECOLOR}` | {counts[BUCKET_NEEDS_RECOLOR]} | 2D LUT recolor in `Needs_Review_Recolored/<Character>/` ({recolored_count} generated; {padded_recolor_count} padded) -> promote to `Re_Color/` |",
+        f"| `{BUCKET_MISSING_MASTER}` | {counts[BUCKET_MISSING_MASTER]} | Copied to `reports/Missing_Masters/` ({missing_copied_count}) & drafts in `reports/Draft_Rendered/` ({draft_count}) -> promote to `Re_Image/` |",
+        f"| `{BUCKET_SPECIAL_STYLE}` | {counts[BUCKET_SPECIAL_STYLE]} | Logged in `special_style_review.csv` ({len(unmapped_items)} unmapped JP) |",
+        "",
+        "## Notes",
+        "",
+        f"- Release-excluded dir parity: **{excluded_dir_count}** datamined IDs exist only in excluded folders.",
+        f"- Calibrated HSV centers: PINK=({calibration.pink_hue:.1f} deg, S={calibration.pink_sat:.2f}, V={calibration.pink_val:.2f}); GOLDEN=({calibration.gold_hue:.1f} deg, S={calibration.gold_sat:.2f}, V={calibration.gold_val:.2f}).",
+        "",
+        "## unit_profile Cross-Check Mismatches",
+        "",
+    ]
+    if profile_mismatches:
+        for item in profile_mismatches:
+            lines.append(
+                f"- Texture `{item['texture_id']}` (unit `{item['unit_id']}`): "
+                f"`unit_data` = `{item['unit_name']}` / `{item['unit_name_jp']}`; "
+                f"`unit_profile` = `{item['profile_unit_name']}` / `{item['profile_unit_name_jp']}`"
+            )
+    else:
+        lines.append("- None.")
+    coverage_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    # Portable gallery.html (Base64 embedded by default)
+    gallery_items = [
+        {
+            "texture_id": d.texture_id,
+            "filename": d.filename,
+            "bucket": d.bucket,
+            "unit_name": d.unit_name,
+            "unit_name_jp": d.unit_name_jp,
+            "folder_name": d.folder_name,
+            "target_style": d.target_style,
+            "jp_dimensions": d.jp_dimensions,
+            "voice_en": d.voice_en,
+            "mapping_status": d.mapping_status,
+            "padded": d.padded,
+            "padding_offset": d.padding_offset,
+            "draft_rendered": d.draft_rendered,
+            "reason": d.reason,
+            "jp_path": str(d.jp_path),
+            "output_path": str(d.output_path) if d.output_path else "",
+            "source_en_path": str(d.source_en_path) if d.source_en_path else "",
+            "active_en_path": str(d.active_en_path) if d.active_en_path else "",
+            "reference_origin": d.reference_origin,
+        }
+        for d in decisions
+    ]
+    render_gallery_html(
+        items=gallery_items,
+        gallery_path=gallery_path,
+        embed_images=embed_images,
+        module_label="Name",
+        schema_label=schema_info.schema_kind,
+    )
+
+    return {
+        "manifest": manifest_path,
+        "missing_masters": missing_path,
+        "special_review": special_path,
+        "unmapped_names": unmapped_path,
+        "coverage_report": coverage_path,
+        "gallery": gallery_path,
+    }
+
+

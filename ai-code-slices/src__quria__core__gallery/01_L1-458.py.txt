@@ -1,0 +1,458 @@
+"""Portable Base64 HTML gallery & PNG contact-sheet builder."""
+
+from __future__ import annotations
+
+import base64
+import csv
+import html
+import os
+import shutil
+from collections import Counter
+from pathlib import Path
+from typing import Any, Optional
+
+from quria import APP_BRANDING, __version__
+from quria.core.config import discover_jp_textures
+from quria.core.name_paths import SERIF_RE
+from quria.core.name_paths import require_name_textures
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+
+    PIL_AVAILABLE = True
+except ImportError:
+    Image = None  # type: ignore[assignment]
+    ImageDraw = None  # type: ignore[assignment]
+    ImageFont = None  # type: ignore[assignment]
+    PIL_AVAILABLE = False
+
+
+def is_truthy(value: str | bool | None) -> bool:
+    if isinstance(value, bool):
+        return value
+    return (value or "").strip().lower() in {"true", "1", "yes"}
+
+
+def encode_png_data_uri(path: Optional[Path]) -> str:
+    """Encode a PNG file on disk as a portable Base64 data URI."""
+    if path is None or not path.is_file():
+        return ""
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
+
+
+def _rel_url(target: Optional[Path], base_dir: Path) -> str:
+    if target is None or not target.is_file():
+        return ""
+    try:
+        rel = os.path.relpath(target.resolve(), base_dir.resolve())
+        return Path(rel).as_posix()
+    except ValueError:
+        return target.resolve().as_uri()
+
+
+def _load_ui_font(size: int) -> Any:
+    candidates = [
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf"),
+        Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+        Path("C:/Windows/Fonts/arial.ttf"),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            try:
+                return ImageFont.truetype(str(candidate), size=size)
+            except OSError:
+                pass
+    return ImageFont.load_default()
+
+
+def _make_checkerboard(size: tuple[int, int], tile: int = 8) -> Any:
+    width, height = size
+    board = Image.new("RGBA", size, (46, 53, 66, 255))
+    draw = ImageDraw.Draw(board)
+    alt = (60, 69, 86, 255)
+    for y in range(0, height, tile):
+        for x in range(0, width, tile):
+            if ((x // tile) + (y // tile)) % 2 == 1:
+                draw.rectangle(
+                    (x, y, min(width - 1, x + tile - 1), min(height - 1, y + tile - 1)),
+                    fill=alt,
+                )
+    return board
+
+
+def make_thumbnail(path: Path, size: tuple[int, int]) -> Any:
+    if not path.is_file():
+        raise FileNotFoundError(f"Preview input does not exist: {path}")
+    with Image.open(path) as source:
+        image = source.convert("RGBA")
+    image.thumbnail(size, Image.Resampling.LANCZOS)
+    canvas = _make_checkerboard(size)
+    x = (size[0] - image.width) // 2
+    y = (size[1] - image.height) // 2
+    canvas.alpha_composite(image, (x, y))
+    return canvas.convert("RGB")
+
+
+
+def scale_percent_value(value: Any, fallback: float) -> float:
+    """Return a scale factor from either a numeric manifest value or a percent string."""
+    try:
+        text = str(value or "").strip().removesuffix("%")
+        return float(text) / 100.0 if "%" in str(value) else float(text)
+    except (TypeError, ValueError):
+        return float(fallback)
+
+
+def render_gallery_html(
+    items: list[dict[str, Any]],
+    gallery_path: Path,
+    embed_images: bool = True,
+    module_label: str = "Name",
+    schema_label: str = "",
+) -> Path:
+    """Render an interactive dark-slate Quria review gallery.
+
+    When `embed_images=True` (default), all JP and EN PNGs are embedded inline as
+    `data:image/png;base64,...` data URIs so the HTML never breaks when moved or shared.
+    """
+    reports_dir = gallery_path.resolve().parent
+    reports_dir.mkdir(parents=True, exist_ok=True)
+
+    is_serif = (module_label or "").strip().lower() == "serif"
+
+    def caption_actions(local_value: Any, repo_url: Any) -> str:
+        local_path = Path(str(local_value)) if local_value else None
+        local_text = ""
+        if local_path is not None and local_path.is_file():
+            local_text = str(local_path.resolve())
+        local_button = (
+            f'<button type="button" class="caption-copy" data-copy="{html.escape(local_text, quote=True)}" title="Copy local filesystem path">Local</button>'
+            if local_text else
+            '<button type="button" class="caption-copy" disabled title="Local path unavailable">Local</button>'
+        )
+        raw_url = str(repo_url or "").strip()
+        repo_button = (
+            f'<button type="button" class="caption-copy" data-copy="{html.escape(raw_url, quote=True)}" title="Copy GitHub raw URL">Repo</button>'
+            if raw_url else
+            '<button type="button" class="caption-copy" disabled title="Local only — no repository URL">Repo</button>'
+        )
+        return f'<span class="caption-actions">{local_button}{repo_button}</span>'
+
+    counts = Counter(str(item.get("bucket", "")) for item in items)
+    padded_total = sum(1 for item in items if is_truthy(item.get("padded")))
+    draft_total = sum(1 for item in items if is_truthy(item.get("draft_rendered")))
+    unmapped_total = sum(
+        1
+        for item in items
+        if str(item.get("mapping_status", "")) in {"UNMAPPED_JP_NAME", "UNMAPPED_TEXT"}
+        or str(item.get("bucket", "")) == "UNMAPPED_TEXT"
+    )
+
+    extra_filters = ""
+    if is_serif:
+        for key, label, count in (
+            ("DIMENSION_MISMATCH", "Dim Mismatch", sum(i.get("mapping_status") == "DIMENSION_MISMATCH" for i in items)),
+            ("TWO_LINE", "Suspected two-line", sum(is_truthy(i.get("suspected_two_line")) for i in items)),
+            ("SQUEEZE", "Squeezed", sum(float(i.get("scale_x") or 1) < 1 for i in items)),
+            ("OVER_LIMIT_PROPOSAL", "Over-limit proposals", sum(is_truthy(i.get("limit_exceeded")) for i in items)),
+        ):
+            extra_filters += f'<button data-filter="{key}">{label} ({count})</button>'
+    cards_html: list[str] = []
+    for item in items:
+        bucket = str(item.get("bucket", ""))
+        texture_id = str(item.get("texture_id", ""))
+        unit_id_str = str(item.get("unit_id", "") or texture_id)
+        variant = str(item.get("variant", ""))
+        variant_label = str(item.get("variant_label", ""))
+        unit_name = str(item.get("unit_name", ""))
+        unit_name_jp = str(item.get("unit_name_jp", ""))
+        folder_name = str(item.get("folder_name", ""))
+        target_style = str(item.get("target_style", ""))
+        jp_dims = str(item.get("jp_dimensions", ""))
+        voice_en = str(item.get("voice_en", ""))
+        mapping_status = str(item.get("mapping_status", ""))
+        source_text_jp = str(item.get("source_text_jp", ""))
+        target_text_en = str(item.get("target_text_en", ""))
+        padded = is_truthy(item.get("padded"))
+        pad_offset = str(item.get("padding_offset", ""))
+        draft_rendered = is_truthy(item.get("draft_rendered"))
+        reason = str(item.get("reason", ""))
+        resize_scale = float(item.get("resize_scale") or 1.0)
+        height_ratio = float(item.get("height_ratio") or 1.0)
+        limit_exceeded = is_truthy(item.get("limit_exceeded")) or str(item.get("problem", "")) == "OVER_LIMIT_PROPOSAL"
+        squash_percent = f"{float(item.get('scale_x') or 1.0) * 100:.1f}%"
+        resize_percent = f"{resize_scale * 100:.1f}%"
+        height_percent = f"{height_ratio * 100:.1f}%"
+
+        jp_path_raw = item.get("jp_path")
+        jp_path = Path(jp_path_raw) if jp_path_raw else None
+        out_path_raw = item.get("output_path")
+        out_path = Path(out_path_raw) if out_path_raw else None
+        src_en_raw = item.get("source_en_path")
+        src_en_path = Path(src_en_raw) if src_en_raw else None
+
+        preview_target = out_path if (out_path and out_path.is_file()) else src_en_path
+        if draft_rendered and out_path and out_path.is_file():
+            en_label = "Draft Rendered"
+        elif out_path and out_path.is_file():
+            en_label = "Staged Output"
+        else:
+            en_label = str(item.get("en_source_label") or "EN Reference")
+
+        if embed_images:
+            jp_src = encode_png_data_uri(jp_path)
+            en_src = encode_png_data_uri(preview_target)
+        else:
+            jp_src = _rel_url(jp_path, reports_dir)
+            en_src = _rel_url(preview_target, reports_dir)
+
+        jp_img_html = (
+            f'<img src="{html.escape(jp_src)}" alt="JP source" loading="lazy">'
+            if jp_src
+            else '<div class="empty">JP asset unavailable</div>'
+        )
+        en_img_html = (
+            f'<img src="{html.escape(en_src)}" alt="EN preview" loading="lazy">'
+            if en_src
+            else '<div class="empty">No EN asset yet</div>'
+        )
+
+        is_unmapped = mapping_status in {"UNMAPPED_JP_NAME", "UNMAPPED_TEXT"} or bucket == "UNMAPPED_TEXT"
+        title_text = unit_name or (f"(Unmapped JP: {unit_name_jp})" if unit_name_jp else "(Unmapped)")
+        search_text = (
+            f"{texture_id} {unit_id_str} {variant} {variant_label} {unit_name} {unit_name_jp} "
+            f"{folder_name} {bucket} {voice_en} {mapping_status} {source_text_jp} {target_text_en} "
+            f"{'padded' if padded else ''} {'over limit' if limit_exceeded else ''}"
+        ).lower()
+
+        pad_badge = f' | Padded: <code>{html.escape(pad_offset)}</code>' if padded else ""
+        va_badge = f' | VA: <code>{html.escape(voice_en)}</code>' if voice_en else ""
+        unmapped_label = "UNMAPPED TEXT" if is_serif else "UNMAPPED JP"
+        unmapped_pill = f'<span class="badge UNMAPPED">{unmapped_label}</span>' if (is_unmapped and bucket != "UNMAPPED_TEXT") else ""
+        variant_pill = ""
+        if is_serif and variant:
+            v_tag = f"_{variant}" if variant != "base" else "base"
+            v_desc = f" ({variant_label})" if variant_label else ""
+            variant_pill = f'<span class="badge VARIANT">{html.escape(v_tag)}{html.escape(v_desc)}</span>'
+
+        serif_lines_html = ""
+        serif_details_html = ""
+        compare_images_html = ""
+        reason_line = reason
+        two = is_truthy(item.get("suspected_two_line"))
+        mismatch = mapping_status == "DIMENSION_MISMATCH"
+        scale = float(item.get("scale_x") or 1)
+        size_html = f"Size: <code>{html.escape(jp_dims)}</code>"
+        comparison = ""
+        checker_cls = "checker serif-checker" if is_serif else "checker"
+        if is_serif:
+            raw_box = str(item.get("ink_bbox") or "")
+            visible = str(item.get("visible_ink_bbox") or "")
+
+            def ink_size(value):
+                import ast
+                try:
+                    l, t, r, b = ast.literal_eval(value)
+                    return f"{r-l}×{b-t}"
+                except (ValueError, TypeError, SyntaxError):
+                    return "—"
+
+            action = str(item.get("dimension_action") or "")
+            if action:
+                variant_pill += f' <span class="badge VARIANT">{html.escape(action)}</span>'
+            if two:
+                variant_pill += ' <span class="badge UNMAPPED">Suspected two-line</span>'
+            if scale < 0.70:
+                variant_pill += f' <span class="badge UNMAPPED">Squash {squash_percent} · Review</span>'
+            elif scale < 1.0:
+                variant_pill += f' <span class="badge VARIANT">Squash {squash_percent}</span>'
+            if height_ratio < 1.0:
+                variant_pill += f' <span class="badge UNMAPPED">Height {height_percent} · Review</span>'
+            if limit_exceeded:
+                variant_pill += ' <span class="badge OVER_LIMIT_PROPOSAL">OVER_LIMIT_PROPOSAL</span>'
+
+            output_exists = bool(out_path and out_path.is_file())
+            ref_candidates = [src_en_path]
+            for field in ("reference_path", "active_en_path"):
+                raw = item.get(field)
+                if raw:
+                    ref_candidates.append(Path(raw))
+            reference_path = next(
+                (
+                    candidate for candidate in ref_candidates
+                    if candidate is not None and candidate.is_file()
+                    and (not output_exists or candidate.resolve() != out_path.resolve())
+                ),
+                None,
+            )
+
+            reference_html = ""
+            if reference_path is not None:
+                reference_src = (
+                    encode_png_data_uri(reference_path)
+                    if embed_images else _rel_url(reference_path, reports_dir)
+                )
+                if reference_src:
+                    reference_label = html.escape(str(item.get("en_source_label") or "EN Reference"))
+                    reference_dims = html.escape(str(item.get("en_dimensions") or "—"))
+                    reference_actions = caption_actions(
+                        item.get("source_en_local_path") or src_en_path,
+                        item.get("source_en_repo_url"),
+                    )
+                    reference_html = (
+                        f'<figure><figcaption>{reference_actions}<span>EN Reference — {reference_label} ({reference_dims})</span></figcaption>'
+                        f'<div class="checker serif-checker"><img loading="lazy" src="{html.escape(reference_src)}" alt="EN reference"></div></figure>'
+                    )
+
+            staged_html = ""
+            if output_exists:
+                output_src = (
+                    encode_png_data_uri(out_path)
+                    if embed_images else _rel_url(out_path, reports_dir)
+                )
+                if output_src:
+                    metrics_suffix = f" · Squash {squash_percent} · Resize {resize_percent}"
+                    output_actions = caption_actions(
+                        item.get("output_local_path") or out_path,
+                        item.get("output_repo_url"),
+                    )
+                    if draft_rendered:
+                        staged_caption = f"Draft Rendered ({html.escape(jp_dims)}){metrics_suffix}"
+                    else:
+                        action_label = {
+                            "TWO_LINE_UNWRAPPED": "Unwrapped 1-Line",
+                            "WIDTH_SQUEEZE": "Squeezed",
+                            "SQUEEZE": "Squeezed",
+                            "EDGE_CLEANED": "Edge Cleaned",
+                            "ENLARGED": "Enlarged",
+                            "RESIZED": "Resized",
+                            "OVER_LIMIT_PROPOSAL": "Over-limit Proposal",
+                            "PAD": "Lossless Pad",
+                            "REFRAME": "Lossless Reframe",
+                            "EXACT": "Exact",
+                        }.get(action, "Staged")
+                        staged_caption = f"Staged Output — {action_label} ({html.escape(jp_dims)}){metrics_suffix}"
+                    staged_html = (
+                        f'<figure><figcaption>{output_actions}<span>{staged_caption}</span></figcaption>'
+                        f'<div class="checker serif-checker"><img loading="lazy" src="{html.escape(output_src)}" alt="Staged output"></div></figure>'
+                    )
+
+            jp_actions = caption_actions(
+                item.get("jp_local_path") or jp_path,
+                item.get("jp_repo_url"),
+            )
+            jp_caption = f"JP Datamine ({html.escape(jp_dims)})"
+            compare_images_html = (
+                f'<figure><figcaption>{jp_actions}<span>{jp_caption}</span></figcaption>'
+                f'<div class="{checker_cls}">{jp_img_html}</div></figure>'
+                + reference_html + staged_html
+            )
+
+            diagnosis = "" if bucket == "EXISTING" else str(item.get("problem") or mapping_status or "")
+            proposal = str(item.get("proposal") or "")
+            if output_exists and action in {"TWO_LINE_UNWRAPPED", "WIDTH_SQUEEZE", "SQUEEZE", "EDGE_CLEANED"}:
+                reason_line = {
+                    "TWO_LINE_UNWRAPPED": "Separated two-line artwork staged as a single line for review.",
+                    "WIDTH_SQUEEZE": "Width-only squeeze staged for review.",
+                    "SQUEEZE": "Width-only squeeze staged for review.",
+                    "EDGE_CLEANED": "Edge cleanup staged for review.",
+                }.get(action, "Transformed EN artwork staged for review.")
+            elif diagnosis or proposal:
+                reason_line = " — ".join(part for part in (
+                    diagnosis.replace("_", " ").title() if diagnosis else "",
+                    proposal,
+                ) if part)
+            else:
+                reason_line = reason
+
+            technical_rows = (
+                ("EN Source / Reference", str(item.get("en_source_label") or "No EN asset")),
+                ("Folder", folder_name or "—"),
+                ("VA", voice_en or "—"),
+                ("Active in Patch", str(item.get("active_en_path") or "Not installed in an organized patch folder")),
+                ("Source Path", str(src_en_path or "—")),
+                ("Reference Path", str(item.get("reference_path") or "—")),
+                ("Raw ink bounds", raw_box or "—"),
+                ("Visible ink bounds", visible or "—"),
+                ("Ink dimensions raw / visible", f"{ink_size(raw_box)} / {ink_size(visible)}"),
+                ("Squash", squash_percent),
+                ("Resize", resize_percent),
+                ("Height ratio", height_percent),
+                ("Limit exceeded", "True — OVER_LIMIT_PROPOSAL" if limit_exceeded else "False"),
+                ("Problem / Diagnosis", diagnosis or "—"),
+                ("Proposal / Next Step", proposal or reason or "—"),
+            )
+            details_rows = "".join(
+                f'<div><strong>{html.escape(label)}:</strong> <code>{html.escape(value)}</code></div>'
+                for label, value in technical_rows
+            )
+            serif_details_html = (
+                '<details class="serif-technical"><summary>ⓘ Technical details</summary>'
+                f'<div class="technical-grid">{details_rows}</div></details>'
+            )
+
+            if bucket not in {"EXISTING", "EXACT_MATCH"}:
+                attrs = (
+                    f'data-filename="{html.escape(str(item.get("filename", "")), quote=True)}" '
+                    f'data-unit="{html.escape(unit_id_str, quote=True)}" '
+                    f'data-variant="{html.escape(variant, quote=True)}"'
+                )
+                composer = (
+                    f'<div class="serif-composer" {attrs}>'
+                    f'<label>EN Serif <input class="serif-en" aria-label="EN Serif" value="{html.escape(target_text_en, quote=True)}"></label>'
+                    f'<label>JP (optional) <input class="serif-jp" aria-label="JP transcription" value="{html.escape(source_text_jp, quote=True)}"></label>'
+                    '</div>'
+                )
+                transformed_output = output_exists and action in {
+                    "TWO_LINE_UNWRAPPED", "WIDTH_SQUEEZE", "SQUEEZE", "EDGE_CLEANED"
+                }
+                if transformed_output:
+                    serif_lines_html = (
+                        '<details class="serif-override"><summary>Override EN text…</summary>'
+                        f'{composer}</details>'
+                    )
+                else:
+                    serif_lines_html = composer
+        else:
+            compare_images_html = (
+                f'<figure><figcaption>JP Datamine</figcaption><div class="{checker_cls}">{jp_img_html}</div></figure>'
+                f'<figure><figcaption>{html.escape(en_label)}</figcaption><div class="{checker_cls}">{en_img_html}</div></figure>'
+                f'{comparison}'
+            )
+
+        id_display = unit_id_str if is_serif else texture_id
+        compare_cls = "compare serif-compare" if is_serif else "compare"
+        checker_cls = "checker serif-checker" if is_serif else "checker"
+        meta_html = (
+            ""
+            if is_serif
+            else f'<div class="meta">Folder: <code>{html.escape(folder_name)}</code> | '
+                 f'Style: <code class="style-{html.escape(target_style)}">{html.escape(target_style)}</code> | '
+                 f'{size_html}{pad_badge}{va_badge}</div>'
+        )
+
+        cards_html.append(
+            f"""
+            <article class="card" data-two="{int(two)}" data-mismatch="{int(mismatch)}" data-squeezed="{int(scale < 1)}" data-limit="{'1' if limit_exceeded else '0'}" data-bucket="{html.escape(bucket)}" data-padded="{'1' if padded else '0'}" data-draft="{'1' if draft_rendered else '0'}" data-unmapped="{'1' if is_unmapped else '0'}" data-search="{html.escape(search_text)}">
+              <header>
+                <span class="badge {html.escape(bucket)}">{html.escape("NONE" if not is_serif and bucket == "SPECIAL_STYLE_REVIEW" else bucket)}</span>
+                {variant_pill}
+                {unmapped_pill}
+                <strong>{html.escape(id_display)}</strong> &mdash; {html.escape(title_text)}
+              </header>
+              {meta_html}
+              {serif_lines_html}
+              <div class="{compare_cls}">
+                {compare_images_html}
+              </div>
+              {serif_details_html}
+              <p class="reason">{html.escape(reason_line)}</p>
+            </article>
+            """
+        )
+
+    mode_badge = "Self-Contained Base64 HTML" if embed_images else "Lightweight Relative-Path HTML"
+    schema_pill = f" | DB Schema: <code>{html.escape(schema_label)}</code>" if schema_label else ""
+
