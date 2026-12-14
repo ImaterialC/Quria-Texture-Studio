@@ -60,6 +60,10 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
 
     _apply_source_override(config.sources.master_db, getattr(args, "master_db", None))
     _apply_source_override(config.sources.jp_textures, getattr(args, "jp_dir", None))
+    if getattr(args, "global_datamine_root", None) is not None:
+        config.sources.global_datamine_root = args.global_datamine_root
+    if getattr(args, "reference_mode", None):
+        config.options.reference_mode = args.reference_mode
     _apply_source_override(config.sources.name_dictionary, getattr(args, "name_dict", None))
     _apply_source_override(config.sources.va_dictionary, getattr(args, "va_dict", None))
     _apply_source_override(config.sources.unit_names_fallback, getattr(args, "unit_names", None))
@@ -73,15 +77,9 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
     if getattr(args, "font", None):
         config.sources.font_path = str(args.font)
     if getattr(args, "active_en_dir", None):
-        if config.active_module == "serif":
-            config.outputs.serif_active_en_dir = str(args.active_en_dir)
-        else:
-            config.outputs.active_en_dir = str(args.active_en_dir)
+        config.outputs.active_en_dir = str(args.active_en_dir)
     if getattr(args, "work_dir", None):
-        if config.active_module == "serif":
-            config.outputs.serif_work_dir = str(args.work_dir)
-        else:
-            config.outputs.work_dir = str(args.work_dir)
+        config.outputs.work_dir = str(args.work_dir)
     if getattr(args, "global_subdir", None):
         config.outputs.global_subdir = str(args.global_subdir)
     if getattr(args, "recolor_subdir", None):
@@ -104,6 +102,7 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
     if embed_flag is not None:
         config.options.embed_gallery_images = bool(embed_flag)
 
+    config.normalize_shared_roots()
     return config
 
 
@@ -133,24 +132,26 @@ def build_cli_command(
             parts.extend(["--jp-dir", config.sources.jp_textures.local_path])
         elif config.sources.jp_textures.cdn_url:
             parts.extend(["--jp-dir", config.sources.jp_textures.cdn_url])
-        en_val = (config.outputs.serif_active_en_dir or config.outputs.active_en_dir) if is_serif else config.outputs.active_en_dir
+        en_val = config.outputs.active_en_dir
         if en_val:
             parts.extend(["--active-en-dir", en_val])
-        work_val = (config.outputs.serif_work_dir or str(config.work_path_for("serif"))) if is_serif else config.outputs.work_dir
+        work_val = config.outputs.work_dir
         if work_val:
             parts.extend(["--work-dir", work_val])
 
+    if config.sources.global_datamine_root:
+        parts.extend(["--global-datamine-root", config.sources.global_datamine_root])
     if subcommand == "run":
-        if not is_serif:
-            if apply_stage:
-                parts.append("--apply")
-            if recolor:
-                parts.append("--recolor")
+        parts.extend(["--reference-mode", config.options.reference_mode])
+        if apply_stage and not is_serif:
+            parts.append("--apply")
+        if recolor and not is_serif:
+            parts.append("--recolor")
         if render_drafts is True:
             parts.append("--render-drafts")
         elif render_drafts is False:
             parts.append("--no-render-drafts")
-        if not is_serif and not config.options.pad_canvas:
+        if not config.options.pad_canvas:
             parts.append("--no-pad-canvas")
         if not is_serif and config.options.strict_palette:
             parts.append("--strict-palette")
@@ -170,8 +171,10 @@ def _add_common_source_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", type=Path, default=None, help="Path to config.json.")
     parser.add_argument("--module", type=str, default=None, help="Texture module to run (name | serif).")
     parser.add_argument("--master-db", type=str, default=None, help="Override master.db local path or CDN URL.")
-    parser.add_argument("--jp-dir", type=str, default=None, help="Override JP textures local folder or CDN zip URL.")
-    parser.add_argument("--active-en-dir", type=str, default=None, help="Override active EN textures root folder.")
+    parser.add_argument("--jp-dir", type=str, default=None, help="Shared datamine root (e.g. D:/CDN), legacy module folder or CDN zip URL.")
+    parser.add_argument("--global-datamine-root", type=str, default=None, help="Read-only original Global EN datamine unit or Name folder; empty uses repository Global fallback.")
+    parser.add_argument("--reference-mode", choices=("auto", "reference", "incremental"), default=None, help="Auto audits existing IDs when Global source is configured; reference audits all; incremental skips installed IDs.")
+    parser.add_argument("--active-en-dir", type=str, default=None, help="Translation repository root (e.g. D:/PriconneRe-TL), or legacy module folder.")
     parser.add_argument("--work-dir", type=str, default=None, help="Override staging & reports work folder.")
     parser.add_argument("--name-dict", type=str, default=None, help="Override 1_Names.txt local path or CDN URL.")
     parser.add_argument("--va-dict", type=str, default=None, help="Override 2_Voice Actress.txt local path or CDN URL.")
@@ -218,7 +221,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Stage 2D LUT Pink <-> Golden recolors in work_dir/Needs_Review_Recolored/ (also enables drafts unless --no-render-drafts).",
     )
-    run_p.add_argument("--render-drafts", action="store_true", help="Render Round 6A two-line drafts into work_dir/reports/Draft_Rendered/.")
+    run_p.add_argument("--render-drafts", action="store_true", help="Render Name or single-line Serif drafts into work_dir/reports/Draft_Rendered/.")
     run_p.add_argument("--no-render-drafts", action="store_true", help="Disable draft rendering even when --recolor is passed.")
     run_p.add_argument("--no-pad-canvas", action="store_true", help="Disable 256x128 -> 512x128 transparent canvas padding.")
     run_p.add_argument("--strict-palette", action="store_true", help="Route JP palette/rarity mismatches to SPECIAL_STYLE_REVIEW.")
@@ -253,6 +256,17 @@ def build_parser() -> argparse.ArgumentParser:
     promo_p.add_argument("--apply", action="store_true", help="Execute file copies/moves (dry-run by default).")
     promo_p.add_argument("--no-fan-out", action="store_true", help="Do not clone promoted masters to matching alts.")
     promo_p.add_argument("--move", action="store_true", help="Move approved files out of staging instead of copying.")
+
+    # qc: explicitly render existing official assets for same-ID visual tempering
+    qc_p = sub.add_parser(
+        "qc", help="Generate independent official-vs-Quria Name/VA candidates and portable QC HTML."
+    )
+    _add_common_source_flags(qc_p)
+    qc_p.add_argument("--ids", type=str, default="", help="Optional comma-separated texture IDs (blank = all).")
+    qc_p.add_argument(
+        "--no-embed-images", action="store_true",
+        help="Use relative PNG paths in QC HTML instead of portable Base64 images.",
+    )
 
     # gui
     gui_p = sub.add_parser("gui", help="Launch the PySide6 desktop GUI studio.")
@@ -294,6 +308,32 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     allow_network = not getattr(args, "offline", False)
 
+    if args.command == "qc":
+        if module.module_id != "name":
+            print("[quria] QC is currently available for the Name module only.", file=sys.stderr)
+            return 2
+        try:
+            from quria.modules.name.qc import build_name_qc
+
+            raw_ids = (args.ids or "").strip()
+            ids = {int(part.strip()) for part in raw_ids.split(",")} if raw_ids else None
+            if ids is not None and (not ids or any(item <= 0 for item in ids)):
+                raise ValueError("--ids must contain positive numeric texture IDs")
+            res = build_name_qc(
+                config,
+                module._resolve_inputs(config, allow_network=allow_network, require_jp=False),
+                texture_ids=ids,
+                embed_images=not args.no_embed_images,
+            )
+        except (ValueError, FileNotFoundError, RuntimeError) as err:
+            print(f"[quria] Name QC failed: {err}", file=sys.stderr)
+            return 2
+        print(f"[quria] Name QC: {res['rendered']}/{res['total']} candidates rendered")
+        print(f"[quria] QC HTML: {res['gallery']}")
+        print(f"[quria] QC manifest: {res['manifest']}")
+        print("[quria] Active official assets unchanged; choices are proposals only.")
+        return 0
+
     if args.command == "run":
         report = module.preflight(config)
         if not report.ok:
@@ -330,7 +370,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if len(res.decisions) == 0 and res.calibration_summary:
             print(f"  ! {res.calibration_summary}")
         buckets_to_show = (
-            (BUCKET_EXISTING, BUCKET_MISSING_MASTER, BUCKET_UNMAPPED_TEXT, BUCKET_SPECIAL_STYLE)
+            (BUCKET_EXISTING, BUCKET_EXACT_MATCH, BUCKET_MISSING_MASTER, BUCKET_UNMAPPED_TEXT, BUCKET_SPECIAL_STYLE)
             if module.module_id == "serif"
             else (
                 BUCKET_EXISTING,
@@ -342,6 +382,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         for bucket in buckets_to_show:
             print(f"  - {bucket:22s}: {counts[bucket]}")
+        if module.module_id == "serif":
+            print(f"  - Dimension Audit      : {res.reports['dimension_audit']}")
+            print(f"  - {res.calibration_summary}")
         if res.unmapped_count > 0:
             if module.module_id == "serif":
                 print(

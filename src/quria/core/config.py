@@ -6,9 +6,12 @@ import importlib.resources as importlib_resources
 import json
 import os
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional
+
+from quria.core.name_paths import NAME_RE, SERIF_RE, name_root_issue
+from quria.core.module_paths import datamine_root, translation_repo_root, resolve_en_module, resolve_jp_module
 
 
 PREFER_MODES = ("local_then_cdn", "cdn_then_local", "local_only", "cdn_only")
@@ -41,6 +44,7 @@ class SourcesConfig:
 
     master_db: SourceSpec = field(default_factory=SourceSpec)
     jp_textures: SourceSpec = field(default_factory=SourceSpec)
+    global_datamine_root: str = ""
     name_dictionary: SourceSpec = field(default_factory=SourceSpec)
     va_dictionary: SourceSpec = field(default_factory=SourceSpec)
     unit_names_fallback: SourceSpec = field(default_factory=SourceSpec)
@@ -61,8 +65,6 @@ class OutputsConfig:
     reimage_subdir: str = "Re_Image"
     manual_subdir: str = "Manual"
     work_dir: str = "_work/quria_name"
-    serif_active_en_dir: str = ""
-    serif_work_dir: str = ""
 
 
 @dataclass
@@ -71,6 +73,7 @@ class PipelineOptions:
 
     pad_canvas: bool = True
     strict_palette: bool = False
+    reference_mode: str = "auto"  # auto | incremental | reference
     include_excluded_dirs: bool = False
     embed_gallery_images: bool = True
     excluded_draft_ids: list[int] = field(default_factory=lambda: [1185])
@@ -103,35 +106,75 @@ class QuriaConfig:
         path = Path(cleaned).expanduser()
         return path.resolve() if path.is_absolute() else (self.base_dir / path).resolve()
 
+    def normalize_shared_roots(self) -> None:
+        """Migrate only recognized legacy canonical paths; do not write the config file."""
+        for obj, attr, normalize in (
+            (self.sources.jp_textures, "local_path", datamine_root),
+            (self.outputs, "active_en_dir", translation_repo_root),
+        ):
+            raw = getattr(obj, attr)
+            path = self.resolve_path(raw)
+            if path is not None and normalize(path) != path:
+                root = normalize(path)
+                try:
+                    relative = root.relative_to(self.base_dir).as_posix()
+                except ValueError:
+                    relative = str(root)
+                setattr(obj, attr, relative if not Path(raw).is_absolute() else str(root))
+
+    def jp_source_for(self, module_id: str) -> SourceSpec:
+        spec = self.sources.jp_textures
+        local = spec.resolved_local_path(self.base_dir)
+        if local is None:
+            return replace(spec)
+        return replace(spec, local_path=str(resolve_jp_module(local, module_id)))
+
+    @property
+    def global_name_reference_path(self) -> Optional[Path]:
+        """Resolve an original EN unit root or standalone Name folder."""
+        root = self.resolve_path(self.sources.global_datamine_root)
+        if root is None:
+            return None
+        if (root / "name").is_dir():
+            return root / "name"
+        if (root / "a" / "unit").is_dir():
+            return root / "a" / "unit" / "name"
+        return root
+
+    @property
+    def global_serif_reference_path(self) -> Optional[Path]:
+        root = self.resolve_path(self.sources.global_datamine_root)
+        if root is None:
+            return None
+        for sub in ("serif", "a/unit/serif"):
+            if (root / sub).is_dir():
+                return root / sub
+        return root if root.name.casefold() == "serif" else root / "serif"
+
+    @property
+    def reference_audit(self) -> bool:
+        mode = self.options.reference_mode
+        return mode == "reference" or (mode == "auto" and bool(self.sources.global_datamine_root.strip()))
+
     @property
     def active_en_path(self) -> Optional[Path]:
         return self.active_en_path_for(self.active_module)
 
     def active_en_path_for(self, module_id: str) -> Optional[Path]:
-        key = (module_id or "name").strip().lower()
-        if key == "serif" and (self.outputs.serif_active_en_dir or "").strip():
-            return self.resolve_path(self.outputs.serif_active_en_dir)
-        return self.resolve_path(self.outputs.active_en_dir)
+        root = self.resolve_path(self.outputs.active_en_dir)
+        return resolve_en_module(root, module_id).resolve() if root is not None else None
 
     @property
     def work_path(self) -> Path:
         return self.work_path_for(self.active_module)
 
     def work_path_for(self, module_id: str) -> Path:
-        key = (module_id or "name").strip().lower()
-        if key == "serif":
-            if (self.outputs.serif_work_dir or "").strip():
-                resolved_serif = self.resolve_path(self.outputs.serif_work_dir)
-                if resolved_serif is not None:
-                    return resolved_serif
-            name_work = self.resolve_path(self.outputs.work_dir)
-            if name_work is not None:
-                if name_work.name.casefold() == "quria_name":
-                    return (name_work.parent / "quria_serif").resolve()
-                return (name_work.parent / f"{name_work.name}_serif").resolve()
-            return (self.base_dir / "_work/quria_serif").resolve()
-        resolved = self.resolve_path(self.outputs.work_dir)
-        return resolved if resolved is not None else (self.base_dir / "_work/quria_name").resolve()
+        # Preserve the existing Name staging path; Serif always has a distinct sibling.
+        name_work = self.resolve_path(self.outputs.work_dir) or (self.base_dir / "_work/quria_name").resolve()
+        if module_id.strip().lower() == "serif":
+            leaf = "quria_serif" if name_work.name.casefold() == "quria_name" else f"{name_work.name}_serif"
+            return (name_work.parent / leaf).resolve()
+        return name_work
 
     @property
     def name_overrides_path(self) -> Optional[Path]:
@@ -217,6 +260,7 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
     sources = SourcesConfig(
         master_db=_parse_source_spec(src_raw.get("master_db")),
         jp_textures=_parse_source_spec(src_raw.get("jp_textures")),
+        global_datamine_root=str(src_raw.get("global_datamine_root", "") or ""),
         name_dictionary=_parse_source_spec(src_raw.get("name_dictionary")),
         va_dictionary=_parse_source_spec(src_raw.get("va_dictionary")),
         unit_names_fallback=_parse_source_spec(src_raw.get("unit_names_fallback")),
@@ -234,8 +278,6 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
         reimage_subdir=str(out_raw.get("reimage_subdir", "Re_Image") or "Re_Image"),
         manual_subdir=str(out_raw.get("manual_subdir", "Manual") or "Manual"),
         work_dir=str(out_raw.get("work_dir", "_work/quria_name") or "_work/quria_name"),
-        serif_active_en_dir=str(out_raw.get("serif_active_en_dir", "") or ""),
-        serif_work_dir=str(out_raw.get("serif_work_dir", "") or ""),
     )
 
     raw_excl_ids = opt_raw.get("excluded_draft_ids", [1185])
@@ -246,13 +288,14 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
     options = PipelineOptions(
         pad_canvas=bool(opt_raw.get("pad_canvas", True)),
         strict_palette=bool(opt_raw.get("strict_palette", False)),
+        reference_mode=str(opt_raw.get("reference_mode", "auto") or "auto"),
         include_excluded_dirs=bool(opt_raw.get("include_excluded_dirs", False)),
         embed_gallery_images=bool(opt_raw.get("embed_gallery_images", True)),
         excluded_draft_ids=excl_ids,
         excluded_release_dirs=excl_dirs,
     )
 
-    return QuriaConfig(
+    config = QuriaConfig(
         schema_version=int(data.get("schema_version", 1)),
         active_module=str(data.get("active_module", "name") or "name").strip().lower(),
         sources=sources,
@@ -260,6 +303,8 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
         options=options,
         config_path=config_path.resolve() if config_path is not None else None,
     )
+    config.normalize_shared_roots()
+    return config
 
 
 def load_config(path: Optional[Path] = None) -> QuriaConfig:
@@ -448,16 +493,49 @@ def check_jp_texture_matches(
 
 def run_preflight(config: QuriaConfig, *, module_id: Optional[str] = None) -> PreflightReport:
     """Validate all configured sources, outputs, and protected folders without crashing."""
-    eff_module = (module_id or config.active_module or "name").strip().lower()
     base_dir = config.base_dir
+    module = module_id or config.active_module
+    jp_source = config.jp_source_for(module)
     items: list[PreflightItem] = [
         _check_source_item("master_db", "Master DB (SQLite)", config.sources.master_db, base_dir, expect_dir=False, required=True),
-        _check_source_item("jp_textures", "JP Source Textures", config.sources.jp_textures, base_dir, expect_dir=True, required=True),
+        _check_source_item("jp_textures", "JP Datamine Source", jp_source, base_dir, expect_dir=True, required=True),
         _check_source_item("name_dictionary", "Name Dictionary (1_Names.txt)", config.sources.name_dictionary, base_dir, expect_dir=False, required=False),
         _check_source_item("va_dictionary", "VA Dictionary (2_Voice Actress.txt)", config.sources.va_dictionary, base_dir, expect_dir=False, required=False),
         _check_source_item("unit_names_fallback", "Unit Names Fallback (unit_names.txt)", config.sources.unit_names_fallback, base_dir, expect_dir=False, required=False),
     ]
 
+    if items[1].status == "OK":
+        jp_root = Path(items[1].path_or_url)
+        pattern = NAME_RE if module == "name" else SERIF_RE
+        if not any(pattern.fullmatch(p.name) and p.is_file() for p in jp_root.rglob("*")):
+            items[1] = PreflightItem(
+                "jp_textures", "JP Datamine Source", "MISSING",
+                f"No chara_{module}_*.png found in resolved module folder {jp_root}.",
+                str(jp_root), required=True,
+            )
+
+    if module == "serif":
+        root = config.global_serif_reference_path
+        external = root and root.is_dir() and any(SERIF_RE.fullmatch(p.name) for p in root.rglob("*.png"))
+        items.append(PreflightItem(
+            "global_datamine_root", "Original Global Datamine", "OK" if external else "WARNING",
+            f"External Serif: {root}. Fill missing variants from Global/ then Crunchyroll/."
+            if external else "Using repository Global/ then Crunchyroll/ per variant.",
+            str(root or ""), required=False,
+        ))
+    if module == "name":
+        root = config.global_name_reference_path
+        has_name = root is not None and root.is_dir() and any(
+            p.is_file() and NAME_RE.fullmatch(p.name) for p in root.rglob("*")
+        )
+        items.append(PreflightItem(
+            "global_datamine_root", "Original Global Datamine",
+            "OK" if has_name else "WARNING",
+            f"External original Name reference: {root}" if has_name else
+            f"No external Name assets in {root or '(not configured)'}; using repository Global/ fallback "
+            "(legacy Crunchyroll/ only if Global/ is empty).",
+            str(root or ""), required=False,
+        ))
     ovr = config.name_overrides_path
     if ovr is not None and ovr.is_file():
         items.append(PreflightItem("name_overrides", "Name Overrides JSON", "OK", f"Loaded ({ovr})", str(ovr), required=False))
@@ -480,7 +558,7 @@ def run_preflight(config: QuriaConfig, *, module_id: Optional[str] = None) -> Pr
         else:
             items.append(PreflightItem("font_path", "Draft Font Override", "WARNING", f"Configured font missing: {font}", str(font), required=False))
 
-    en_dir = config.active_en_path_for(eff_module)
+    en_dir = config.active_en_path_for(module)
     if en_dir is None:
         items.append(
             PreflightItem(
@@ -504,7 +582,11 @@ def run_preflight(config: QuriaConfig, *, module_id: Optional[str] = None) -> Pr
             )
         )
     else:
-        items.append(PreflightItem("active_en_dir", "Active EN Textures Dir", "OK", f"Ready ({en_dir})", str(en_dir), required=True))
+        issue = name_root_issue(en_dir, (config.outputs.global_subdir, config.outputs.manual_subdir,
+                                        config.outputs.recolor_subdir, config.outputs.reimage_subdir)) if module == "name" else ""
+        items.append(PreflightItem("active_en_dir", "Active EN Textures Dir",
+                                   "MISSING" if issue else "OK", issue or f"Ready ({en_dir})",
+                                   str(en_dir), required=True))
         global_dir = en_dir / config.outputs.global_subdir
         manual_dir = en_dir / config.outputs.manual_subdir
         crunchy_dir = en_dir / "Crunchyroll"
@@ -533,14 +615,13 @@ def run_preflight(config: QuriaConfig, *, module_id: Optional[str] = None) -> Pr
             )
         )
 
-    eff_work = config.work_path_for(eff_module)
     items.append(
         PreflightItem(
             "work_dir",
             "Staging & Reports Work Dir",
             "OK",
-            f"Will write staging/reports to {eff_work}",
-            str(eff_work),
+            f"Will write staging/reports to {config.work_path_for(module)}",
+            str(config.work_path_for(module)),
             required=False,
         )
     )

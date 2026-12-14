@@ -25,13 +25,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from quria import APP_BRANDING
-from quria.core.config import (
-    PreflightReport,
-    QuriaConfig,
-    check_jp_texture_matches,
-    discover_jp_textures,
-    run_preflight,
-)
+from quria.core.config import PreflightReport, QuriaConfig, run_preflight
 from quria.core.database import (
     DatabaseSchemaInfo,
     STYLE_GOLDEN,
@@ -42,6 +36,8 @@ from quria.core.database import (
     load_master_db,
 )
 from quria.core.fetcher import AssetFetcher
+from quria.core.name_paths import name_root_issue, require_name_textures
+from quria.core.module_paths import resolve_jp_module
 from quria.core.gallery import build_previews_from_manifest, render_gallery_html
 from quria.core.guards import ProtectedFolderGuard, ProtectedPathError, ensure_safe_subdirs, sha256_file
 from quria.core.name_resolver import (
@@ -75,12 +71,13 @@ from quria.core.recolor import (
 from quria.core.typography import render_draft_png, resolve_draft_font
 from quria.core.validator import ValidationSummary, validate_name_run
 from quria.modules.name.assets import (
-    CHARA_NAME_RE,
     build_template_index,
     filter_voice_compatible_templates,
     parse_texture_id,
     pick_best_template,
     scan_en_name_tree,
+    select_global_references,
+    assert_reference_isolated,
 )
 from quria.modules.name.identity import format_draft_display_name, make_identity_resolver
 
@@ -126,13 +123,14 @@ def _write_reports(
         "jp_dimensions",
         "jp_palette",
         "jp_sha256",
-        "jp_path",
         "identical_jp_ids",
         "mapping_status",
         "name_source",
         "unmapped_tokens",
         "profile_status",
         "source_en_path",
+        "active_en_path",
+        "reference_origin",
         "source_en_style",
         "source_en_voice_jp",
         "output_path",
@@ -166,13 +164,14 @@ def _write_reports(
                     "jp_dimensions": dec.jp_dimensions,
                     "jp_palette": dec.jp_palette,
                     "jp_sha256": dec.jp_sha256,
-                    "jp_path": str(dec.jp_path),
                     "identical_jp_ids": ";".join(siblings),
                     "mapping_status": dec.mapping_status,
                     "name_source": dec.name_source,
                     "unmapped_tokens": ";".join(dec.unmapped_tokens),
                     "profile_status": dec.profile_status,
                     "source_en_path": str(dec.source_en_path) if dec.source_en_path else "",
+                    "active_en_path": str(dec.active_en_path) if dec.active_en_path else "",
+                    "reference_origin": dec.reference_origin,
                     "source_en_style": dec.source_en_style,
                     "source_en_voice_jp": dec.source_en_voice_jp,
                     "output_path": str(dec.output_path) if dec.output_path else "",
@@ -303,6 +302,8 @@ def _write_reports(
         f"- Detected DB Schema: `{schema_info.schema_kind}`",
         f"- Pillow available: `{PIL_AVAILABLE}`",
         f"- Total JP datamined textures scanned: **{len(decisions)}**",
+        f"- Active EN already installed: **{sum(d.active_en_path is not None for d in decisions)}**",
+        f"- Reference provenance: **{', '.join(sorted({d.reference_origin for d in decisions if d.reference_origin})) or 'none'}**",
         (
             f"- Recolor 2D `(V, S)` LUT (`{calibration.v_bins}x{calibration.s_bins}`): "
             f"**{calibration.aligned_pair_count}/{calibration.pair_count}** pixel-aligned `Global/` pairs "
@@ -368,6 +369,8 @@ def _write_reports(
             "jp_path": str(d.jp_path),
             "output_path": str(d.output_path) if d.output_path else "",
             "source_en_path": str(d.source_en_path) if d.source_en_path else "",
+            "active_en_path": str(d.active_en_path) if d.active_en_path else "",
+            "reference_origin": d.reference_origin,
         }
         for d in decisions
     ]
@@ -400,19 +403,16 @@ class NameTextureModule(TextureModule):
     filename_pattern = r"^chara_name_(\d+)\.png$"
 
     def preflight(self, config: QuriaConfig) -> PreflightReport:
-        base_report = run_preflight(config, module_id="name")
-        items = list(base_report.items)
-        local_jp = config.sources.jp_textures.resolved_local_path(config.base_dir)
-        match_item = check_jp_texture_matches(local_jp, CHARA_NAME_RE, "Name")
-        if match_item is not None:
-            items.append(match_item)
-        return PreflightReport(items=tuple(items))
+        return run_preflight(config, module_id="name")
 
     def _resolve_inputs(
         self,
         config: QuriaConfig,
         allow_network: bool = True,
+        *,
+        require_jp: bool = True,
     ) -> dict[str, Optional[Path]]:
+        assert_reference_isolated(config)
         work_dir = config.work_path_for("name")
         fetcher = AssetFetcher(cache_dir=work_dir / "cache")
         base_dir = config.base_dir
@@ -421,8 +421,8 @@ class NameTextureModule(TextureModule):
             config.sources.master_db, base_dir, "master.db", required=True, allow_network=allow_network
         )
         jp_res = fetcher.resolve_directory(
-            config.sources.jp_textures, base_dir, "jp_name_textures", required=True, allow_network=allow_network
-        )
+            config.jp_source_for("name"), base_dir, "jp_name_textures", required=True, allow_network=allow_network
+        ) if require_jp else None
         names_res = fetcher.resolve_file(
             config.sources.name_dictionary, base_dir, "1_Names.txt", required=False, allow_network=allow_network
         )
@@ -432,10 +432,10 @@ class NameTextureModule(TextureModule):
         unit_fb_res = fetcher.resolve_file(
             config.sources.unit_names_fallback, base_dir, "unit_names.txt", required=False, allow_network=allow_network
         )
-        assert db_res is not None and jp_res is not None
+        assert db_res is not None and (jp_res is not None or not require_jp)
         return {
             "master_db": db_res.path,
-            "jp_dir": jp_res.path,
+            "jp_dir": resolve_jp_module(jp_res.path, "name") if jp_res else None,
             "name_dict": names_res.path if names_res else None,
             "va_dict": va_res.path if va_res else None,
             "unit_names": unit_fb_res.path if unit_fb_res else None,
@@ -475,6 +475,11 @@ class NameTextureModule(TextureModule):
         jp_dir = resolved["jp_dir"]
         assert master_db is not None and jp_dir is not None
 
+        issue = name_root_issue(en_dir, (out_cfg.global_subdir, out_cfg.manual_subdir, out_cfg.recolor_subdir, out_cfg.reimage_subdir))
+        if issue:
+            raise ValueError(issue)
+        jp_files = sorted(require_name_textures(jp_dir).items())
+
         work_dir = config.work_path_for("name")
         reports_dir = work_dir / "reports"
         staged_exact_root = work_dir / "Staged_Exact_Match"
@@ -507,9 +512,9 @@ class NameTextureModule(TextureModule):
         # Clean staging/report directories inside work_dir (NEVER touching active_en_dir)
         for p in (staged_exact_root, recolor_root, missing_masters_root, draft_root):
             guard.assert_run_writable(p)
-        if apply_stage:
+        if apply_stage or config.reference_audit:
             _clean_directory(staged_exact_root)
-        if recolor:
+        if recolor or config.reference_audit:
             _clean_directory(recolor_root)
         _clean_directory(missing_masters_root)
         _clean_directory(draft_root)
@@ -538,16 +543,12 @@ class NameTextureModule(TextureModule):
             preferred_folder_map=preferred_folder_map,
             identity_fn=identity_fn,
         )
-        templates_by_char = build_template_index(active_by_id, db_records)
+        reference_by_id, reference_origin = select_global_references(config, active_by_id)
+        # Use original Global (or repository Global fallback) rather than generated/manual assets.
+        use_global_only = True
+        templates_by_char = build_template_index(reference_by_id, db_records, observed_palette=True)
         calibration = calibrate_recolor_profile(templates_by_char)
         va_map = load_va_translation_map(resolved["va_dict"])
-
-        jp_files: list[tuple[int, Path]] = []
-        for path in discover_jp_textures(jp_dir, CHARA_NAME_RE):
-            tex_id = parse_texture_id(path.name)
-            if tex_id is not None:
-                jp_files.append((tex_id, path))
-        jp_files.sort(key=lambda item: item[0])
 
         jp_hash_groups: dict[str, list[int]] = defaultdict(list)
         jp_meta_cache: dict[int, tuple[int, int, str, str]] = {}
@@ -594,7 +595,7 @@ class NameTextureModule(TextureModule):
             voice_en = translate_va_name(voice_jp, va_map)
 
             existing_assets = active_by_id.get(tex_id, [])
-            if existing_assets:
+            if existing_assets and not config.reference_audit:
                 decisions.append(
                     TriageDecision(
                         texture_id=tex_id,
@@ -720,6 +721,19 @@ class NameTextureModule(TextureModule):
                 )
                 continue
 
+            if config.reference_audit and tex_id in excluded_draft_set:
+                decisions.append(TriageDecision(
+                    texture_id=tex_id, filename=jp_path.name, jp_path=jp_path,
+                    jp_dimensions=jp_dims, jp_palette=jp_pal, jp_sha256=jp_sha,
+                    unit_name=record.unit_name, unit_name_jp=record.unit_name_jp,
+                    base_character=record.base_character, folder_name=record.folder_name,
+                    rarity=record.rarity, target_style=record.target_style,
+                    mapping_status=record.mapping_status, profile_status=record.profile_status,
+                    bucket=BUCKET_SPECIAL_STYLE, reason="NONE: excluded ID; no automatic candidate.",
+                    voice_jp=voice_jp, voice_en=voice_en,
+                ))
+                continue
+
             char_templates = templates_by_char.get(record.character_key, {})
             same_style_candidates = filter_voice_compatible_templates(
                 char_templates.get(record.target_style, []), voice_jp, db_records
@@ -729,7 +743,7 @@ class NameTextureModule(TextureModule):
                 char_templates.get(opposite_style, []), voice_jp, db_records
             )
 
-            exact_tpl, exact_dim_mismatch = pick_best_template(same_style_candidates, (jp_w, jp_h))
+            exact_tpl, exact_dim_mismatch = pick_best_template(same_style_candidates, (jp_w, jp_h), preferred_id=tex_id if use_global_only else None)
             if exact_tpl is not None:
                 src_rec = db_records.get(exact_tpl.texture_id)
                 src_voice_jp = src_rec.voice_jp if src_rec is not None else ""
@@ -879,7 +893,7 @@ class NameTextureModule(TextureModule):
                 )
                 continue
 
-            opp_tpl, opp_dim_mismatch = pick_best_template(opp_style_candidates, (jp_w, jp_h))
+            opp_tpl, opp_dim_mismatch = pick_best_template(opp_style_candidates, (jp_w, jp_h), preferred_id=tex_id if use_global_only else None)
             if opp_tpl is not None:
                 src_rec = db_records.get(opp_tpl.texture_id)
                 src_voice_jp = src_rec.voice_jp if src_rec is not None else ""
@@ -1104,6 +1118,19 @@ class NameTextureModule(TextureModule):
                 )
             )
 
+        for decision in decisions:
+            installed = active_by_id.get(decision.texture_id, [])
+            decision.active_en_path = installed[0].path if installed else None
+            decision.reference_origin = (
+                "ACTIVE_EN" if decision.bucket == BUCKET_EXISTING
+                else reference_origin
+            )
+            if decision.bucket == BUCKET_SPECIAL_STYLE:
+                decision.reason = "NONE — no automatic generation. " + decision.reason
+            if decision.bucket != BUCKET_EXISTING:
+                decision.reason += f" Reference source: {reference_origin}. Active EN: " + (
+                    str(decision.active_en_path) if decision.active_en_path else "not installed"
+                )
         # Post-run protected folder verification
         violations = guard.verify_snapshots_unchanged(pre_snapshots, allow_global_additions=False)
         if violations:
@@ -1155,7 +1182,7 @@ class NameTextureModule(TextureModule):
           - reports/Draft_Rendered/ -> Re_Image/<Character>/ (+ alt fan-out to Re_Image/)
           - Manual/                 -> STRICTLY READ-ONLY across all operations.
         """
-        en_dir = config.active_en_path
+        en_dir = config.active_en_path_for("name")
         if en_dir is None or not en_dir.is_dir():
             raise FileNotFoundError(f"Active EN directory not found: {en_dir}")
 
@@ -1211,10 +1238,8 @@ class NameTextureModule(TextureModule):
 
         jp_dims_by_id: dict[int, tuple[int, int]] = {}
         if jp_dir is not None and jp_dir.is_dir():
-            for jp_path in discover_jp_textures(jp_dir, CHARA_NAME_RE):
-                tid = parse_texture_id(jp_path.name)
-                if tid is not None:
-                    jp_dims_by_id[tid] = read_png_dimensions(jp_path)
+            for tid, jp_path in require_name_textures(jp_dir).items():
+                jp_dims_by_id[tid] = read_png_dimensions(jp_path)
 
         result = PromoteResult()
         claimed_ids = set(active_by_id.keys())
@@ -1226,7 +1251,13 @@ class NameTextureModule(TextureModule):
             (draft_src, reimage_root, False, result.promoted_reimage),
         ]
 
+        external = config.resolve_path(config.sources.global_datamine_root)
         for src_dir, dest_root, is_global_add_only, bucket_list in stages:
+            src_resolved = src_dir.resolve()
+            if external is not None and (
+                external == src_resolved or external in src_resolved.parents or src_resolved in external.parents
+            ):
+                raise ProtectedPathError("Original Global assets must not be used as promotion staging.")
             if not src_dir.exists():
                 continue
             for png_path in sorted(src_dir.rglob("*.png")):
@@ -1261,7 +1292,8 @@ class NameTextureModule(TextureModule):
                     (record, dest_path if apply_changes else png_path, dims, dest_root, is_global_add_only)
                 )
 
-        if fan_out and jp_dims_by_id:
+        # Audit classifies every ID; never fan out to unreviewed or NONE IDs.
+        if fan_out and jp_dims_by_id and not config.reference_audit:
             for master_rec, master_path, master_dims, dest_root, is_global_add_only in fan_out_masters:
                 for alt_id, alt_dims in sorted(jp_dims_by_id.items()):
                     if alt_id in claimed_ids:
@@ -1300,12 +1332,28 @@ class NameTextureModule(TextureModule):
         move_file: bool = False,
     ) -> Path:
         """Promote a single reviewed staged asset directly from GUI preview pane."""
-        en_dir = config.active_en_path
+        assert_reference_isolated(config)
+        en_dir = config.active_en_path_for("name")
         if en_dir is None or not en_dir.is_dir():
             raise FileNotFoundError(f"Active EN directory not found: {en_dir}")
+        # Match scan_en_name_tree()/promote(): excluded release folders do not
+        # claim an active ID unless include_excluded_dirs is explicitly enabled.
+        excluded_lower = {d.casefold() for d in config.options.excluded_release_dirs}
+        if any(
+            p.is_file()
+            and parse_texture_id(p.name) == decision.texture_id
+            and (
+                config.options.include_excluded_dirs
+                or not any(part.casefold() in excluded_lower for part in p.relative_to(en_dir).parts[:-1])
+            )
+            for p in en_dir.rglob("*.png")
+        ):
+            raise ProtectedPathError(f"ID {decision.texture_id} already exists in EN tree; replacement requires a separate reviewed migration.")
         if decision.output_path is None or not decision.output_path.is_file():
             raise FileNotFoundError(f"No staged output file exists for ID {decision.texture_id}.")
 
+        if config.work_path_for("name").resolve() not in decision.output_path.resolve().parents:
+            raise ProtectedPathError("Only generated staging files can be promoted.")
         out_cfg = config.outputs
         guard = ProtectedFolderGuard(
             en_dir, global_subdir=out_cfg.global_subdir, manual_subdir=out_cfg.manual_subdir
@@ -1334,7 +1382,8 @@ class NameTextureModule(TextureModule):
 
     def reject_staged(self, config: QuriaConfig, staged_path: Path) -> None:
         """Remove a staged file from work_dir after rejecting it in review (protected folders blocked)."""
-        en_dir = config.active_en_path
+        assert_reference_isolated(config)
+        en_dir = config.active_en_path_for("name")
         if en_dir is not None:
             guard = ProtectedFolderGuard(
                 en_dir,

@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import sys
 from collections import Counter
+from copy import deepcopy
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
+    QComboBox,
     QFileDialog,
     QFrame,
     QGroupBox,
     QHBoxLayout,
+    QGridLayout,
+    QSizePolicy,
     QHeaderView,
     QInputDialog,
     QLabel,
@@ -29,6 +34,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSplitter,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -55,6 +61,7 @@ from quria.gui.theme import COLOR_GOLD, COLOR_GREEN, COLOR_MUTED, COLOR_PINK, CO
 from quria.gui.widgets import CheckerboardImageWidget, SourcePickerRow, SummaryBadgeButton
 from quria.gui.workers import TaskWorker
 from quria.modules import NameTextureModule, SerifTextureModule, create_default_registry
+from quria.modules.name.qc import build_name_qc, render_qc_html, set_qc_selection
 from quria.modules.serif.text_resolver import add_serif_override
 
 
@@ -82,7 +89,7 @@ class SerifOverrideDialog(QDialog):
         layout.addWidget(jp_lbl)
         layout.addWidget(self.jp_edit)
 
-        en_lbl = QLabel("English Serif Text (use Enter for explicit 2-line break on 64px banners):")
+        en_lbl = QLabel("English Serif text (one line, line breaks become spaces)")
         self.en_edit = QPlainTextEdit(decision.target_text_en or "")
         self.en_edit.setPlaceholderText("e.g. All right! Now it's Hiyori time!")
         self.en_edit.setMaximumHeight(96)
@@ -113,6 +120,10 @@ class QuriaMainWindow(QMainWindow):
         self._active_filter: str = "ALL"
         self._worker: Optional[TaskWorker] = None
         self._syncing_fields: bool = False
+        self.qc_rows: list[dict[str, str]] = []
+        self.qc_gallery_path: Optional[Path] = None
+        self.name_gallery_path: Optional[Path] = None
+        self._drawer_width = 350
 
         self._build_ui()
         self.setStyleSheet(QURIA_STYLESHEET)
@@ -161,16 +172,21 @@ class QuriaMainWindow(QMainWindow):
 
         mode_lbl = QLabel("Mode:")
         mode_lbl.setStyleSheet(f"color: {COLOR_MUTED}; font-weight: 600;")
-        self.btn_mode_name = QPushButton("Name  ● Active")
+        self.btn_mode_name = QPushButton("Name")
         self.btn_mode_name.setObjectName("ModeActive")
         self.btn_mode_name.clicked.connect(lambda: self._switch_mode("name"))
-        self.btn_mode_serif = QPushButton("Serif  ● Active")
+        self.btn_mode_serif = QPushButton("Serif")
         self.btn_mode_serif.setObjectName("ModeInactive")
         self.btn_mode_serif.clicked.connect(lambda: self._switch_mode("serif"))
         header_layout.addWidget(mode_lbl)
         header_layout.addWidget(self.btn_mode_name)
         header_layout.addWidget(self.btn_mode_serif)
 
+        self.btn_toggle_drawer = QPushButton("Hide Sources")
+        self.btn_toggle_drawer.setCheckable(True)
+        self.btn_toggle_drawer.setChecked(True)
+        self.btn_toggle_drawer.clicked.connect(self._toggle_sources_drawer)
+        header_layout.addWidget(self.btn_toggle_drawer)
         header_layout.addStretch(1)
 
         self.preflight_pill = QLabel("Preflight: Checking...")
@@ -193,13 +209,17 @@ class QuriaMainWindow(QMainWindow):
 
         # 2. Main Splitter (Left Config Drawer | Center Active Workspace)
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(2)
+        splitter.setHandleWidth(8)
+        self.workspace_splitter = splitter
+        splitter.setChildrenCollapsible(False)
 
         # Left Panel (Scrollable Sources & Outputs)
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
-        left_scroll.setMinimumWidth(330)
-        left_scroll.setMaximumWidth(430)
+        left_scroll.setMinimumWidth(180)
+        left_scroll.setMaximumWidth(560)
+        self.sources_drawer = left_scroll
+        left_scroll.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         left_container = QWidget()
         left_layout = QVBoxLayout(left_container)
         left_layout.setContentsMargins(12, 10, 10, 10)
@@ -208,7 +228,9 @@ class QuriaMainWindow(QMainWindow):
         src_group = QGroupBox("Movable Sources & CDN")
         src_l = QVBoxLayout(src_group)
         self.row_master_db = SourcePickerRow("Master DB (SQLite)", file_filter="SQLite DB (*.db *.sqlite *.sqlite3);;All (*.*)")
-        self.row_jp_dir = SourcePickerRow("JP Source Textures (Recursive)", is_dir=True)
+        self.row_jp_dir = SourcePickerRow("Datamine root (JP)", is_dir=True)
+        self.row_global_datamine = SourcePickerRow("Global original (EN)", is_dir=True, show_cdn=False)
+        self.row_global_datamine.local_edit.setPlaceholderText("Optional: en_texture/unit")
         self.row_name_dict = SourcePickerRow("1_Names.txt Dictionary", file_filter="Text Files (*.txt);;All (*.*)")
         self.row_va_dict = SourcePickerRow("2_Voice Actress.txt Dictionary", file_filter="Text Files (*.txt);;All (*.*)")
         self.row_unit_fb = SourcePickerRow("unit_names.txt Fallback", file_filter="Text Files (*.txt);;All (*.*)")
@@ -226,6 +248,7 @@ class QuriaMainWindow(QMainWindow):
         for row in (
             self.row_master_db,
             self.row_jp_dir,
+            self.row_global_datamine,
             self.row_name_dict,
             self.row_va_dict,
             self.row_unit_fb,
@@ -241,32 +264,38 @@ class QuriaMainWindow(QMainWindow):
 
         out_group = QGroupBox("Outputs & Protected Folders")
         out_l = QVBoxLayout(out_group)
-        self.row_en_dir = SourcePickerRow("Active EN Textures Folder", is_dir=True, show_cdn=False)
-        self.row_work_dir = SourcePickerRow("Staging & Reports work_dir", is_dir=True, show_cdn=False)
+        self.row_en_dir = SourcePickerRow("Translation repository root", is_dir=True, show_cdn=False)
+        self.row_work_dir = SourcePickerRow("Name work dir (Serif auto)", is_dir=True, show_cdn=False)
         self.row_en_dir.changed.connect(self._on_config_edited)
         self.row_work_dir.changed.connect(self._on_config_edited)
         out_l.addWidget(self.row_en_dir)
         out_l.addWidget(self.row_work_dir)
+        self.resolved_paths_lbl = QLabel("Resolved module paths")
+        self.resolved_paths_lbl.setWordWrap(True)
+        self.resolved_paths_lbl.setStyleSheet(f"color: {COLOR_MUTED}; font-size: 11px;")
+        out_l.addWidget(self.resolved_paths_lbl)
 
         self.lock_global_lbl = QLabel("🔒 Global/ — Read-Only (run) • Add-Only (promote)")
         self.lock_global_lbl.setObjectName("LockBadge")
+        self.lock_global_lbl.setWordWrap(True)
         self.lock_manual_lbl = QLabel("🔒 Manual/ — Strictly Read-Only (all ops)")
         self.lock_manual_lbl.setObjectName("LockBadge")
+        self.lock_manual_lbl.setWordWrap(True)
         out_l.addWidget(self.lock_global_lbl)
         out_l.addWidget(self.lock_manual_lbl)
         left_layout.addWidget(out_group)
 
         opt_group = QGroupBox("Pipeline Options")
         opt_l = QVBoxLayout(opt_group)
-        self.chk_apply_stage = QCheckBox("Stage EXACT_MATCH (work_dir/Staged_Exact_Match/)")
+        self.chk_apply_stage = QCheckBox("Stage exact matches")
         self.chk_apply_stage.setChecked(True)
-        self.chk_recolor = QCheckBox("Generate 2D LUT Recolors (Needs_Review_Recolored/)")
+        self.chk_recolor = QCheckBox("Generate LUT recolors")
         self.chk_recolor.setChecked(True)
-        self.chk_drafts = QCheckBox("Render Round 6A Two-Line Drafts (excl. 1185)")
+        self.chk_drafts = QCheckBox("Render Name + VA drafts")
         self.chk_drafts.setChecked(True)
-        self.chk_pad = QCheckBox("Pad 256×128 → 512×128 Transparent Canvas")
+        self.chk_pad = QCheckBox("Pad 256×128 → 512×128")
         self.chk_pad.setChecked(True)
-        self.chk_embed_html = QCheckBox("Embed Base64 PNGs in gallery.html (Portable)")
+        self.chk_embed_html = QCheckBox("Embed PNGs in portable HTML")
         self.chk_embed_html.setChecked(True)
         for chk in (self.chk_apply_stage, self.chk_recolor, self.chk_drafts, self.chk_pad, self.chk_embed_html):
             chk.stateChanged.connect(self._on_config_edited)
@@ -277,10 +306,14 @@ class QuriaMainWindow(QMainWindow):
         left_scroll.setWidget(left_container)
         splitter.addWidget(left_scroll)
 
-        # Shared active workspace (adapts seamlessly to Name or Serif mode)
-        self.workspace_widget = self._build_workspace()
-        splitter.addWidget(self.workspace_widget)
-        splitter.setSizes([370, 1010])
+        # The pipeline tab is shared. QC is specific to Name.
+        self.name_tabs = QTabWidget()
+        self.name_tabs.addTab(self._build_pipeline_workspace(), "Name Pipeline")
+        self.name_tabs.addTab(self._build_qc_workspace(), "Quality Control (QC)")
+        splitter.addWidget(self.name_tabs)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([350, 1030])
 
         main_layout.addWidget(splitter, 1)
 
@@ -313,19 +346,34 @@ class QuriaMainWindow(QMainWindow):
         self.log_console = QPlainTextEdit()
         self.log_console.setReadOnly(True)
         self.log_console.setMaximumHeight(92)
+        self.log_console.hide()
+        log_toggle = QPushButton("Activity log")
+        log_toggle.setCheckable(True)
+        log_toggle.toggled.connect(self.log_console.setVisible)
+        cli_row.addWidget(log_toggle)
         self.log_console.setPlaceholderText("Activity log...")
         bottom_l.addWidget(self.log_console)
 
         main_layout.addWidget(bottom)
 
-    def _build_workspace(self) -> QWidget:
+    def _toggle_sources_drawer(self, visible: bool) -> None:
+        if not visible:
+            self._drawer_width = max(180, self.sources_drawer.width())
+            self.sources_drawer.hide()
+        else:
+            self.sources_drawer.show()
+            total = max(self.workspace_splitter.width(), self._drawer_width + 300)
+            self.workspace_splitter.setSizes([self._drawer_width, total - self._drawer_width])
+        self.btn_toggle_drawer.setText("Hide Sources" if visible else "Show Sources")
+
+    def _build_pipeline_workspace(self) -> QWidget:
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(8)
 
         # Action Toolbar
-        actions = QHBoxLayout()
+        actions = QGridLayout()
         self.btn_preflight = QPushButton("Preflight Check")
         self.btn_preflight.clicked.connect(self.refresh_preflight)
 
@@ -347,20 +395,37 @@ class QuriaMainWindow(QMainWindow):
         self.btn_export_light_html = QPushButton("Rebuild Relative HTML")
         self.btn_export_light_html.clicked.connect(lambda: self._run_export_html_async(embed=False))
 
-        for btn in (
-            self.btn_preflight,
-            self.btn_run,
-            self.btn_validate,
-            self.btn_promote_all,
-            self.btn_export_html,
-            self.btn_export_light_html,
-        ):
-            actions.addWidget(btn)
-        actions.addStretch(1)
+        self.btn_open_name_html = QPushButton("Open Gallery")
+        self.btn_open_name_html.setEnabled(False)
+        self.btn_open_name_html.clicked.connect(lambda: self._open_report(self.name_gallery_path))
+        self.btn_run_quality_control = QPushButton("Run Quality Control (QC)")
+        self.btn_run_quality_control.setObjectName("PrimaryBtn")
+        self.btn_run_quality_control.setToolTip("Render every original Global Name + VA from scratch and generate comparison HTML.")
+        self.btn_run_quality_control.clicked.connect(self._run_quality_control_all)
+        for index, btn in enumerate((
+            self.btn_preflight, self.btn_run, self.btn_validate, self.btn_promote_all,
+            self.btn_export_html, self.btn_export_light_html, self.btn_open_name_html,
+            self.btn_run_quality_control,
+        )):
+            actions.addWidget(btn, index // 4, index % 4)
         layout.addLayout(actions)
 
+        mode_row = QHBoxLayout()
+        mode_row.addWidget(QLabel("Classification:"))
+        self.reference_mode_combo = QComboBox()
+        self.reference_mode_combo.addItem("Auto (Global source)", "auto")
+        self.reference_mode_combo.addItem("Reference audit (all IDs)", "reference")
+        self.reference_mode_combo.addItem("Incremental (missing only)", "incremental")
+        self.reference_mode_combo.setToolTip("Reference audit classifies all JP IDs; Existing is only used in incremental mode.")
+        self.reference_mode_combo.currentIndexChanged.connect(self._on_config_edited)
+        mode_row.addWidget(self.reference_mode_combo)
+        self.reference_status_lbl = QLabel("")
+        self.reference_status_lbl.setWordWrap(True)
+        mode_row.addWidget(self.reference_status_lbl, 1)
+        layout.addLayout(mode_row)
+
         # Triage Summary Badges + Search
-        badges_row = QHBoxLayout()
+        self.badges_row = QGridLayout()
         self.badge_buttons: dict[str, SummaryBadgeButton] = {}
         for key, label in (
             ("ALL", "All"),
@@ -369,28 +434,30 @@ class QuriaMainWindow(QMainWindow):
             ("DRAFT_RENDERED", "Drafts"),
             (BUCKET_MISSING_MASTER, "Missing Master"),
             ("UNMAPPED_JP", "Unmapped JP"),
-            (BUCKET_SPECIAL_STYLE, "Special Review"),
+            (BUCKET_SPECIAL_STYLE, "None / skipped"),
             (BUCKET_EXISTING, "Existing"),
+            ("PADDED", "Padded"),
+            ("DIMENSION_MISMATCH", "Dim Mismatch"),
+            ("TWO_LINE", "Suspected two-line"),
+            ("SQUEEZE", "Squeezed"),
         ):
             btn = SummaryBadgeButton(key, label, self._set_bucket_filter)
             self.badge_buttons[key] = btn
-            badges_row.addWidget(btn)
-        self.badge_buttons["ALL"].set_active(True)
-        badges_row.addStretch(1)
 
+        self.badge_buttons["ALL"].set_active(True)
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("Filter ID, EN/JP name, VA, folder...")
-        self.search_input.setFixedWidth(220)
+        self.search_input.setMinimumWidth(120)
         self.search_input.textChanged.connect(self._apply_table_filter)
-        badges_row.addWidget(self.search_input)
-        layout.addLayout(badges_row)
+        mode_row.addWidget(self.search_input, 1)
+        layout.addLayout(self.badges_row)
 
         # Vertical Splitter: Triage Table | Live Checkerboard Preview
         vsplit = QSplitter(Qt.Orientation.Vertical)
 
-        self.table = QTableWidget(0, 8)
+        self.table = QTableWidget(0, 9)
         self.table.setHorizontalHeaderLabels(
-            ["ID", "Bucket", "EN Name", "JP Name", "Style", "Size", "VA (EN)", "Folder"]
+            ["ID", "Recipe", "EN Name", "JP Name", "Style", "Size", "VA (EN)", "Folder", "Active EN"]
         )
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -409,6 +476,7 @@ class QuriaMainWindow(QMainWindow):
 
         meta_row = QHBoxLayout()
         self.preview_meta_lbl = QLabel("Select a texture row to inspect JP vs EN transparency, glow, and metadata.")
+        self.preview_meta_lbl.setWordWrap(True)
         self.preview_meta_lbl.setStyleSheet(f"color: {COLOR_MUTED};")
         meta_row.addWidget(self.preview_meta_lbl, 1)
 
@@ -464,6 +532,194 @@ class QuriaMainWindow(QMainWindow):
         layout.addWidget(vsplit, 1)
         return panel
 
+    def _build_qc_workspace(self) -> QWidget:
+        """Independent official-vs-Quria Name/VA comparison, never a promotion."""
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        notice = QLabel(
+            "RENDERER BENCHMARK: independently generate Name + VA for the same original Global IDs "
+            "and compare at identical dimensions. No exact-copy or recolor, no pipeline required. "
+            "Repeat after renderer changes; each completed run is saved for comparison. "
+            "Repository Global is used only as a labelled fallback. No active assets are modified."
+        )
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+
+        controls = QHBoxLayout()
+        self.qc_id_filter = QLineEdit()
+        self.qc_id_filter.setPlaceholderText("Optional IDs, e.g. 1070,1182; blank = all official")
+        self.btn_qc_generate = QPushButton("Generate / Regenerate QC + HTML")
+        self.btn_qc_generate.setObjectName("PrimaryBtn")
+        self.btn_qc_generate.clicked.connect(self._generate_qc_async)
+        controls.addWidget(self.qc_id_filter, 1)
+        controls.addWidget(self.btn_qc_generate)
+        self.btn_qc_open_html = QPushButton("Open QC HTML")
+        self.btn_qc_open_html.setEnabled(False)
+        self.btn_qc_open_html.clicked.connect(self._open_qc_html)
+        controls.addWidget(self.btn_qc_open_html)
+        self.btn_qc_history = QPushButton("QC History")
+        self.btn_qc_history.clicked.connect(self._open_qc_history)
+        controls.addWidget(self.btn_qc_history)
+        layout.addLayout(controls)
+
+        self.qc_table = QTableWidget(0, 8)
+        self.qc_table.setHorizontalHeaderLabels(["ID", "Name", "VA", "Style", "Status", "Decision", "Alpha IoU %", "Pixel MAE %"])
+        self.qc_table.setAlternatingRowColors(True)
+        self.qc_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.qc_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.qc_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.qc_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.qc_table.itemSelectionChanged.connect(self._on_qc_row_selected)
+
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.addWidget(self.qc_table)
+        previews = QGroupBox("Same-ID comparison (transparent checkerboard)")
+        preview_layout = QVBoxLayout(previews)
+        pics = QHBoxLayout()
+        left = QVBoxLayout()
+        self.qc_reference_label = QLabel("Original Global / labelled fallback")
+        left.addWidget(self.qc_reference_label)
+        self.qc_official_preview = CheckerboardImageWidget("Select a QC row")
+        left.addWidget(self.qc_official_preview, 1)
+        right = QVBoxLayout()
+        right.addWidget(QLabel("Quria freshly rendered candidate"))
+        self.qc_candidate_preview = CheckerboardImageWidget("Generate QC first")
+        right.addWidget(self.qc_candidate_preview, 1)
+        pics.addLayout(left, 1)
+        pics.addLayout(right, 1)
+        preview_layout.addLayout(pics, 1)
+
+        actions = QHBoxLayout()
+        self.btn_qc_keep = QPushButton("Keep Official")
+        self.btn_qc_keep.clicked.connect(lambda: self._set_qc_choice("KEEP"))
+        self.btn_qc_propose = QPushButton("Propose Quria Replacement")
+        self.btn_qc_propose.setObjectName("PinkBtn")
+        self.btn_qc_propose.clicked.connect(lambda: self._set_qc_choice("PROPOSE_QURIA"))
+        self.btn_qc_keep.setEnabled(False)
+        self.btn_qc_propose.setEnabled(False)
+        actions.addWidget(self.btn_qc_keep)
+        actions.addWidget(self.btn_qc_propose)
+        actions.addStretch(1)
+        preview_layout.addLayout(actions)
+        self.qc_status_lbl = QLabel("QC has not been generated.")
+        preview_layout.addWidget(self.qc_status_lbl)
+        split.addWidget(previews)
+        split.setSizes([300, 300])
+        layout.addWidget(split, 1)
+        return panel
+
+    def _run_quality_control_all(self) -> None:
+        self.name_tabs.setCurrentIndex(1)
+        self.qc_id_filter.clear()
+        self._generate_qc_async()
+
+    def _open_qc_history(self) -> None:
+        root = self.config.work_path_for("name") / "reports" / "QC" / "runs"
+        if not root.is_dir():
+            QMessageBox.information(self, "QC History", "Generate a QC run first.")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(root.resolve())))
+
+    def _generate_qc_async(self) -> None:
+        self._sync_config_from_fields()
+        raw = self.qc_id_filter.text().strip()
+        ids = None
+        if raw:
+            try:
+                ids = {int(token.strip()) for token in raw.split(",")}
+                if not ids or any(value <= 0 for value in ids):
+                    raise ValueError()
+            except ValueError:
+                QMessageBox.warning(self, "QC ID filter", "Enter comma-separated positive numeric IDs.")
+                return
+        cfg = deepcopy(self.config)
+        embed_images = self.chk_embed_html.isChecked()
+        module = self.registry.get("name")
+        assert isinstance(module, NameTextureModule)
+        self.btn_qc_keep.setEnabled(False)
+        self.btn_qc_propose.setEnabled(False)
+        self._start_worker(
+            "name_qc",
+            lambda: build_name_qc(
+                cfg,
+                module._resolve_inputs(cfg, allow_network=True, require_jp=False),
+                texture_ids=ids,
+                embed_images=embed_images,
+            ),
+        )
+
+    def _open_report(self, path: Optional[Path]) -> None:
+        if path is None or not path.is_file():
+            QMessageBox.warning(self, "HTML unavailable", "Generate the report first.")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
+            QMessageBox.warning(self, "Open HTML failed", f"Open this file manually:\n{path}")
+
+    def _show_report_dialog(self, title: str, path: Path, detail: str) -> None:
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Information)
+        dialog.setText(detail)
+        dialog.setInformativeText(str(path))
+        open_button = dialog.addButton("Open HTML", QMessageBox.ButtonRole.AcceptRole)
+        dialog.addButton(QMessageBox.StandardButton.Close)
+        dialog.setDefaultButton(open_button)
+        dialog.exec()
+        if dialog.clickedButton() == open_button:
+            self._open_report(path)
+
+    def _open_qc_html(self) -> None:
+        self._open_report(self.qc_gallery_path)
+
+    def _fill_qc_table(self) -> None:
+        self.qc_table.setRowCount(len(self.qc_rows))
+        for i, record in enumerate(self.qc_rows):
+            for j, value in enumerate((
+                record["texture_id"], record["display_name"], record["voice_en"],
+                record["target_style"], record["status"], record["selection"],
+                record.get("alpha_iou_pct", ""), record.get("pixel_mae_pct", ""),
+            )):
+                self.qc_table.setItem(i, j, QTableWidgetItem(value))
+        self.qc_status_lbl.setText(f"{len(self.qc_rows)} reference IDs; metrics describe differences, not visual approval.")
+        if self.qc_rows:
+            self.qc_table.selectRow(0)
+            self._on_qc_row_selected()
+
+    def _on_qc_row_selected(self) -> None:
+        row = self.qc_table.currentRow()
+        if not (0 <= row < len(self.qc_rows)):
+            self.qc_official_preview.set_image_path(None)
+            self.qc_candidate_preview.set_image_path(None)
+            self.btn_qc_keep.setEnabled(False)
+            self.btn_qc_propose.setEnabled(False)
+            return
+        record = self.qc_rows[row]
+        reference = Path(record.get("reference_snapshot") or record["reference_path"])
+        self.qc_reference_label.setText("Original Global datamine" if record.get("reference_origin") == "EXTERNAL_GLOBAL"
+                                        else "Repository Global fallback (may be edited)")
+        candidate = Path(record["candidate_path"]) if record["candidate_path"] else None
+        self.qc_official_preview.set_image_path(reference)
+        self.qc_candidate_preview.set_image_path(candidate)
+        self.btn_qc_keep.setEnabled(True)
+        self.btn_qc_propose.setEnabled(record["status"] == "RENDERED")
+
+    def _set_qc_choice(self, choice: str) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        row = self.qc_table.currentRow()
+        if not (0 <= row < len(self.qc_rows)):
+            return
+        record = self.qc_rows[row]
+        try:
+            path = set_qc_selection(self.config, int(record["texture_id"]), choice)
+        except Exception as err:
+            QMessageBox.critical(self, "QC decision failed", str(err))
+            return
+        record["selection"] = choice
+        self.qc_table.item(row, 5).setText(choice)
+        self._log(f"QC {record['texture_id']}: {choice} recorded at {path} (no active files touched).")
+
     def _apply_mode_ui(self) -> None:
         is_serif = self.active_module_id == "serif"
         is_name = not is_serif
@@ -485,52 +741,54 @@ class QuriaMainWindow(QMainWindow):
         # Show module-relevant pipeline options
         self.chk_apply_stage.setVisible(is_name)
         self.chk_recolor.setVisible(is_name)
-        self.chk_pad.setVisible(is_name)
         self.chk_drafts.setText(
             "Render Calibrated Serif Drafts (reports/Draft_Rendered/)"
             if is_serif
             else "Render Round 6A Two-Line Drafts (excl. 1185)"
         )
 
-        # Update per-module output path labels & values without clobbering the other module
-        self._syncing_fields = True
-        try:
-            self.row_en_dir.title.setText(
-                "Active EN Serif Folder (Alpha/Serif)" if is_serif else "Active EN Name Folder (Alpha/Name)"
-            )
-            self.row_work_dir.title.setText(
-                "Serif Staging & Reports work_dir" if is_serif else "Name Staging & Reports work_dir"
-            )
-            if is_serif:
-                en_val = self.config.outputs.serif_active_en_dir or self.config.outputs.active_en_dir
-                work_val = self.config.outputs.serif_work_dir or str(self.config.work_path_for("serif"))
-            else:
-                en_val = self.config.outputs.active_en_dir
-                work_val = self.config.outputs.work_dir or "_work/quria_name"
-            self.row_en_dir.set_values(en_val)
-            self.row_work_dir.set_values(work_val)
-        finally:
-            self._syncing_fields = False
-
-        # Triage badges & labels
-        self.badge_buttons[BUCKET_EXACT_MATCH].setVisible(is_name)
-        self.badge_buttons[BUCKET_NEEDS_RECOLOR].setVisible(is_name)
+        self.name_tabs.setCurrentIndex(0)
+        self.name_tabs.setTabText(0, "Serif Pipeline" if is_serif else "Name Pipeline")
+        self.name_tabs.setTabVisible(1, is_name)
+        self.btn_run_quality_control.setVisible(is_name)
+        self.name_gallery_path = self.config.work_path / "reports/gallery.html"
+        self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
+        self.table.setColumnCount(11 if is_serif else 9)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive if is_serif else QHeaderView.ResizeMode.Stretch)
+        for col in ((0, 2, 4, 5, 6, 7, 8) if is_serif else (0, 4, 5)):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self.badge_buttons[BUCKET_SPECIAL_STYLE]._label = "Special Review" if is_serif else "None / skipped"
+        visible_keys = [
+            key for key in self.badge_buttons
+            if (key != BUCKET_NEEDS_RECOLOR if is_serif else key not in self._serif_filters)
+        ]
+        columns = 6 if is_serif else 4
+        for btn in self.badge_buttons.values():
+            self.badges_row.removeWidget(btn)
+            btn.hide()
+        for i, key in enumerate(visible_keys):
+            self.badges_row.addWidget(self.badge_buttons[key], i // columns, i % columns)
+            self.badge_buttons[key].show()
         self.badge_buttons["UNMAPPED_JP"]._label = "Unmapped Text" if is_serif else "Unmapped JP"
 
         # Table headers & search hint
         if is_serif:
+            header.setSectionResizeMode(9, QHeaderView.ResizeMode.Stretch)
+            self.table.setColumnWidth(1, 110)
+            self.table.setColumnWidth(3, 105)
             self.table.setHorizontalHeaderLabels(
-                ["Unit ID", "Variant", "Bucket", "Character", "JP Serif", "EN Serif", "Size", "Folder"]
+                ["Unit ID", "Variant", "Bucket", "Character", "JP Size", "EN Size", "Fit", "Review", "Width", "EN Serif", "Folder"]
             )
             self.search_input.setPlaceholderText("Filter unit ID, variant, character, JP/EN serif...")
             self.preview_group.setTitle("Live Stacked Checkerboard Preview (JP vs EN Serif Banner)")
             self.compare_layout.setDirection(QBoxLayout.Direction.TopToBottom)
-            self.preview_jp.setMinimumSize(220, 74)
-            self.preview_en.setMinimumSize(220, 74)
+            self.preview_jp.setMinimumSize(220, 52)
+            self.preview_en.setMinimumSize(220, 52)
             self.btn_add_override.setText("Add / Edit EN Serif Text…")
         else:
             self.table.setHorizontalHeaderLabels(
-                ["ID", "Bucket", "EN Name", "JP Name", "Style", "Size", "VA (EN)", "Folder"]
+                ["ID", "Recipe", "EN Name", "JP Name", "Style", "Size", "VA (EN)", "Folder", "Active EN"]
             )
             self.search_input.setPlaceholderText("Filter ID, EN/JP name, VA, folder...")
             self.preview_group.setTitle("Live Side-by-Side Checkerboard Preview (JP vs EN)")
@@ -546,6 +804,7 @@ class QuriaMainWindow(QMainWindow):
             self.config.active_module = key
             self.decisions = []
             self._active_filter = "ALL"
+            self.search_input.clear()
             for k, btn in self.badge_buttons.items():
                 btn.set_active(k == "ALL")
         else:
@@ -561,29 +820,33 @@ class QuriaMainWindow(QMainWindow):
     def _populate_fields_from_config(self) -> None:
         self._syncing_fields = True
         try:
-            s = self.config.sources
-            o = self.config.outputs
-            opt = self.config.options
-            self.row_master_db.set_values(s.master_db.local_path, s.master_db.cdn_url)
-            self.row_jp_dir.set_values(s.jp_textures.local_path, s.jp_textures.cdn_url)
-            self.row_name_dict.set_values(s.name_dictionary.local_path, s.name_dictionary.cdn_url)
-            self.row_va_dict.set_values(s.va_dictionary.local_path, s.va_dictionary.cdn_url)
-            self.row_unit_fb.set_values(s.unit_names_fallback.local_path, s.unit_names_fallback.cdn_url)
-            self.row_overrides.set_values(s.name_overrides)
-            self.row_serif_dict.set_values(s.serif_dictionary.local_path, s.serif_dictionary.cdn_url)
-            self.row_serif_overrides.set_values(s.serif_overrides)
-            self.row_char_text_dir.set_values(s.character_text_dir.local_path)
-            self.row_font.set_values(s.font_path)
-            if self.active_module_id == "serif":
-                self.row_en_dir.set_values(o.serif_active_en_dir or o.active_en_dir)
-                self.row_work_dir.set_values(o.serif_work_dir or str(self.config.work_path_for("serif")))
-            else:
-                self.row_en_dir.set_values(o.active_en_dir)
-                self.row_work_dir.set_values(o.work_dir)
-            self.chk_pad.setChecked(opt.pad_canvas)
-            self.chk_embed_html.setChecked(opt.embed_gallery_images)
+            self._populate_sources()
         finally:
             self._syncing_fields = False
+
+    def _populate_sources(self) -> None:
+        s = self.config.sources
+        o = self.config.outputs
+        opt = self.config.options
+        self.row_master_db.set_values(s.master_db.local_path, s.master_db.cdn_url)
+        self.row_jp_dir.set_values(s.jp_textures.local_path, s.jp_textures.cdn_url)
+        self.row_global_datamine.set_values(s.global_datamine_root)
+        self.reference_mode_combo.blockSignals(True)
+        mode_index = self.reference_mode_combo.findData(opt.reference_mode)
+        self.reference_mode_combo.setCurrentIndex(max(0, mode_index))
+        self.reference_mode_combo.blockSignals(False)
+        self.row_name_dict.set_values(s.name_dictionary.local_path, s.name_dictionary.cdn_url)
+        self.row_va_dict.set_values(s.va_dictionary.local_path, s.va_dictionary.cdn_url)
+        self.row_unit_fb.set_values(s.unit_names_fallback.local_path, s.unit_names_fallback.cdn_url)
+        self.row_overrides.set_values(s.name_overrides)
+        self.row_serif_dict.set_values(s.serif_dictionary.local_path, s.serif_dictionary.cdn_url)
+        self.row_serif_overrides.set_values(s.serif_overrides)
+        self.row_char_text_dir.set_values(s.character_text_dir.local_path)
+        self.row_font.set_values(s.font_path)
+        self.row_en_dir.set_values(o.active_en_dir)
+        self.row_work_dir.set_values(o.work_dir)
+        self.chk_pad.setChecked(opt.pad_canvas)
+        self.chk_embed_html.setChecked(opt.embed_gallery_images)
 
     def _sync_config_from_fields(self) -> None:
         if self._syncing_fields:
@@ -593,6 +856,8 @@ class QuriaMainWindow(QMainWindow):
         s.master_db.cdn_url = self.row_master_db.cdn_value()
         s.jp_textures.local_path = self.row_jp_dir.local_value()
         s.jp_textures.cdn_url = self.row_jp_dir.cdn_value()
+        s.global_datamine_root = self.row_global_datamine.local_value()
+        self.config.options.reference_mode = self.reference_mode_combo.currentData() or "auto"
         s.name_dictionary.local_path = self.row_name_dict.local_value()
         s.name_dictionary.cdn_url = self.row_name_dict.cdn_value()
         s.va_dictionary.local_path = self.row_va_dict.local_value()
@@ -606,12 +871,8 @@ class QuriaMainWindow(QMainWindow):
         s.character_text_dir.local_path = self.row_char_text_dir.local_value()
         s.font_path = self.row_font.local_value()
 
-        if self.active_module_id == "serif":
-            self.config.outputs.serif_active_en_dir = self.row_en_dir.local_value()
-            self.config.outputs.serif_work_dir = self.row_work_dir.local_value() or "_work/quria_serif"
-        else:
-            self.config.outputs.active_en_dir = self.row_en_dir.local_value()
-            self.config.outputs.work_dir = self.row_work_dir.local_value() or "_work/quria_name"
+        self.config.outputs.active_en_dir = self.row_en_dir.local_value()
+        self.config.outputs.work_dir = self.row_work_dir.local_value() or "_work/quria_name"
 
         self.config.options.pad_canvas = self.chk_pad.isChecked()
         self.config.options.embed_gallery_images = self.chk_embed_html.isChecked()
@@ -628,10 +889,18 @@ class QuriaMainWindow(QMainWindow):
         module = self.registry.get(self.active_module_id)
         report = module.preflight(self.config)
         by_key = {item.key: item for item in report.items}
+        jp_spec = self.config.jp_source_for(self.config.active_module)
+        jp_path = jp_spec.local_path or jp_spec.cdn_url or "(not configured)"
+        self.resolved_paths_lbl.setText(
+            f"{self.config.active_module.title()} resolved paths:\n"
+            f"JP: {jp_path}\nEN: {self.config.active_en_path or '(not configured)'}\n"
+            f"Work: {self.config.work_path}"
+        )
 
         mapping = {
             "master_db": self.row_master_db,
             "jp_textures": self.row_jp_dir,
+            "global_datamine_root": self.row_global_datamine,
             "name_dictionary": self.row_name_dict,
             "va_dictionary": self.row_va_dict,
             "unit_names_fallback": self.row_unit_fb,
@@ -653,11 +922,20 @@ class QuriaMainWindow(QMainWindow):
         if jp_match is not None and jp_match.status == "WARNING":
             self.row_jp_dir.set_status("WARNING", jp_match.detail)
 
+        if "global_datamine_root" in by_key:
+            item = by_key["global_datamine_root"]
+            mode = "Reference audit" if self.config.reference_audit else "Incremental"
+            source = "External Global originals" if item.status == "OK" else "Repository Global fallback (may be edited)"
+            if self.active_module_id == "serif" and item.status == "OK":
+                source = "External → Global → Crunchyroll per variant"
+            self.reference_status_lbl.setText(f"{mode} | {source}")
+            self.reference_status_lbl.setToolTip(item.detail)
         if "global_guard" in by_key:
             self.lock_global_lbl.setText(f"🔒 {by_key['global_guard'].label} — {by_key['global_guard'].detail}")
         if "manual_guard" in by_key:
             self.lock_manual_lbl.setText(f"🔒 {by_key['manual_guard'].label} — {by_key['manual_guard'].detail}")
 
+        self.preflight_pill.setToolTip("\n".join(report.summary_lines()))
         if report.ok:
             if jp_match is not None and jp_match.status == "WARNING":
                 self.preflight_pill.setText(f"Preflight: 0 {self.active_module_id.title()} PNGs")
@@ -671,7 +949,7 @@ class QuriaMainWindow(QMainWindow):
                 )
         else:
             missing_n = len(report.missing_required)
-            self.preflight_pill.setText(f"Preflight: {missing_n} Missing Path(s)")
+            self.preflight_pill.setText(f"Preflight: {missing_n} Input Issue(s)")
             self.preflight_pill.setStyleSheet(
                 f"padding: 4px 10px; border-radius: 10px; background: #4A1920; color: {COLOR_RED}; font-weight: 600;"
             )
@@ -713,7 +991,10 @@ class QuriaMainWindow(QMainWindow):
         chosen, _ = QFileDialog.getSaveFileName(self, "Save config.json", default_dest, "JSON (*.json)")
         if not chosen:
             return
+        self.config.normalize_shared_roots()
         saved = save_config(self.config, Path(chosen))
+        self._populate_fields_from_config()
+        self.refresh_preflight()
         self._refresh_cli_strip()
         self._log(f"Saved config: {saved}")
 
@@ -752,6 +1033,10 @@ class QuriaMainWindow(QMainWindow):
             self.btn_promote_all,
             self.btn_export_html,
             self.btn_export_light_html,
+            self.btn_qc_generate,
+            self.btn_run_quality_control,
+            self.btn_mode_name,
+            self.btn_mode_serif,
         ):
             btn.setEnabled(enabled)
 
@@ -797,9 +1082,10 @@ class QuriaMainWindow(QMainWindow):
         self._sync_config_from_fields()
         is_serif = self.active_module_id == "serif"
         body = (
-            "Promote approved Serif drafts into active provenance folders?\n\n"
-            "• Draft_Rendered/ → Re_Image/<Character>/ (ZERO cross-alt fan-out)\n"
-            "• Global/, Crunchyroll/, and Manual/ remain protected."
+            "Promote reviewed Serif files?\n\n"
+            "• Staged_Exact_Match/ → Global/ (add only)\n"
+            "• Draft_Rendered/ and Squeezed_Review/ → Re_Image/<Character>/\n"
+            "• Existing files, Crunchyroll/ and Manual/ remain untouched."
             if is_serif
             else "Promote staged assets into active provenance folders?\n\n"
             "• Staged_Exact_Match/  → Global/ (STRICT ADD-ONLY)\n"
@@ -822,6 +1108,10 @@ class QuriaMainWindow(QMainWindow):
         self._sync_config_from_fields()
         module = self.registry.get(self.active_module_id)
         cfg = self.config
+        report = module.preflight(cfg)
+        if not report.ok:
+            QMessageBox.warning(self, "Invalid Name inputs", "\n".join(report.summary_lines()))
+            return
         label = "Self-Contained Base64 HTML" if embed else "Lightweight Relative HTML"
         self._log(f"Exporting {label} + contact sheets ({module.module_id})...")
         self._start_worker("preview", lambda: module.build_previews(cfg, embed_images=embed))
@@ -832,8 +1122,24 @@ class QuriaMainWindow(QMainWindow):
         self.progress_bar.setFormat(f"Completed: {task_name}")
         self._set_action_buttons_enabled(True)
 
-        if task_name == "run" and isinstance(result, RunResult):
+        if task_name == "name_qc" and isinstance(result, dict):
+            self.qc_rows = result["rows"]
+            self.qc_gallery_path = Path(result["gallery"])
+            self.btn_qc_open_html.setEnabled(self.qc_gallery_path.is_file())
+            self._fill_qc_table()
+            self._log(
+                f"Name QC generated: {result['rendered']}/{result['total']} candidate(s), "
+                f"HTML: {result['gallery']}"
+            )
+            self._show_report_dialog(
+                "QC ready", self.qc_gallery_path,
+                f"Rendered {result['rendered']} of {result['total']} reference assets. "
+                f"Archived run: {result['run_id']}. Original files unchanged.",
+            )
+        elif task_name == "run" and isinstance(result, RunResult):
             self.decisions = result.decisions
+            self.name_gallery_path = Path(result.reports["gallery"])
+            self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
             self._update_badges_and_table()
             is_serif = result.module_id == "serif"
             self._log(
@@ -874,12 +1180,11 @@ class QuriaMainWindow(QMainWindow):
             )
             self.refresh_preflight()
         elif task_name == "preview" and isinstance(result, dict):
-            self._log(f"Exported gallery HTML: {result.get('gallery')}")
-            QMessageBox.information(
-                self,
-                "Gallery Exported",
-                f"Portable review gallery written to:\n{result.get('gallery')}",
-            )
+            self.name_gallery_path = Path(result["gallery"])
+            self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
+            self._log(f"Exported gallery HTML: {self.name_gallery_path}")
+            self._show_report_dialog("Gallery Exported", self.name_gallery_path,
+                                     "Pipeline review gallery is ready.")
 
     def _on_worker_error(self, task_name: str, error_msg: str) -> None:
         self.progress_bar.setRange(0, 1)
@@ -898,6 +1203,8 @@ class QuriaMainWindow(QMainWindow):
             if d.mapping_status in {"UNMAPPED_JP_NAME", "UNMAPPED_TEXT"} or d.bucket == BUCKET_UNMAPPED_TEXT
         )
 
+        for key, predicate in self._serif_filters.items():
+            self.badge_buttons[key].set_count(sum(predicate(d) for d in self.decisions))
         self.badge_buttons["ALL"].set_count(len(self.decisions))
         self.badge_buttons[BUCKET_EXACT_MATCH].set_count(counts[BUCKET_EXACT_MATCH])
         self.badge_buttons[BUCKET_NEEDS_RECOLOR].set_count(counts[BUCKET_NEEDS_RECOLOR])
@@ -914,12 +1221,22 @@ class QuriaMainWindow(QMainWindow):
             btn.set_active(k == key)
         self._apply_table_filter()
 
+    _serif_filters = {
+        "PADDED": lambda d: d.padded,
+        "DIMENSION_MISMATCH": lambda d: d.mapping_status == "DIMENSION_MISMATCH",
+        "TWO_LINE": lambda d: d.suspected_two_line,
+        "SQUEEZE": lambda d: d.scale_x < 1,
+    }
+
     def _apply_table_filter(self) -> None:
         query = self.search_input.text().strip().lower()
         is_serif = self.active_module_id == "serif"
         filtered: list[TriageDecision] = []
         for dec in self.decisions:
-            if self._active_filter == "DRAFT_RENDERED":
+            if self._active_filter in self._serif_filters:
+                if not self._serif_filters[self._active_filter](dec):
+                    continue
+            elif self._active_filter == "DRAFT_RENDERED":
                 if not dec.draft_rendered:
                     continue
             elif self._active_filter == "UNMAPPED_JP":
@@ -945,32 +1262,30 @@ class QuriaMainWindow(QMainWindow):
                 uid_disp = str(dec.unit_id if dec.unit_id is not None else dec.texture_id)
                 var_disp = f"{dec.variant} ({dec.variant_label})" if dec.variant_label else dec.variant
                 char_disp = dec.unit_name or dec.unit_name_jp or "(Unknown)"
-                jp_disp = dec.source_text_jp or "(image-only)"
-                en_disp = dec.target_text_en or "(unmapped)"
                 vals = [
-                    uid_disp,
-                    var_disp,
-                    dec.bucket,
-                    char_disp,
-                    jp_disp,
-                    en_disp,
-                    dec.jp_dimensions,
-                    dec.folder_name,
+                    uid_disp, var_disp, dec.bucket, char_disp, dec.jp_dimensions, dec.en_dimensions,
+                    dec.dimension_action, "Two-line?" if dec.suspected_two_line else "",
+                    ("! " if dec.scale_x < .7 else "") + f"{dec.scale_x:.2%}", dec.target_text_en, dec.folder_name,
                 ]
             else:
                 en_disp = dec.unit_name or (f"(UNMAPPED: {dec.unit_name_jp})" if dec.unit_name_jp else "(Unmapped)")
                 vals = [
                     str(dec.texture_id),
-                    dec.bucket,
+                    "NONE" if dec.bucket == BUCKET_SPECIAL_STYLE else dec.bucket,
                     en_disp,
                     dec.unit_name_jp,
                     dec.target_style,
                     dec.jp_dimensions,
                     dec.voice_en,
                     dec.folder_name,
+                    "Present" if dec.active_en_path else "Missing",
                 ]
             for col_idx, val in enumerate(vals):
                 item = QTableWidgetItem(val)
+                if is_serif:
+                    item.setToolTip(f"{val}\n{dec.reason}\n{dec.reference_origin} {dec.reference_path or ''}")
+                elif col_idx == 8 and dec.active_en_path:
+                    item.setToolTip(str(dec.active_en_path))
                 self.table.setItem(row_idx, col_idx, item)
 
     def _selected_decision(self) -> Optional[TriageDecision]:
@@ -994,7 +1309,12 @@ class QuriaMainWindow(QMainWindow):
         en_target = dec.output_path if (dec.output_path and dec.output_path.is_file()) else dec.source_en_path
         self.preview_en.set_image_path(en_target)
 
-        if dec.draft_rendered and dec.output_path and dec.output_path.is_file():
+        if (is_serif and dec.dimension_action == "SQUEEZE" and not dec.draft_rendered
+                and dec.output_path and dec.output_path.is_file()):
+            self.en_preview_title.setText(f"EN width {dec.scale_x:.2%} (→ Re_Image/)")
+            self.btn_approve_one.setText("Approve → Re_Image/")
+            can_approve = True
+        elif dec.draft_rendered and dec.output_path and dec.output_path.is_file():
             self.en_preview_title.setText("EN Draft Rendered (→ Re_Image/)")
             self.btn_approve_one.setText("Approve → Re_Image/")
             can_approve = True
@@ -1011,7 +1331,9 @@ class QuriaMainWindow(QMainWindow):
             self.btn_approve_one.setText("Approve & Promote Selected")
             can_approve = False
 
-        self.btn_approve_one.setEnabled(can_approve)
+        if dec.active_en_path:
+            self.btn_approve_one.setText("Already installed (review only)")
+        self.btn_approve_one.setEnabled(can_approve and not dec.active_en_path)
         self.btn_reject_one.setEnabled(bool(dec.output_path and dec.output_path.is_file()))
         if is_serif:
             self.btn_add_override.setEnabled(dec.unit_id is not None)

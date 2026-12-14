@@ -90,6 +90,13 @@ def _build_serif_workspace(root: Path) -> QuriaConfig:
     write_solid_rgba_png(en_serif_root / "Manual/chara_serif_140901.png", 512, 64, pink)
     write_solid_rgba_png(en_serif_root / "chara_serif_140901_03.png", 1024, 64, pink)
 
+    from PIL import Image
+    for png in en_serif_root.rglob("*.png"):
+        with Image.open(png) as raw:
+            image = Image.new("RGBA", raw.size)
+            image.paste(pink, (10, 5, raw.width - 10, raw.height - 5))
+        image.save(png)
+
     serif_overrides = root / "serif_overrides.json"
     serif_overrides.write_text(
         json.dumps(
@@ -131,13 +138,11 @@ def _build_serif_workspace(root: Path) -> QuriaConfig:
         ),
         outputs=OutputsConfig(
             active_en_dir=str(root / "en_textures/Alpha/Name"),
-            serif_active_en_dir=str(en_serif_root),
             global_subdir="Global",
             recolor_subdir="Re_Color",
             reimage_subdir="Re_Image",
             manual_subdir="Manual",
             work_dir=str(root / "_work/quria_name"),
-            serif_work_dir=str(root / "_work/quria_serif"),
         ),
         options=PipelineOptions(embed_gallery_images=True),
     )
@@ -174,7 +179,7 @@ class TestSerifModule(unittest.TestCase):
         serif_preflight = {i.key: i for i in SerifTextureModule().preflight(cfg).items}
         self.assertEqual(serif_preflight["jp_texture_matches"].status, "WARNING")
         name_preflight = {i.key: i for i in NameTextureModule().preflight(cfg).items}
-        self.assertEqual(name_preflight["jp_texture_matches"].status, "WARNING")
+        self.assertEqual(name_preflight["jp_textures"].status, "MISSING")
 
     @unittest.skipUnless(PIL_AVAILABLE, "Pillow is required for Serif rendering tests")
     def test_serif_layout_zero_clipping_and_gradient_palette(self) -> None:
@@ -224,7 +229,7 @@ class TestSerifModule(unittest.TestCase):
     @unittest.skipUnless(PIL_AVAILABLE, "Pillow is required for full Serif pipeline test")
     def test_full_serif_run_guardrail_roundtrip_validate_and_promote(self) -> None:
         cfg = _build_serif_workspace(self.root)
-        en_root = Path(cfg.outputs.serif_active_en_dir)
+        en_root = cfg.active_en_path_for("serif")
         crunchy_png = en_root / "Crunchyroll/chara_serif_105801.png"
         manual_png = en_root / "Manual/chara_serif_140901.png"
         crunchy_sha_before = sha256_file(crunchy_png)
@@ -251,10 +256,10 @@ class TestSerifModule(unittest.TestCase):
         self.assertTrue((serif_work / "reports/gallery.html").is_file())
 
         by_file = {d.filename: d for d in res.decisions}
-        # Existing in Crunchyroll/, Manual/, and Root
-        self.assertEqual(by_file["chara_serif_105801.png"].bucket, BUCKET_EXISTING)
+        # Stage legacy sources, preserve installed assets.
+        self.assertEqual(by_file["chara_serif_105801.png"].bucket, "EXACT_MATCH")
         self.assertEqual(by_file["chara_serif_140901.png"].bucket, BUCKET_EXISTING)
-        self.assertEqual(by_file["chara_serif_140901_03.png"].bucket, BUCKET_EXISTING)
+        self.assertEqual(by_file["chara_serif_140901_03.png"].bucket, "EXACT_MATCH")
         # Mapped via serif_overrides.json
         self.assertEqual(by_file["chara_serif_105801_03.png"].bucket, BUCKET_MISSING_MASTER)
         self.assertTrue(by_file["chara_serif_105801_03.png"].draft_rendered)

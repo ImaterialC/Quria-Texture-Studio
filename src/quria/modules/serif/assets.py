@@ -84,7 +84,7 @@ def scan_en_serif_tree(
 ) -> tuple[dict[tuple[int, str], list[SerifAssetInfo]], set[tuple[int, str]], dict[str, str]]:
     """Index existing active EN Serif assets strictly by `(unit_id, variant)`.
 
-    Supports `Global/`, legacy read-only `Crunchyroll/` (tagged `Global`),
+    Supports `Global/`, read-only legacy Crunchyroll/,
     `Manual/`, `Re_Color/`, `Re_Image/`, and root manual PNGs (`Root`).
     """
     active_by_key: dict[tuple[int, str], list[SerifAssetInfo]] = defaultdict(list)
@@ -126,7 +126,9 @@ def scan_en_serif_tree(
 
         top_dir = rel.parts[0] if len(rel.parts) > 1 else "root"
         top_lower = top_dir.casefold()
-        if top_lower in {global_lower, "crunchyroll"}:
+        if top_lower == "crunchyroll":
+            provenance = "Crunchyroll"
+        elif top_lower == global_lower:
             provenance = "Global"
         elif top_lower in {manual_lower, "custom"}:
             provenance = "Manual"
@@ -137,7 +139,7 @@ def scan_en_serif_tree(
         elif in_excluded:
             provenance = "ExcludedIncluded"
         else:
-            provenance = "Root"
+            provenance = "Root" if len(rel.parts) == 1 else "Unknown"
 
         folder_hint = rel.parts[1] if len(rel.parts) > 2 else top_dir
         width, height = read_png_dimensions(png_path)
@@ -168,3 +170,16 @@ def scan_en_serif_tree(
         active_by_key[ident].sort(key=lambda a: (priority.get(a.provenance, 9), a.relative_path.casefold()))
 
     return active_by_key, excluded_keys, preferred_folder_map
+
+
+ORGANIZED = {"Global", "Manual", "Re_Color", "Re_Image"}
+
+
+def external_references(root: Optional[Path]) -> dict[tuple[int, str], list[Path]]:
+    index = defaultdict(list)
+    if root and root.is_dir():
+        for path in sorted(root.rglob("*")):
+            parsed = parse_serif_filename(path.name)
+            if parsed and path.is_file():
+                index[(parsed[0], format_variant_key(parsed[1]))].append(path)
+    return index

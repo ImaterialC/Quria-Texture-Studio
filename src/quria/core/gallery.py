@@ -13,7 +13,8 @@ from typing import Any, Optional
 
 from quria import APP_BRANDING, __version__
 from quria.core.config import discover_jp_textures
-import re
+from quria.core.name_paths import SERIF_RE
+from quria.core.name_paths import require_name_textures
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -120,6 +121,14 @@ def render_gallery_html(
         or str(item.get("bucket", "")) == "UNMAPPED_TEXT"
     )
 
+    extra_filters = ""
+    if is_serif:
+        for key, label, count in (
+            ("DIMENSION_MISMATCH", "Dim Mismatch", sum(i.get("mapping_status") == "DIMENSION_MISMATCH" for i in items)),
+            ("TWO_LINE", "Suspected two-line", sum(is_truthy(i.get("suspected_two_line")) for i in items)),
+            ("SQUEEZE", "Squeezed", sum(float(i.get("scale_x") or 1) < 1 for i in items)),
+        ):
+            extra_filters += f'<button data-filter="{key}">{label} ({count})</button>'
     cards_html: list[str] = []
     for item in items:
         bucket = str(item.get("bucket", ""))
@@ -193,7 +202,36 @@ def render_gallery_html(
             variant_pill = f'<span class="badge VARIANT">{html.escape(v_tag)}{html.escape(v_desc)}</span>'
 
         serif_lines_html = ""
+        two = is_truthy(item.get("suspected_two_line"))
+        mismatch = mapping_status == "DIMENSION_MISMATCH"
+        scale = float(item.get("scale_x") or 1)
+        size_html = f"Size: <code>{html.escape(jp_dims)}</code>"
+        comparison = ""
         if is_serif:
+            size_html = (f'JP Size: <code>{html.escape(jp_dims)}</code> | '
+                         f'EN Size: <code>{html.escape(item.get("en_dimensions") or "—")}</code>')
+            action = item.get("dimension_action") or ""
+            if action:
+                variant_pill += f' <span class="badge VARIANT">{html.escape(action)}</span>'
+            if two:
+                variant_pill += ' <span class="badge UNMAPPED">Suspected two-line</span>'
+            if scale < 1:
+                style = "UNMAPPED" if scale < 0.7 else "VARIANT"
+                percent = html.escape(item.get("scale_x_percent") or f"{scale:.2%}")
+                variant_pill += f' <span class="badge {style}">Width {percent}{" · Review" if scale < 0.7 else ""}</span>'
+            shown = {preview_target}
+            for field, label in (("source_en_path", "Source EN"), ("reference_path", "Reference"),
+                                 ("active_en_path", "Active EN")):
+                raw = item.get(field)
+                if not raw or Path(raw) in shown:
+                    continue
+                shown.add(Path(raw))
+                src = encode_png_data_uri(Path(raw)) if embed_images else _rel_url(Path(raw), reports_dir)
+                if src:
+                    comparison += (f'<figure><figcaption>{label}</figcaption><div class="checker serif-checker">'
+                                   f'<img loading="lazy" src="{html.escape(src)}" alt="{label}"></div></figure>')
+            size_html += " " + html.escape(item.get("reference_origin") or "")
+        if is_serif and (target_text_en or bucket not in {"EXISTING", "EXACT_MATCH"}):
             jp_line_disp = html.escape(source_text_jp) if source_text_jp else '<span class="muted">(image-only JP source)</span>'
             en_line_disp = (
                 f'<code>{html.escape(target_text_en)}</code>'
@@ -213,9 +251,9 @@ def render_gallery_html(
 
         cards_html.append(
             f"""
-            <article class="card" data-bucket="{html.escape(bucket)}" data-padded="{'1' if padded else '0'}" data-draft="{'1' if draft_rendered else '0'}" data-unmapped="{'1' if is_unmapped else '0'}" data-search="{html.escape(search_text)}">
+            <article class="card" data-two="{int(two)}" data-mismatch="{int(mismatch)}" data-squeezed="{int(scale < 1)}" data-bucket="{html.escape(bucket)}" data-padded="{'1' if padded else '0'}" data-draft="{'1' if draft_rendered else '0'}" data-unmapped="{'1' if is_unmapped else '0'}" data-search="{html.escape(search_text)}">
               <header>
-                <span class="badge {html.escape(bucket)}">{html.escape(bucket)}</span>
+                <span class="badge {html.escape(bucket)}">{html.escape("NONE" if not is_serif and bucket == "SPECIAL_STYLE_REVIEW" else bucket)}</span>
                 {variant_pill}
                 {unmapped_pill}
                 <strong>{html.escape(id_display)}</strong> &mdash; {html.escape(title_text)}
@@ -223,7 +261,7 @@ def render_gallery_html(
               <div class="meta">
                 Folder: <code>{html.escape(folder_name)}</code> |
                 Style: <code class="style-{html.escape(target_style)}">{html.escape(target_style)}</code> |
-                Size: <code>{html.escape(jp_dims)}</code>{pad_badge}{va_badge}
+                {size_html}{pad_badge}{va_badge}
               </div>
               {serif_lines_html}
               <div class="{compare_cls}">
@@ -235,6 +273,7 @@ def render_gallery_html(
                   <figcaption>{html.escape(en_label)}</figcaption>
                   <div class="{checker_cls}">{en_img_html}</div>
                 </figure>
+                {comparison}
               </div>
               <p class="reason">{html.escape(reason)}</p>
             </article>
@@ -311,13 +350,14 @@ def render_gallery_html(
   </div>
   <div class="toolbar">
     <button class="active" data-filter="ALL">All ({len(items)})</button>
-    {'' if is_serif else f'<button data-filter="EXACT_MATCH">Exact Match ({counts["EXACT_MATCH"]})</button>'}
+    <button data-filter="EXACT_MATCH">Exact Match ({counts["EXACT_MATCH"]})</button>
     {'' if is_serif else f'<button data-filter="NEEDS_RECOLOR">Needs Recolor ({counts["NEEDS_RECOLOR"]})</button>'}
-    {'' if is_serif else f'<button data-filter="PADDED">Padded ({padded_total})</button>'}
+    <button data-filter="PADDED">Padded ({padded_total})</button>
+    {extra_filters}
     <button data-filter="DRAFT_RENDERED">Draft Rendered ({draft_total})</button>
     <button data-filter="MISSING_MASTER">Missing Master ({counts['MISSING_MASTER']})</button>
     <button data-filter="UNMAPPED_JP">{'Unmapped Text' if is_serif else 'Unmapped JP'} ({unmapped_total})</button>
-    <button data-filter="SPECIAL_STYLE_REVIEW">Special Review ({counts['SPECIAL_STYLE_REVIEW']})</button>
+    <button data-filter="SPECIAL_STYLE_REVIEW">{"Special Review" if is_serif else "None / skipped"} ({counts['SPECIAL_STYLE_REVIEW']})</button>
     <button data-filter="EXISTING">Existing ({counts['EXISTING']})</button>
     <input id="search" type="search" placeholder="{'Filter by unit ID, variant, character, or JP/EN serif text...' if is_serif else 'Filter by ID, EN/JP name, VA, or folder...'}">
   </div>
@@ -334,6 +374,9 @@ def render_gallery_html(
     const q = searchInput.value.trim().toLowerCase();
     cards.forEach(card => {{
       let matchBucket = activeFilter === 'ALL' || card.dataset.bucket === activeFilter;
+      if (activeFilter === 'TWO_LINE') matchBucket = card.dataset.two === '1';
+      if (activeFilter === 'DIMENSION_MISMATCH') matchBucket = card.dataset.mismatch === '1';
+      if (activeFilter === 'SQUEEZE') matchBucket = card.dataset.squeezed === '1';
       if (activeFilter === 'PADDED') matchBucket = card.dataset.padded === '1';
       if (activeFilter === 'DRAFT_RENDERED') matchBucket = card.dataset.draft === '1';
       if (activeFilter === 'UNMAPPED_JP') matchBucket = card.dataset.unmapped === '1';
@@ -473,25 +516,17 @@ def build_previews_from_manifest(
 
     with manifest_path.open("r", encoding="utf-8-sig", newline="") as stream:
         rows = list(csv.DictReader(stream))
+    if not rows:
+        raise ValueError("The pipeline manifest contains 0 assets. Correct JP/EN Name folders and run the pipeline before exporting HTML.")
 
     jp_dir = jp_dir.resolve()
-    jp_index: dict[str, Path] = {
-        p.name.casefold(): p for p in discover_jp_textures(jp_dir, re.compile(r"^.*\.png$", re.IGNORECASE))
-    }
+    sources = (discover_jp_textures(jp_dir, SERIF_RE) if module_label.lower() == "serif"
+               else require_name_textures(jp_dir).values())
+    jp_index = {p.name.casefold(): p for p in sources}
 
     def _resolve_jp_path(row: dict[str, str]) -> Path:
-        raw_jp = (row.get("jp_path") or "").strip()
-        if raw_jp:
-            cand = Path(raw_jp)
-            if cand.is_file():
-                return cand
-        fname = row.get("filename", "")
-        if fname:
-            indexed = jp_index.get(fname.casefold())
-            if indexed is not None:
-                return indexed
-            return jp_dir / fname
-        return jp_dir
+        name = row["filename"]
+        return jp_index.get(name.casefold(), jp_dir / name)
 
     jp_ref_dir = reports_dir / "jp_ref"
     copied_count = 0
@@ -579,7 +614,7 @@ def build_previews_from_manifest(
                     "images": [("Staged EN", out_p), ("JP target", jp_path)],
                 }
             )
-        elif bucket == "MISSING_MASTER" and is_truthy(row.get("draft_rendered")) and out_p and out_p.is_file():
+        elif (is_serif or bucket == "MISSING_MASTER") and is_truthy(row.get("draft_rendered")) and out_p and out_p.is_file():
             en_text = (row.get("target_text_en") or "").strip()
             extra_tag = f" | {en_text[:60]}" if (is_serif and en_text) else (f" | VA: {voice_en}" if voice_en else "")
             draft_entries.append(
@@ -615,6 +650,12 @@ def build_previews_from_manifest(
     sheets: dict[str, list[Path]] = {}
     if PIL_AVAILABLE:
         if is_serif:
+            sheets["exact"] = write_contact_sheets(
+                exact_entries, "exact_match_sample_sheet", previews_dir, images_per_entry=2, rows_per_sheet=5, stacked_wide=True
+            )
+            sheets["padded"] = write_contact_sheets(
+                padded_entries, "padded_canvas_review_sheet", previews_dir, images_per_entry=3, rows_per_sheet=4, stacked_wide=True
+            )
             sheets["draft"] = write_contact_sheets(
                 draft_entries, "draft_rendered_sheet", previews_dir, images_per_entry=2, rows_per_sheet=5, stacked_wide=True
             )

@@ -14,6 +14,7 @@ from PIL import Image
 
 from quria.core.config import discover_jp_textures
 from quria.core.guards import ProtectedFolderGuard, sha256_file
+from quria.core.name_paths import require_name_textures
 from quria.core.name_resolver import contains_japanese_script, normalize_voice_jp
 
 
@@ -21,26 +22,11 @@ DEFAULT_HARD_EXCLUDED_DRAFT_IDS: frozenset[int] = frozenset({1185})
 _SERIF_FILENAME_RE = re.compile(r"^chara_serif_(\d+)(?:_(\d+))?\.png$", re.IGNORECASE)
 
 
-def _build_jp_lookup(jp_dir: Path) -> dict[str, Path]:
+def _serif_jp_lookup(jp_dir: Path) -> dict[str, Path]:
     return {
         p.name.casefold(): p
-        for p in discover_jp_textures(jp_dir, re.compile(r"^.*\.png$", re.IGNORECASE))
+        for p in discover_jp_textures(jp_dir, _SERIF_FILENAME_RE)
     }
-
-
-def _resolve_row_jp(row: dict[str, str], jp_dir: Path, jp_index: dict[str, Path]) -> Path:
-    raw = (row.get("jp_path") or "").strip()
-    if raw:
-        cand = Path(raw)
-        if cand.is_file():
-            return cand
-    fname = row.get("filename", "")
-    if fname:
-        hit = jp_index.get(fname.casefold())
-        if hit is not None:
-            return hit
-        return jp_dir / fname
-    return jp_dir
 
 
 @dataclass(frozen=True)
@@ -172,14 +158,17 @@ def verify_protected_git_clean(
 def verify_unique_active_filenames(
     en_root: Path,
     excluded_dirs: Iterable[str] = ("New folder", "[Dump]", "Template"),
+    *, serif: bool = False,
 ) -> int:
-    """Fail if duplicate active chara_name PNG filenames exist across active provenance trees."""
+    """Check installed assets. Legacy Serif inputs remain in place after promotion."""
     excluded_lower = {d.casefold() for d in excluded_dirs}
     by_name: dict[str, list[str]] = {}
     if not en_root.is_dir():
         return 0
     for path in en_root.rglob("*.png"):
         relative = path.relative_to(en_root)
+        if serif and (len(relative.parts) == 1 or relative.parts[0].casefold() == "crunchyroll"):
+            continue
         if any(part.casefold() in excluded_lower for part in relative.parts[:-1]):
             continue
         key = path.name.casefold()
@@ -225,8 +214,8 @@ def verify_staged_exact(
     rows: list[dict[str, str]],
 ) -> tuple[int, int]:
     """Verify Staged_Exact_Match/ PNGs match JP dimensions and source EN template (or padded center)."""
+    jp_sources = {path.name.casefold(): path for path in require_name_textures(jp_dir).values()}
     exact_root = (work_dir / "Staged_Exact_Match").resolve()
-    jp_index = _build_jp_lookup(jp_dir)
     exact_rows = [row for row in rows if row.get("bucket") == "EXACT_MATCH" and _is_truthy(row.get("applied"))]
     expected_paths: set[Path] = set()
     padded_count = 0
@@ -235,7 +224,7 @@ def verify_staged_exact(
         filename = row.get("filename", "")
         staged = Path(row.get("output_path", "")).resolve()
         source_en = Path(row.get("source_en_path", "")).resolve()
-        jp = _resolve_row_jp(row, jp_dir, jp_index)
+        jp = jp_sources.get(filename.casefold(), jp_dir / filename)
         if exact_root not in staged.parents:
             raise RuntimeError(f"Staged exact-match output is not under Staged_Exact_Match/: {staged}")
         if not staged.is_file() or not source_en.is_file() or not jp.is_file():
@@ -282,8 +271,8 @@ def verify_recolors(
     rows: list[dict[str, str]],
 ) -> tuple[int, int]:
     """Verify staged Needs_Review_Recolored/ PNGs preserve alpha & dimensions."""
+    jp_sources = {path.name.casefold(): path for path in require_name_textures(jp_dir).values()}
     recolor_root = (work_dir / "Needs_Review_Recolored").resolve()
-    jp_index = _build_jp_lookup(jp_dir)
     recolor_rows = [row for row in rows if row.get("bucket") == "NEEDS_RECOLOR" and _is_truthy(row.get("recolored"))]
     expected_paths: set[Path] = set()
     padded_count = 0
@@ -292,7 +281,7 @@ def verify_recolors(
         filename = row.get("filename", "")
         staged = Path(row.get("output_path", "")).resolve()
         source_en = Path(row.get("source_en_path", "")).resolve()
-        jp = _resolve_row_jp(row, jp_dir, jp_index)
+        jp = jp_sources.get(filename.casefold(), jp_dir / filename)
         if recolor_root not in staged.parents:
             raise RuntimeError(f"Recolored output is not staged under Needs_Review_Recolored/: {staged}")
         if not staged.is_file() or not source_en.is_file() or not jp.is_file():
@@ -341,9 +330,12 @@ def verify_missing_masters(
     rows: list[dict[str, str]],
     *,
     buckets: Iterable[str] = ("MISSING_MASTER",),
+    serif: bool = False,
 ) -> int:
+    jp_sources = _serif_jp_lookup(jp_dir) if serif else {
+        path.name.casefold(): path for path in require_name_textures(jp_dir).values()
+    }
     missing_root = (work_dir / "reports/Missing_Masters").resolve()
-    jp_index = _build_jp_lookup(jp_dir)
     bucket_set = set(buckets)
     missing_rows = [row for row in rows if row.get("bucket") in bucket_set and (row.get("missing_master_path") or "").strip()]
     expected_paths: set[Path] = set()
@@ -351,7 +343,7 @@ def verify_missing_masters(
     for row in missing_rows:
         filename = row.get("filename", "")
         copied = Path(row.get("missing_master_path", "")).resolve()
-        jp = _resolve_row_jp(row, jp_dir, jp_index)
+        jp = jp_sources.get(filename.casefold(), jp_dir / filename)
         if missing_root not in copied.parents:
             raise RuntimeError(f"Missing-master copy is not under reports/Missing_Masters/: {copied}")
         if not copied.is_file() or not jp.is_file():
@@ -377,8 +369,8 @@ def verify_draft_rendered(
     excluded_draft_ids: Iterable[int] = DEFAULT_HARD_EXCLUDED_DRAFT_IDS,
 ) -> int:
     """Verify Draft_Rendered/ PNGs: zero-clipping, non-empty alpha, Karin 1185 absent, zero raw JP text."""
+    jp_sources = {path.name.casefold(): path for path in require_name_textures(jp_dir).values()}
     draft_root = (work_dir / "reports/Draft_Rendered").resolve()
-    jp_index = _build_jp_lookup(jp_dir)
     excluded_set = frozenset(int(i) for i in excluded_draft_ids)
     expected_paths: set[Path] = set()
 
@@ -400,7 +392,7 @@ def verify_draft_rendered(
 
         filename = row.get("filename", "")
         draft_path = Path(row.get("output_path", "")).resolve()
-        jp = _resolve_row_jp(row, jp_dir, jp_index)
+        jp = jp_sources.get(filename.casefold(), jp_dir / filename)
         if draft_root not in draft_path.parents:
             raise RuntimeError(f"Draft output is not under reports/Draft_Rendered/: {draft_path}")
         if not draft_path.is_file() or not jp.is_file():
@@ -455,6 +447,8 @@ def validate_name_run(
         raise FileNotFoundError(f"Missing pipeline manifest: {manifest_path}")
 
     rows = read_manifest(manifest_path)
+    if not rows:
+        raise ValueError("Name manifest contains 0 assets; run the pipeline with a valid JP Name source.")
     counts = Counter(row.get("bucket", "") for row in rows)
 
     if check_git_clean:
@@ -488,81 +482,87 @@ def validate_name_run(
     )
 
 
-def verify_serif_drafts(
-    work_dir: Path,
-    jp_dir: Path,
-    rows: list[dict[str, str]],
-) -> int:
-    """Verify Serif Draft_Rendered/ PNGs: exact JP dims, zero clipping, zero raw JP text, strict variant parity."""
-    draft_root = (work_dir / "reports/Draft_Rendered").resolve()
-    jp_index = _build_jp_lookup(jp_dir)
-    expected_paths: set[Path] = set()
+def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int]) -> None:
+    """Recheck the source and exact transform for QA and both promotion entry points."""
+    from quria.modules.serif.dimensions import centered, measure, read_rgba
 
+    name = row["filename"]
+    path = Path(row["output_path"])
+    output = path.resolve()
+    match = _SERIF_FILENAME_RE.fullmatch(name)
+    if (not match or str(int(match[1])) != row["unit_id"]
+            or (f"{int(match[2]):02d}" if match[2] else "base") != row["variant"]):
+        raise RuntimeError(f"Serif manifest variant mismatch: {name}")
+    draft = _is_truthy(row.get("draft_rendered"))
+    exact = row["bucket"] == "EXACT_MATCH"
+    stage = "Staged_Exact_Match" if exact else ("reports/Draft_Rendered" if draft else "reports/Squeezed_Review")
+    root = work.resolve() / stage
+    if (not output.is_file() or output.parent.parent != root or output.name != name
+            or output.parent.name != row["folder_name"] or path.is_symlink() or path.absolute() != output):
+        raise RuntimeError(f"Unexpected or missing Serif output: {output}")
+    result = read_rgba(output)
+    box = result.getchannel("A").getbbox()
+    if result.size != target or not box or min(box[0], box[1], target[0] - box[2], target[1] - box[3]) < 2:
+        raise RuntimeError(f"Invalid Serif dimensions or border alpha: {name}")
+    scale = float(row["scale_x"])
+    if not 0.5 <= scale <= 1:
+        raise RuntimeError(f"Invalid Serif scale: {name}")
+    if draft:
+        text = row["target_text_en"].strip()
+        if (exact or row["bucket"] not in {"MISSING_MASTER", "SPECIAL_STYLE_REVIEW"}
+                or row["mapping_status"] == "UNMAPPED_TEXT"
+                or not text or contains_japanese_script(text) or len(text.splitlines()) != 1
+                or "\\n" in text or int(row["font_size"]) < (16 if target[1] <= 32 else 20)):
+            raise RuntimeError(f"Invalid single-line Serif draft: {name}")
+    else:
+        source = Path(row["source_en_path"])
+        src_match = _SERIF_FILENAME_RE.fullmatch(source.name)
+        if (not src_match or int(match[1]) != int(src_match[1])
+                or int(match[2] or -1) != int(src_match[2] or -1)):
+            raise RuntimeError(f"Serif source variant mismatch: {name}")
+        original = read_rgba(source)
+        fit = measure(original, target)
+        allowed = {"EXACT", "PAD", "REFRAME"} if exact else {"SQUEEZE"}
+        if (fit.action not in allowed or fit.action != row["dimension_action"] or fit.scale != scale
+                or fit.two_line or _is_truthy(row.get("suspected_two_line"))):
+            raise RuntimeError(f"Ineligible Serif source for {stage}: {name}")
+        if fit.action == "EXACT":
+            if sha256_file(output) != sha256_file(source):
+                raise RuntimeError(f"Changed exact Serif copy: {name}")
+        elif centered(original, fit, target).tobytes() != result.tobytes():
+            raise RuntimeError(f"Changed centered Serif pixels: {name}")
+    if sha256_file(output) != row["output_sha256"]:
+        raise RuntimeError(f"Changed Serif output: {name}")
+
+
+def verify_serif_staging(work: Path, jp: Path, rows: list[dict[str, str]]) -> tuple[int, int, int]:
+    """Check current pixels and account for every staging file, including stale copies."""
+    lookup = _serif_jp_lookup(jp)
+    expected = set()
+    exact = padded = drafts = 0
     for row in rows:
-        is_draft = _is_truthy(row.get("draft_rendered"))
-        bucket = row.get("bucket", "")
-        mapping_status = row.get("mapping_status", "")
-
-        if (bucket == "UNMAPPED_TEXT" or mapping_status == "UNMAPPED_TEXT") and is_draft:
-            raise RuntimeError(
-                f"Unmapped serif guardrail violation: draft rendered for UNMAPPED_TEXT row ({row.get('filename')})."
-            )
-        if not is_draft:
-            continue
-
-        target_en = (row.get("target_text_en") or "").strip()
-        if not target_en or contains_japanese_script(target_en):
-            raise RuntimeError(
-                f"Unmapped serif guardrail violation: empty or Japanese target_text_en on rendered draft ({row.get('filename')})."
-            )
-
-        filename = row.get("filename", "")
-        match = _SERIF_FILENAME_RE.match(filename)
-        if match is None:
-            raise RuntimeError(f"Invalid Serif filename in manifest: {filename}")
-        parsed_uid = int(match.group(1))
-        parsed_var = f"{int(match.group(2)):02d}" if match.group(2) is not None else "base"
-
-        row_uid = (row.get("unit_id") or "").strip()
-        row_var = (row.get("variant") or "").strip()
-        if row_uid and int(row_uid) != parsed_uid:
-            raise RuntimeError(f"Serif unit_id parity mismatch: filename={filename} vs manifest unit_id={row_uid}")
-        if row_var and row_var != parsed_var:
-            raise RuntimeError(f"Serif variant parity mismatch: filename={filename} vs manifest variant={row_var}")
-
-        draft_path = Path(row.get("output_path", "")).resolve()
-        jp = _resolve_row_jp(row, jp_dir, jp_index)
-        if draft_root not in draft_path.parents:
-            raise RuntimeError(f"Serif draft output is not under reports/Draft_Rendered/: {draft_path}")
-        if not draft_path.is_file() or not jp.is_file():
-            raise RuntimeError(f"Missing Serif draft PNG or JP target for {filename}: {draft_path}")
-        if draft_path.name.casefold() != filename.casefold():
-            raise RuntimeError(f"Serif draft filename mismatch: expected {filename}, got {draft_path.name}")
-
-        jp_w, jp_h = _dimensions(jp)
-        if _dimensions(draft_path) != (jp_w, jp_h):
-            raise RuntimeError(f"Serif draft dimensions differ from JP target: {filename}")
-
-        with Image.open(draft_path) as img:
-            alpha = img.convert("RGBA").getchannel("A")
-            _, max_alpha = alpha.getextrema()
-            if max_alpha == 0:
-                raise RuntimeError(f"Rendered Serif draft is completely transparent: {filename}")
-            bounds = alpha.getbbox()
-            if bounds is None or bounds[0] <= 0 or bounds[1] <= 0 or bounds[2] >= jp_w or bounds[3] >= jp_h:
-                raise RuntimeError(
-                    f"Rendered Serif draft clipped canvas boundary for {filename}: {bounds} in {(jp_w, jp_h)}"
-                )
-        expected_paths.add(draft_path)
-
-    actual_paths = {p.resolve() for p in draft_root.rglob("*.png")} if draft_root.exists() else set()
-    unexpected = actual_paths - expected_paths
-    missing = expected_paths - actual_paths
-    if unexpected:
-        raise RuntimeError("Draft_Rendered contains unreferenced PNGs: " + ", ".join(str(p) for p in sorted(unexpected)))
-    if missing:
-        raise RuntimeError("Manifest Serif drafts are missing from Draft_Rendered/: " + ", ".join(str(p) for p in sorted(missing)))
-    return len(actual_paths)
+        name = row["filename"]
+        original = lookup.get(name.casefold())
+        if not original:
+            raise RuntimeError(f"Missing JP Serif: {name}")
+        if row["bucket"] == "EXISTING":
+            en = Path(row["source_en_path"])
+            target = _dimensions(original)
+            sizes = f"{target[0]}x{target[1]}"
+            if (not en.is_file() or _dimensions(en) != target or row["en_dimensions"] != sizes
+                    or row["jp_dimensions"] != sizes or _is_truthy(row.get("suspected_two_line"))):
+                raise RuntimeError(f"Invalid EXISTING Serif dimensions or layout: {name}")
+        if row["bucket"] == "EXACT_MATCH" or row.get("output_path") or _is_truthy(row.get("draft_rendered")):
+            verify_serif_output(row, work, _dimensions(original))
+            expected.add(Path(row["output_path"]).resolve())
+            exact += row["bucket"] == "EXACT_MATCH"
+            padded += _is_truthy(row.get("padded"))
+            drafts += _is_truthy(row.get("draft_rendered"))
+    for stage in ("Staged_Exact_Match", "reports/Squeezed_Review", "reports/Draft_Rendered"):
+        for png in (work / stage).rglob("*.png"):
+            if png.resolve() not in expected:
+                raise RuntimeError(f"Unreferenced Serif output: {png}")
+    return exact, padded, drafts
 
 
 def validate_serif_run(
@@ -601,11 +601,11 @@ def validate_serif_run(
         if violations:
             raise RuntimeError("Protected folder snapshot mismatch:\n" + "\n".join(violations))
 
-    unique_count = verify_unique_active_filenames(en_root, excluded_dirs=excluded_release_dirs)
+    unique_count = verify_unique_active_filenames(en_root, excluded_dirs=excluded_release_dirs, serif=True)
+    exact_count, padded_count, draft_count = verify_serif_staging(work_root, jp_root, rows)
     missing_count = verify_missing_masters(
-        work_root, jp_root, rows, buckets=("MISSING_MASTER", "UNMAPPED_TEXT")
+        work_root, jp_root, rows, buckets=("MISSING_MASTER", "UNMAPPED_TEXT", "SPECIAL_STYLE_REVIEW"), serif=True
     )
-    draft_count = verify_serif_drafts(work_root, jp_root, rows)
     unmapped_count = sum(
         1 for r in rows if r.get("bucket") == "UNMAPPED_TEXT" or r.get("mapping_status") == "UNMAPPED_TEXT"
     )
@@ -613,8 +613,8 @@ def validate_serif_run(
     return ValidationSummary(
         unique_active_filenames=unique_count,
         va_parity_checked=0,
-        staged_exact_count=0,
-        staged_exact_padded=0,
+        staged_exact_count=exact_count,
+        staged_exact_padded=padded_count,
         staged_recolor_count=0,
         staged_recolor_padded=0,
         missing_master_count=missing_count,

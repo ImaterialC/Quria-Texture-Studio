@@ -39,7 +39,8 @@
       "cdn_url": "",
       "prefer": "local_then_cdn"
     },
-    "serif_overrides": "serif_overrides.json"
+    "serif_overrides": "serif_overrides.json",
+    "global_datamine_root": ""
   },
   "outputs": {
     "active_en_dir": "",
@@ -47,9 +48,7 @@
     "recolor_subdir": "Re_Color",
     "reimage_subdir": "Re_Image",
     "manual_subdir": "Manual",
-    "work_dir": "_work/quria_name",
-    "serif_active_en_dir": "",
-    "serif_work_dir": "_work/quria_serif"
+    "work_dir": "_work/quria_name"
   },
   "options": {
     "pad_canvas": true,
@@ -63,6 +62,7 @@
       "New folder",
       "[Dump]",
       "Template"
-    ]
+    ],
+    "reference_mode": "auto"
   }
 }

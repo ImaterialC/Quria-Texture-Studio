@@ -63,6 +63,15 @@ class TriageDecision:
     source_text_jp: str = ""
     target_text_en: str = ""
     text_source: str = ""
+    active_en_path: Optional[Path] = None
+    reference_origin: str = ""
+    reference_path: Optional[Path] = None
+    en_dimensions: str = ""
+    dimension_action: str = ""
+    ink_bbox: str = ""
+    scale_x: float = 1.0
+    suspected_two_line: bool = False
+    font_size: int = 0
 
 
 @dataclass

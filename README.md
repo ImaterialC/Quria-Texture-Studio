@@ -2,7 +2,7 @@
 
 > **Authored by Cornelia** — Modular localization toolchain, QA validator, and PySide6 desktop studio for *Princess Connect! Re:Dive* (`ImaterialC/PriconneRe-TL`) alpha textures.
 
-Quria generalizes and hardens the proven **Round 6A Name texture localization pipeline** from `ImaterialC/PriconneRe-TL` (`feat/name-texture-pipeline`) into a standalone, path-independent studio with native support for **raw Cygames JP CDN `master.db`**, pure 4-folder provenance (`Global/`, `Manual/`, `Re_Color/`, `Re_Image/`), unbreakable Base64 HTML review galleries, and a clean plugin architecture ready to clone for **`Serif`** catchphrase textures.
+Quria generalizes and hardens the proven **Round 6A Name texture localization pipeline** from `ImaterialC/PriconneRe-TL` (`feat/name-texture-pipeline`) into a standalone, path-independent studio with native support for **raw Cygames JP CDN `master.db`**, pure 4-folder provenance (`Global/`, `Manual/`, `Re_Color/`, `Re_Image/`), unbreakable Base64 HTML review galleries, and a **`Serif`** pipeline for catchphrase textures.
 
 ---
 
@@ -58,7 +58,7 @@ Quria-Texture-Studio/
 │   │   └── plugin.py                # TextureModule ABC & ModuleRegistry
 │   ├── modules/
 │   │   ├── name/                    # Active Name (chara_name_*.png) module
-│   │   └── serif/                   # Ready scaffold for Serif (chara_serif_*.png) cloning
+│   │   └── serif/                   # Serif catchphrases and ascension variants
 │   ├── cli/                         # Headless CLI subcommands + shared CLI builder
 │   └── gui/                         # PySide6 dark-slate + gold/pink desktop studio
 └── tests/                           # 100% offline unit tests (modified DB, raw JP DB, GUI smoke)
@@ -100,7 +100,7 @@ Each entry in `sources` accepts a local file/folder path, an optional `cdn_url` 
   "active_module": "name",
   "sources": {
     "master_db": { "local_path": "D:/Kyouka-Reference/sample/master.db", "cdn_url": "", "prefer": "local_then_cdn" },
-    "jp_textures": { "local_path": "D:/Misora-Reference/Datamine/name", "cdn_url": "", "prefer": "local_then_cdn" },
+    "jp_textures": { "local_path": "D:/CDN", "cdn_url": "", "prefer": "local_then_cdn" },
     "name_dictionary": { "local_path": "D:/PriconneRe-TL/src/BepInEx/Translation/en/Text/Character/1_Names.txt", "cdn_url": "", "prefer": "local_then_cdn" },
     "va_dictionary": { "local_path": "D:/PriconneRe-TL/src/BepInEx/Translation/en/Text/Character/2_Voice Actress.txt", "cdn_url": "", "prefer": "local_then_cdn" },
     "unit_names_fallback": { "local_path": "D:/PriconneRe-TL/src/BepInEx/Translation/en/Other/unit_names.txt", "cdn_url": "", "prefer": "local_then_cdn" },
@@ -108,7 +108,7 @@ Each entry in `sources` accepts a local file/folder path, an optional `cdn_url` 
     "font_path": ""
   },
   "outputs": {
-    "active_en_dir": "D:/PriconneRe-TL/src/BepInEx/Translation/en/Other/Alpha/Name",
+    "active_en_dir": "D:/PriconneRe-TL",
     "global_subdir": "Global",
     "recolor_subdir": "Re_Color",
     "reimage_subdir": "Re_Image",
@@ -125,6 +125,15 @@ Each entry in `sources` accepts a local file/folder path, an optional `cdn_url` 
   }
 }
 ```
+
+Set the **Datamine root (JP)** and **Translation repository root** once. Switching between Name and Serif resolves the module's paths automatically:
+
+| Mode | JP (standard CDN layout) | EN (relative to repository root) | Default work path |
+|---|---|---|---|
+| Name | `a/unit/name` | `src/BepInEx/Translation/en/Other/Alpha/Name` | `_work/quria_name` |
+| Serif | `a/unit/serif` | `src/BepInEx/Translation/en/Other/Alpha/Serif` | `_work/quria_serif` |
+
+The existing config keys remain compatible: `sources.jp_textures.local_path` and `outputs.active_en_dir` now accept the shared roots. Canonical legacy leaf paths are normalized in memory on load; the JSON file changes only when explicitly saved. Standalone module folders and custom datamine roots remain supported; when the standard CDN layout is absent, the module uses filename-filtered discovery. Missing canonical module folders are reported rather than silently falling back to the other module.
 
 If any folder is moved or deleted later, Quria's preflight check highlights the exact missing path in CLI and GUI without crashing.
 
@@ -154,7 +163,7 @@ Launch the dark-slate + gold/pink studio by double-clicking **`launch_quria.bat`
 quria gui --config config.json
 ```
 
-1. **Header & Mode Switcher:** Switch between **Name (Active)** and **Serif (Ready)**, monitor the live **Preflight Status Pill**, and open/save/initialize `config.json`.
+1. **Header & Mode Switcher:** Switch between **Name (Active)** and **Serif (Active)**, monitor the live **Preflight Status Pill**, and open/save/initialize `config.json`.
 2. **Left Sources & Protected Folders Drawer:** Pick local files/folders or paste CDN URLs; live status dots indicate `OK`, `CDN_READY`, `WARNING`, or `MISSING`. Protected lock badges confirm `🔒 Global/` and `🔒 Manual/` invariants at a glance.
 3. **Triage Badges & Filterable Table:** Click summary chips (`All`, `Exact Match`, `Needs Recolor`, `Drafts`, `Missing Master`, `Unmapped JP`, `Special Review`, `Existing`) or search by ID, EN/JP name, VA, or folder.
 4. **Live Side-by-Side Checkerboard Preview:** Inspect `JP Datamine` vs `EN Staged / Draft` with `Fit / 1x / 2x` zoom. Directly click **Approve → Global/ (Add-Only)**, **Approve → Re_Color/**, **Approve → Re_Image/**, or **Reject Staged File**.
@@ -187,15 +196,20 @@ Every `config.json` path or URL can also be overridden directly via CLI flags (`
 
 ---
 
-## `Serif` Roadmap (Plugin Architecture)
+## Serif review and export
 
-`quria.modules.serif.SerifTextureModule` already implements the `TextureModule` contract and plugs into both the CLI (`--module serif`) and the GUI Mode Switcher:
+Use the same JP and translation roots as Name. The Serif Pipeline tab and CLI write to the separate Serif work directory. The optional external Global root accepts `serif/` or `a/unit/serif/`. In `auto`, configuring that root enables reference mode. Use `--reference-mode incremental` to check installed assets first.
 
-1. **Core Reused Unchanged:** `config.py`, `fetcher.py`, `database.py` (already probes `unit_profile.catch_copy`), `guards.py`, `gallery.py`, and `gui/` work out of the box.
-2. **Asset Scanner:** Index `chara_serif_<unit_id>[_<nn>].png` variants across `Global/`, `Manual/`, `Re_Color/`, and `Re_Image/`.
-3. **Catchphrase Dictionary:** Map `unit_id` + `catch_copy` JP text to translated English catchphrases with the same unmapped-CJK guardrail.
-4. **Layout Renderer:** Add multi-line / stylized catchphrase typography & glow rendering in `modules/serif/layout.py`.
-5. **Serif QA Checks:** Extend `validator.py` for dialogue clipping and variant-index parity (`_01`..`_05`).
+```bash
+quria run --config config.json --module serif --offline
+quria validate --config config.json --module serif --offline
+quria preview --config config.json --module serif --embed-images --offline
+quria promote --config config.json --module serif --offline
+```
+
+The last command previews additions. Review the gallery and staged files before adding `--apply` to **promote**. Lossless copies, padding and transparent trims go to `Global/` in add-only mode. Horizontally squeezed PNGs and single-line drafts go to `Re_Image/`. Existing organized variants block automatic additions. Runs preserve the original files.
+
+See the [Serif dimension audit and review guide](docs/reports/SERIF_DIMENSION_AUDIT.md) for the size matrix, staging rules and translation workflow.
 
 ---
 

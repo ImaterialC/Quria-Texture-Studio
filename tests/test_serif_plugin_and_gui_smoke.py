@@ -56,22 +56,18 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
         from quria.gui.main_window import QuriaMainWindow
 
         cfg = populate_sample_workspace(self.root, raw_jp_db=True, include_unmapped_jp_png=True)
-
-        # Stage synthetic Serif JP & EN folders alongside Name workspace to test switching into active Serif mode
-        jp_serif_sub = Path(cfg.sources.jp_textures.local_path) / "a/unit/serif"
-        en_serif_dir = self.root / "en_textures/Serif"
-        pink = (255, 118, 134, 255)
-        write_solid_rgba_png(jp_serif_sub / "chara_serif_105801.png", 512, 64, pink)
-        write_solid_rgba_png(jp_serif_sub / "chara_serif_105801_03.png", 1024, 32, pink)
-        write_solid_rgba_png(jp_serif_sub / "chara_serif_105801_04.png", 512, 64, pink)
-        write_solid_rgba_png(en_serif_dir / "Crunchyroll/chara_serif_105801.png", 512, 32, pink)
-
-        serif_ovr = self.root / "serif_overrides.json"
-        add_serif_override(serif_ovr, 105801, "03", "Crazy stuff! Time to power up!")
-        cfg.sources.serif_overrides = str(serif_ovr)
-        cfg.outputs.serif_active_en_dir = str(en_serif_dir)
-        cfg.outputs.serif_work_dir = str(self.root / "_work/quria_serif")
-
+        cdn_root = self.root / "CDN"
+        jp_name = cdn_root / "a/unit/name"
+        jp_name.parent.mkdir(parents=True)
+        Path(cfg.sources.jp_textures.local_path).rename(jp_name)
+        write_solid_rgba_png(cdn_root / "a/unit/serif/chara_serif_105801_01.png", 256, 64, (255, 0, 0, 255))
+        repo_root = self.root / "PriconneRe-TL"
+        alpha = repo_root / "src/BepInEx/Translation/en/Other/Alpha"
+        alpha.mkdir(parents=True)
+        Path(cfg.outputs.active_en_dir).rename(alpha / "Name")
+        (alpha / "Serif").mkdir()
+        cfg.sources.jp_textures.local_path = str(cdn_root)
+        cfg.outputs.active_en_dir = str(repo_root)
         cfg_path = self.root / "config.json"
         save_config(cfg, cfg_path)
 
@@ -83,27 +79,83 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             self.assertIn("quria run", window.cli_strip.text())
             self.assertIn("--embed-images", window.cli_strip.text())
 
-            # Switch Mode Switcher to active Serif workspace
+            # Startup must construct the Name workspace before the QC workspace
+            # without accessing QC controls prematurely. Each button must belong
+            # to its own tab; adding it to the Name toolbar would reparent it.
+            self.assertEqual(window.name_tabs.count(), 2)
+            self.assertTrue(window.name_tabs.widget(0).isAncestorOf(window.btn_run))
+            self.assertTrue(window.name_tabs.widget(1).isAncestorOf(window.btn_qc_generate))
+            self.assertFalse(window.name_tabs.widget(0).isAncestorOf(window.btn_qc_generate))
+            window.name_tabs.setCurrentIndex(1)
+            self.assertEqual(window.name_tabs.currentIndex(), 1)
+            self.assertTrue(window.btn_qc_generate.isEnabled())
+            window._set_action_buttons_enabled(False)
+            self.assertFalse(window.btn_qc_generate.isEnabled())
+            self.assertFalse(window.btn_run.isEnabled())
+            window._set_action_buttons_enabled(True)
+            self.assertTrue(window.btn_qc_generate.isEnabled())
+            self.assertTrue(window.btn_run.isEnabled())
+            window.name_tabs.setCurrentIndex(0)
+            window.show()
+            app.processEvents()
+            window.btn_toggle_drawer.click()
+            self.assertTrue(window.sources_drawer.isHidden())
+            self.assertEqual(window.btn_toggle_drawer.text(), "Show Sources")
+            window.btn_toggle_drawer.click()
+            self.assertFalse(window.sources_drawer.isHidden())
+            self.assertEqual(window.btn_toggle_drawer.text(), "Hide Sources")
+            self.assertTrue(window.name_tabs.widget(0).isAncestorOf(window.btn_open_name_html))
+            from unittest.mock import patch
+            self.assertTrue(window.btn_run_quality_control.isVisible())
+            with patch.object(window, "_start_worker") as start:
+                window.btn_run_quality_control.click()
+                self.assertEqual(window.name_tabs.currentIndex(), 1)
+                self.assertEqual(start.call_args.args[0], "name_qc")
+                self.assertEqual(window.qc_id_filter.text(), "")
+            window.name_tabs.setCurrentIndex(0)
+
+            # Switch Mode Switcher to Serif and back to Name
             window._switch_mode("serif")
             self.assertEqual(window.active_module_id, "serif")
             self.assertIn("--module serif", window.cli_strip.text())
-            self.assertIn("quria_serif", window.row_work_dir.local_value())
-            self.assertEqual(window.table.horizontalHeaderItem(1).text(), "Variant")
+            self.assertIn("Ready", window.preflight_pill.text())
+            self.assertEqual(window.row_jp_dir.local_value(), str(cdn_root))
+            self.assertEqual(window.row_en_dir.local_value(), str(repo_root))
+            self.assertIn(str(alpha / "Serif"), window.resolved_paths_lbl.text())
+            self.assertIn(str(cdn_root / "a/unit/serif"), window.resolved_paths_lbl.text())
 
             # Execute synchronous Serif run and populate GUI table + preview
             serif_mod = window.registry.get("serif")
             serif_res = serif_mod.run(window.config, render_drafts=True, allow_network=False)
             window.decisions = serif_res.decisions
             window._update_badges_and_table()
-            self.assertEqual(window.table.rowCount(), 3)
-            window.table.selectRow(1)
+            self.assertEqual(window.table.rowCount(), 1)
+            self.assertEqual(window.table.horizontalHeaderItem(5).text(), "EN Size")
+            self.assertFalse(window.name_tabs.isTabVisible(1))
+            self.assertTrue(window.badge_buttons["TWO_LINE"].isVisible())
+            window.table.selectRow(0)
             app.processEvents()
             self.assertTrue(window.btn_add_override.isEnabled())
 
             # Switch back to Name mode and confirm Name work_dir stayed isolated
             window._switch_mode("name")
-            self.assertEqual(window.active_module_id, "name")
-            self.assertIn("quria_name", window.row_work_dir.local_value())
+            self.assertTrue(window.name_tabs.isTabVisible(1))
+            self.assertEqual(window.row_jp_dir.local_value(), str(cdn_root))
+            self.assertEqual(window.row_en_dir.local_value(), str(repo_root))
+            self.assertIn(str(alpha / "Name"), window.resolved_paths_lbl.text())
+
+            # Global root activates audit automatically, even if the original folder is empty.
+            global_root = self.root / "global/unit"
+            global_root.mkdir(parents=True)
+            window.row_global_datamine.set_values(str(global_root))
+            window.refresh_preflight()
+            window._refresh_cli_strip()
+            self.assertTrue(window.config.reference_audit)
+            self.assertIn("fallback", window.reference_status_lbl.text())
+            self.assertIn("--global-datamine-root", window.cli_strip.text())
+            self.assertIn("--reference-mode", window.cli_strip.text())
+            window.reference_mode_combo.setCurrentIndex(window.reference_mode_combo.findData("incremental"))
+            self.assertFalse(window.config.reference_audit)
 
             name_mod = window.registry.get("name")
             run_res = name_mod.run(window.config, apply_stage=True, recolor=True, render_drafts=True, allow_network=False)

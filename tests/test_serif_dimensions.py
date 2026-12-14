@@ -1,0 +1,201 @@
+"""Offline coverage for Serif source routing, triage and promotion."""
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from PIL import Image
+
+from test_serif_module import _build_serif_workspace
+from quria.core.guards import ProtectedPathError
+from quria.modules.serif.dimensions import measure, suspected_two_line
+from quria.modules.serif.layout import SerifFitError, render_serif_png, resolve_serif_font
+from quria.modules.serif.module import SerifTextureModule
+from quria.modules.serif.text_resolver import add_serif_override
+
+
+def banner(path, size, *boxes):
+    im = Image.new("RGBA", size)
+    for box in boxes:
+        im.paste((255, 102, 120, 211), box)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    im.save(path)
+    return path
+
+
+class TestSerifDimensions(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.cfg = _build_serif_workspace(self.root)
+        self.en = self.cfg.active_en_path_for("serif")
+        self.work = self.cfg.work_path_for("serif")
+        self.mod = SerifTextureModule()
+        self.legacy = self.en / "Crunchyroll/chara_serif_105801.png"
+        self.variant = "chara_serif_105801_05.png"
+
+    def run_offline(self):
+        result = self.mod.run(self.cfg, allow_network=False)
+        self.reports = result.reports
+        return {d.filename: d for d in result.decisions}
+
+    def validate(self):
+        return self.mod.validate(self.cfg, check_git_clean=False, allow_network=False)
+
+    def test_mixed_sources_and_manual_priority(self):
+        self.cfg.sources.global_datamine_root = str(self.root / "english")
+        external = self.root / "english/a/unit/serif"
+        primary = banner(external / self.variant, (512, 64), (10, 10, 100, 30))
+        secondary = banner(self.en / "Global/Pecorine" / self.variant, (512, 64), (4, 7, 34, 25))
+        root = self.en / "chara_serif_140901_03.png"
+        ref = banner(external / root.name, (1024, 64), (40, 8, 900, 56))
+        other = banner(self.en / "Global/Pecorine/chara_serif_107501.png", (512, 64), (5, 6, 495, 49))
+        data = self.run_offline()
+        self.assertEqual(self.cfg.global_serif_reference_path, external)
+        self.assertEqual(data[self.variant].reference_origin, "EXTERNAL_GLOBAL")
+        self.assertEqual(data[self.variant].active_en_path, secondary)
+        self.assertEqual(data[self.variant].source_en_path, primary)
+        self.assertEqual(data[other.name].reference_path, other)
+        self.assertEqual(data[self.legacy.name].reference_path, self.legacy)
+        self.assertEqual(data[self.legacy.name].reference_origin, "REPO_GLOBAL_FALLBACK")
+        self.assertIsNone(data["chara_serif_140901.png"].reference_path)
+        self.assertEqual(data[root.name].reference_path, ref)
+        self.assertEqual(data[root.name].output_path.read_bytes(), root.read_bytes())
+        with self.reports["dimension_audit"].open(encoding="utf-8-sig") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(sum(r["filename"] == self.variant for r in rows), 2)
+        self.cfg.options.reference_mode = "incremental"
+        self.assertEqual(self.run_offline()[self.variant].bucket, "EXISTING")
+        self.cfg.sources.global_datamine_root = str(external.parent)
+        self.assertEqual(self.cfg.global_serif_reference_path, external)
+        self.cfg.sources.global_datamine_root = str(self.en)
+        with self.assertRaises(ProtectedPathError):
+            self.run_offline()
+
+    def test_pad_trim_exact_and_stale_outputs(self):
+        src = banner(self.en / self.variant, (620, 90), (70, 13, 578, 73))
+        data = self.run_offline()
+        trim = data[self.variant]
+        self.assertEqual(trim.dimension_action, "REFRAME")
+        self.assertTrue(trim.padded)
+        self.assertEqual(data[self.legacy.name].dimension_action, "PAD")
+        self.assertEqual(self.validate().staged_exact_padded, 2)
+        with Image.open(trim.output_path) as image, Image.open(src) as raw:
+            self.assertEqual(image.size, (512, 64))
+            self.assertEqual(image.getbbox(), (2, 2, 510, 62))
+            self.assertEqual(image.crop(image.getbbox()).tobytes(), raw.crop(raw.getbbox()).tobytes())
+        sheets = self.mod.build_previews(self.cfg, allow_network=False)["sheets"]
+        self.assertTrue(sheets["exact"] and sheets["padded"])
+        dest = self.mod.approve_single(self.cfg, trim)
+        self.assertTrue(dest.is_relative_to(self.en / "Global"))
+        with self.assertRaises(ValueError):
+            self.mod.approve_single(self.cfg, trim)
+        self.cfg.options.pad_canvas = False
+        self.assertIsNone(self.run_offline()[self.legacy.name].output_path)
+        self.assertFalse(trim.output_path.exists())
+        banner(trim.output_path, (512, 64), (5, 5, 490, 59))
+        with self.assertRaisesRegex(RuntimeError, "Unreferenced"):
+            self.validate()
+
+    def test_dimension_and_pixel_validator(self):
+        data = self.run_offline()
+        staged = data[self.legacy.name].output_path
+        saved = staged.read_bytes()
+        for mutation in ("size", "center", "border"):
+            with self.subTest(mutation):
+                with Image.open(staged) as im:
+                    image = im.convert("RGBA")
+                if mutation == "size":
+                    image = image.crop((0, 0, 500, 64))
+                else:
+                    image.putpixel((0, 2) if mutation == "border" else (150, 32), (0, 0, 0, 1))
+                image.save(staged)
+                with self.assertRaises(RuntimeError):
+                    self.validate()
+                with self.assertRaises(RuntimeError):
+                    self.mod.approve_single(self.cfg, data[self.legacy.name])
+                staged.write_bytes(saved)
+        banner(self.en / "Manual/chara_serif_140901.png", (512, 32), (10, 5, 460, 28))
+        with self.assertRaisesRegex(RuntimeError, "EXISTING"):
+            self.validate()
+        self.assertNotEqual(self.run_offline()["chara_serif_140901.png"].bucket, "EXISTING")
+
+    def test_squeeze_and_overflow(self):
+        for w, action in [(508, "REFRAME"), (509, "SQUEEZE"), (1016, "SQUEEZE"),
+                          (1017, "DIMENSION_MISMATCH")]:
+            with self.subTest(width=w):
+                im = Image.new("RGBA", (w + 20, 68))
+                im.paste("white", (10, 4, w + 10, 64))
+                self.assertEqual(measure(im, (512, 64)).action, action)
+        banner(self.legacy, (1024, 32), (4, 3, 1020, 29))
+        banner(self.en / self.variant, (512, 64), (10, 1, 450, 63))
+        overflow = self.en / "Crunchyroll/chara_serif_105801_03.png"
+        banner(overflow, (512, 64), (5, 4, 490, 59))
+        data = self.run_offline()
+        squeezed = data[self.legacy.name]
+        self.assertEqual(squeezed.scale_x, 0.5)
+        self.assertIn("Squeezed_Review", squeezed.output_path.parts)
+        with Image.open(squeezed.output_path) as im:
+            self.assertEqual(im.getbbox(), (2, 19, 510, 45))
+        self.assertEqual(data[self.variant].mapping_status, "INSUFFICIENT_MARGIN")
+        self.assertEqual(data[overflow.name].mapping_status, "DIMENSION_MISMATCH")
+        self.assertTrue(data[overflow.name].draft_rendered)
+        self.assertIn(overflow.name, self.reports["unmapped_serifs"].read_text(encoding="utf8"))
+        self.assertIn(overflow.name, self.reports["special_review"].read_text(encoding="utf8"))
+        self.assertIn("50.0% · Review", self.reports["gallery"].read_text(encoding="utf8"))
+        self.validate()
+        result = self.mod.promote(self.cfg, apply_changes=True, allow_network=False)
+        self.assertIn(self.legacy.name, [dest.name for _, dest in result.promoted_reimage])
+        self.assertNotIn(self.legacy.name, [dest.name for _, dest in result.promoted_global])
+        self.validate()
+
+    def test_two_line_hold_and_verified_replacement(self):
+        banner(self.legacy, (512, 64), (4, 5, 502, 26), (4, 33, 502, 60))
+        first = self.run_offline()[self.legacy.name]
+        self.assertTrue(first.suspected_two_line)
+        self.assertIsNone(first.output_path)
+        self.assertIn("TWO_LINE", self.reports["gallery"].read_text(encoding="utf8"))
+        stale = self.work / "Staged_Exact_Match/Pecorine" / self.legacy.name
+        banner(stale, (512, 64), (4, 5, 502, 26), (4, 33, 502, 60))
+        first.output_path = stale
+        with self.assertRaises(ValueError):
+            self.mod.approve_single(self.cfg, first)
+        result = self.mod.promote(self.cfg, allow_network=False)
+        self.assertNotIn(stale, [src for src, _ in result.promoted_global])
+        add_serif_override(self.cfg.serif_overrides_path, 105801, "base", "Let's\nbegin!")
+        second = self.run_offline()[self.legacy.name]
+        self.assertTrue(second.draft_rendered and second.suspected_two_line)
+        self.assertEqual(second.target_text_en, "Let's begin!")
+        self.assertIn(self.legacy.name, self.reports["unmapped_serifs"].read_text(encoding="utf8"))
+        self.assertTrue(self.mod.approve_single(self.cfg, second).is_relative_to(self.en / "Re_Image"))
+        self.assertFalse((self.en / "Global/Pecorine" / self.legacy.name).exists())
+
+    def test_separated_bands_and_detached_dots(self):
+        alpha = Image.new("L", (256, 64))
+        alpha.paste(255, (5, 32, 245, 52))
+        alpha.paste(255, (30, 19, 34, 23))
+        alpha.paste(255, (82, 15, 84, 26))
+        self.assertFalse(suspected_two_line(alpha))
+        alpha.paste(255, (6, 4, 222, 22))
+        alpha.paste(2, (0, 23, 256, 32))
+        self.assertTrue(suspected_two_line(alpha))
+
+    def test_render_limits(self):
+        font = resolve_serif_font()
+        out = self.root / "render.png"
+        for height, floor in [(32, 16), (64, 20)]:
+            meta = render_serif_png("Wide\\nwords\n" + "W" * 14, 256, height, font, out)
+            self.assertEqual(meta["font_size"], floor)
+            self.assertTrue(.5 <= meta["scale_x"] < 1)
+            self.assertEqual(meta["scale_warning"], meta["scale_x"] < .7)
+            self.assertEqual(meta["lines"], ["Wide words " + "W" * 14])
+            with Image.open(out) as image:
+                l, t, r, b = image.getbbox()
+                self.assertGreaterEqual(min(l, t, 256-r, height-b), 2)
+            out.unlink()
+            with self.assertRaises(SerifFitError):
+                render_serif_png("W" * 1000, 256, height, font, out)
+            self.assertFalse(out.exists())

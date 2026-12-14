@@ -161,6 +161,40 @@ class TestPipelineAndGuards(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             verify_va_parity(bad_rows)
 
+    def test_approve_single_ignores_excluded_ids_but_blocks_active_ids(self) -> None:
+        cfg = populate_sample_workspace(self.root, raw_jp_db=False)
+        en_root = cfg.active_en_path
+        assert en_root is not None
+        # Nested, mixed-case exclusion must match scan_en_name_tree semantics.
+        excluded = en_root / "Archive/[dUmP]/chara_name_1100.png"
+        write_solid_rgba_png(excluded, 256, 128, (0, 255, 0, 255))
+        excluded_hash = sha256_file(excluded)
+
+        module = NameTextureModule()
+        result = module.run(cfg, apply_stage=True, recolor=False,
+                            render_drafts=False, allow_network=False)
+        decision = next(d for d in result.decisions if d.texture_id == 1100)
+        self.assertEqual(decision.bucket, BUCKET_EXACT_MATCH)
+
+        # Opting into excluded directories makes this ID count as installed.
+        cfg.options.include_excluded_dirs = True
+        with self.assertRaises(ProtectedPathError):
+            module.approve_single(cfg, decision)
+        cfg.options.include_excluded_dirs = False
+
+        dest = module.approve_single(cfg, decision)
+        self.assertEqual(dest, en_root / "Global/Pecorine/chara_name_1100.png")
+        self.assertEqual(sha256_file(dest), sha256_file(decision.output_path))
+        self.assertEqual(sha256_file(excluded), excluded_hash)
+
+        # Once installed, even a changed candidate must never overwrite it.
+        installed_hash = sha256_file(dest)
+        write_solid_rgba_png(decision.output_path, 256, 128, (0, 0, 255, 255))
+        with self.assertRaises(ProtectedPathError):
+            module.approve_single(cfg, decision)
+        self.assertEqual(sha256_file(dest), installed_hash)
+        self.assertEqual(sha256_file(excluded), excluded_hash)
+
     def test_promote_refuses_to_overwrite_existing_global_file(self) -> None:
         cfg = populate_sample_workspace(self.root, raw_jp_db=False)
         en_root = cfg.active_en_path
