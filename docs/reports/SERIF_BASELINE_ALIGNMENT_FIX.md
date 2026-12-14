@@ -15,7 +15,7 @@
 ### Baseline-aligned 2-line → 1-line stitching
 
 - Added normalized per-row alpha profiles for each tight-cropped band.
-- Added 1D horizontal row-alpha cross-correlation over offsets from `-max(h1, h2) // 2` through `+max(h1, h2) // 2`.
+- Added 1D horizontal row-alpha cross-correlation over `range(-max_shift, max_shift + 1)`, where `max_shift = max(h1, h2) // 2`.
 - The score uses only overlapping rows; out-of-band samples contribute zero, so a descender on one line does not penalize the other.
 - Deterministic ties prefer the smallest absolute offset, then the non-negative offset.
 - Bands are pasted at `y1 = max(0, -dy)` and `y2 = max(0, dy)`, with a horizontal gap of `max(2, round(stitched_h * 0.30))`.
