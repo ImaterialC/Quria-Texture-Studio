@@ -142,7 +142,7 @@ def test_serif_gallery_source_reference_output_order_and_details():
         assert '<div class="serif-composer"' in cards[1]
 
 
-def test_validator_accepts_25_percent_review_and_rejects_below_floor():
+def test_validator_accepts_10_percent_review_and_rejects_below_floor():
     from quria.core.guards import sha256_file
     from quria.core.validator import verify_serif_output
 
