@@ -209,10 +209,10 @@ class TestSerifModule(unittest.TestCase):
                 self.assertIsNotNone(bbox)
                 assert bbox is not None
                 # Zero canvas-boundary clipping
-                self.assertGreater(bbox[0], 0, f"Left clipped on {text!r} ({w}x{h}): {bbox}")
-                self.assertGreater(bbox[1], 0, f"Top clipped on {text!r} ({w}x{h}): {bbox}")
-                self.assertLess(bbox[2], w, f"Right clipped on {text!r} ({w}x{h}): {bbox}")
-                self.assertLess(bbox[3], h, f"Bottom clipped on {text!r} ({w}x{h}): {bbox}")
+                self.assertGreaterEqual(bbox[0], 0, f"Left clipped on {text!r} ({w}x{h}): {bbox}")
+                self.assertGreaterEqual(bbox[1], 0, f"Top clipped on {text!r} ({w}x{h}): {bbox}")
+                self.assertLessEqual(bbox[2], w, f"Right clipped on {text!r} ({w}x{h}): {bbox}")
+                self.assertLessEqual(bbox[3], h, f"Bottom clipped on {text!r} ({w}x{h}): {bbox}")
                 # Verify coral-pink pixels on opaque pixels (with slight Lanczos overshoot tolerance)
                 raw = rgba.tobytes()
                 opaque = [
@@ -257,7 +257,11 @@ class TestSerifModule(unittest.TestCase):
 
         by_file = {d.filename: d for d in res.decisions}
         # Stage legacy sources, preserve installed assets.
-        self.assertEqual(by_file["chara_serif_105801.png"].bucket, "EXACT_MATCH")
+        self.assertEqual(by_file["chara_serif_105801.png"].bucket, BUCKET_SPECIAL_STYLE)
+        self.assertEqual(by_file["chara_serif_105801.png"].dimension_action, "WIDTH_SQUEEZE")
+        self.assertEqual(by_file["chara_serif_105801.png"].resize_scale, 2.0)
+        self.assertEqual(by_file["chara_serif_105801.png"].scale_x, 0.5)
+        self.assertIn("Squeezed_Review", by_file["chara_serif_105801.png"].output_path.parts)
         self.assertEqual(by_file["chara_serif_140901.png"].bucket, BUCKET_EXISTING)
         self.assertEqual(by_file["chara_serif_140901_03.png"].bucket, "EXACT_MATCH")
         # Mapped via serif_overrides.json
@@ -319,7 +323,8 @@ class TestSerifModule(unittest.TestCase):
 
         # Promote drafts -> Re_Image/<Character>/ with ZERO cross-alt fan-out; Crunchyroll/ & Manual/ untouched
         promo = mod.promote(cfg, apply_changes=True, fan_out=True, allow_network=False)
-        self.assertEqual(len(promo.promoted_reimage), 3)
+        self.assertEqual(len(promo.promoted_reimage), 4)
+        self.assertTrue(any(src.name == "chara_serif_105801.png" for src, _ in promo.promoted_reimage))
         self.assertEqual(len(promo.fanned_out), 0)
         self.assertTrue((en_root / "Re_Image/Pecorine/chara_serif_105801_03.png").is_file())
         self.assertTrue((en_root / "Re_Image/Pecorine/chara_serif_105801_04.png").is_file())

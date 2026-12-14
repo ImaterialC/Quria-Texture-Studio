@@ -1,81 +1,20 @@
-"""Measure source ink independently of the JP canvas and classify safe exports."""
+"""Measure Serif ink, preserve lossless exports, and reproduce review transforms."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
+from typing import Any
 
 from PIL import Image
 
-# Only isolated edge residue is removed. Antialiased pixels inside the visible
-# bounds remain untouched, including faint accents and punctuation.
 EDGE_ALPHA_THRESHOLD = 8
+MIN_WIDTH_SQUASH = 0.10
+MIN_HEIGHT_RATIO = 0.50
 
 
 def visible_box(image: Image.Image):
     return image.getchannel("A").point(lambda a: 255 if a > EDGE_ALPHA_THRESHOLD else 0).getbbox()
-
-
-def review_transform(image: Image.Image, target: tuple[int, int]):
-    """Return (canvas, action, scale) or a concrete reason to request text.
-
-    This function is deliberately separate from lossless measure/centered.
-    It is also the deterministic recipe used by validation.
-    """
-    box = visible_box(image)
-    if not box:
-        return None, "EMPTY", 1.0
-    raw = image.getchannel("A").getbbox()
-    # A transparent gap must separate residue from the retained ink. This
-    # protects faint antialiasing that is connected to real letterforms.
-    if box != raw:
-        a = image.getchannel("A")
-        l, t, r, b = box
-        rl, rt, rr, rb = raw
-        separated = (
-            (l == rl or any(a.crop((x, rt, x + 1, rb)).getbbox() is None for x in range(rl, l)))
-            and (r == rr or any(a.crop((x, rt, x + 1, rb)).getbbox() is None for x in range(r, rr)))
-            and (t == rt or any(a.crop((rl, y, rr, y + 1)).getbbox() is None for y in range(rt, t)))
-            and (b == rb or any(a.crop((rl, y, rr, y + 1)).getbbox() is None for y in range(b, rb))))
-        if not separated:
-            box = raw
-    ink = image.crop(box)
-    cleaned = box != raw
-    two = suspected_two_line(image.getchannel("A"))
-    action = "EDGE_CLEANED" if cleaned else "WIDTH_SQUEEZE"
-    if two:
-        alpha = ink.getchannel("A")
-        rows = [alpha.crop((0, y, ink.width, y + 1)).getextrema()[1] for y in range(ink.height)]
-        # Prefer empty rows, allowing at most alpha 8 export residue at a gap.
-        # All other pixels in each band retain their original alpha.
-        gaps = [y for y, value in enumerate(rows) if value <= EDGE_ALPHA_THRESHOLD and ink.height * .25 <= y <= ink.height * .75]
-        if not gaps:
-            return None, "TWO_LINE_NEEDS_RERENDER", 1.0
-        split = min(gaps, key=lambda y: (rows[y] != 0, abs(y - ink.height / 2)))
-        bands = [ink.crop((0, 0, ink.width, split)), ink.crop((0, split + 1, ink.width, ink.height))]
-        if any(not band.getchannel("A").getbbox() or suspected_two_line(band.getchannel("A")) for band in bands):
-            return None, "TWO_LINE_NEEDS_RERENDER", 1.0
-        bands = [band.crop(band.getchannel("A").getbbox()) for band in bands]
-        height = max(b.height for b in bands)
-        space = max(1, round(height * .25))
-        ink = Image.new("RGBA", (sum(b.width for b in bands) + space, height))
-        x = 0
-        for band in bands:
-            ink.paste(band, (x, (height - band.height) // 2))
-            x += band.width + space
-        action = "TWO_LINE_UNWRAPPED"
-    if ink.height > target[1] - 4:
-        return None, "HEIGHT_OVERFLOW" if ink.height > target[1] else "TIGHT_VERTICAL_MARGIN", 1.0
-    scale = min(1.0, (target[0] - 4) / ink.width)
-    if scale < .25:
-        return None, "WIDTH_OVERFLOW", scale
-    if scale < 1:
-        ink = ink.resize((target[0] - 4, ink.height), Image.Resampling.LANCZOS)
-    if not two and not cleaned and scale == 1:
-        return None, "LOSSLESS_PAD", scale
-    out = Image.new("RGBA", target)
-    out.paste(ink, ((target[0] - ink.width) // 2, (target[1] - ink.height) // 2))
-    return out, action, scale
 
 
 def suspected_two_line(alpha: Image.Image) -> bool:
@@ -83,7 +22,6 @@ def suspected_two_line(alpha: Image.Image) -> bool:
     ink = alpha.point(lambda a: int(a > 32)).tobytes()
     rows = [sum(ink[i:i + alpha.width]) for i in range(0, len(ink), alpha.width)]
     peak = max(rows, default=0)
-    # Require sustained ink across the line, ignoring detached dots and accents.
     bands = 0
     for occupied, group in groupby(rows, key=lambda n: n > peak * 0.02):
         if occupied:
@@ -91,6 +29,146 @@ def suspected_two_line(alpha: Image.Image) -> bool:
             if len(band) >= 8 and sum(band) >= 8 * max(4, peak * 0.1):
                 bands += 1
     return bands >= 2
+
+
+def _review_ink(image: Image.Image) -> tuple[Image.Image | None, bool, bool]:
+    """Return cropped ink, isolated-residue cleanup flag, and two-line flag."""
+    box = visible_box(image)
+    raw = image.getchannel("A").getbbox()
+    if not box or not raw:
+        return None, False, False
+    cleaned = box != raw
+    if cleaned:
+        a = image.getchannel("A")
+        l, t, r, b = box
+        rl, rt, rr, rb = raw
+        separated = (
+            (l == rl or all(a.crop((x, rt, x + 1, rb)).getbbox() is None for x in range(rl, l)))
+            and (r == rr or all(a.crop((x, rt, x + 1, rb)).getbbox() is None for x in range(r, rr)))
+            and (t == rt or all(a.crop((rl, y, rr, y + 1)).getbbox() is None for y in range(rt, t)))
+            and (b == rb or all(a.crop((rl, y, rr, y + 1)).getbbox() is None for y in range(b, rb)))
+        )
+        if not separated:
+            box = raw
+            cleaned = False
+    return image.crop(box), cleaned, suspected_two_line(image.getchannel("A"))
+
+
+def fit_ink_to_canvas(ink: Image.Image, target: tuple[int, int]) -> tuple[Image.Image, dict[str, Any]]:
+    """Apply the deterministic full-height, width-squash, uniform-scale waterfall."""
+    if ink.width <= 0 or ink.height <= 0:
+        raise ValueError("Cannot fit empty Serif ink.")
+    jp_w, jp_h = target
+    w_full = ink.width * (jp_h / ink.height)
+
+    if w_full <= jp_w:
+        height_ratio = 1.0
+        scale_x = 1.0
+    elif w_full <= 10 * jp_w:
+        height_ratio = 1.0
+        scale_x = jp_w / w_full
+    elif w_full <= 20 * jp_w:
+        height_ratio = (10 * jp_w) / w_full
+        scale_x = MIN_WIDTH_SQUASH
+    else:
+        height_ratio = MIN_HEIGHT_RATIO
+        scale_x = jp_w / (w_full * MIN_HEIGHT_RATIO)
+
+    final_h = max(1, round(jp_h * height_ratio))
+    proportional_scale = final_h / ink.height
+    proportional_w = max(1, round(ink.width * proportional_scale))
+    scaled = ink.resize((proportional_w, final_h), Image.Resampling.LANCZOS)
+    final_w = proportional_w if w_full <= jp_w else jp_w
+    if final_w != scaled.width:
+        scaled = scaled.resize((final_w, final_h), Image.Resampling.LANCZOS)
+
+    canvas = Image.new(ink.mode, target)
+    canvas.paste(scaled, ((jp_w - final_w) // 2, (jp_h - final_h) // 2))
+    metrics = {
+        "scale_x": float(scale_x),
+        "resize_scale": float(proportional_scale),
+        "height_ratio": final_h / jp_h,
+        "limit_exceeded": bool(w_full > 20 * jp_w),
+        "w_full": float(w_full),
+        "final_height": final_h,
+    }
+    return canvas, metrics
+
+
+@dataclass(frozen=True)
+class ReviewTransform:
+    image: Image.Image | None
+    action: str
+    scale_x: float
+    resize_scale: float = 1.0
+    height_ratio: float = 1.0
+    limit_exceeded: bool = False
+
+
+def review_transform_details(image: Image.Image, target: tuple[int, int]) -> ReviewTransform:
+    """Return the exact reproducible proposal and all three fit metrics."""
+    ink, cleaned, two = _review_ink(image)
+    if ink is None:
+        return ReviewTransform(None, "EMPTY", 1.0)
+    unwrapped = False
+    if two:
+        alpha = ink.getchannel("A")
+        rows = [alpha.crop((0, y, ink.width, y + 1)).getextrema()[1] for y in range(ink.height)]
+        gaps = [
+            y for y, value in enumerate(rows)
+            if value <= EDGE_ALPHA_THRESHOLD and ink.height * 0.25 <= y <= ink.height * 0.75
+        ]
+        if gaps:
+            split = min(gaps, key=lambda y: (rows[y] != 0, abs(y - ink.height / 2)))
+            bands = [
+                ink.crop((0, 0, ink.width, split)),
+                ink.crop((0, split + 1, ink.width, ink.height)),
+            ]
+            valid_bands = all(
+                band.getchannel("A").getbbox() and not suspected_two_line(band.getchannel("A"))
+                for band in bands
+            )
+            if valid_bands:
+                bands = [band.crop(band.getchannel("A").getbbox()) for band in bands]
+                band_height = max(b.height for b in bands)
+                gap = max(1, round(band_height * 0.25))
+                stitched = Image.new("RGBA", (sum(b.width for b in bands) + gap, band_height))
+                x = 0
+                for band in bands:
+                    stitched.paste(band, (x, (band_height - band.height) // 2))
+                    x += band.width + gap
+                ink = stitched
+                unwrapped = True
+        if not unwrapped and ink.width * (target[1] / ink.height) <= 20 * target[0]:
+            return ReviewTransform(None, "TWO_LINE_NEEDS_RERENDER", 1.0)
+        # If an unwrappable original is already beyond Stage 3, keep a scaled
+        # original-layout visual proposal instead of returning an empty preview.
+
+    output, metrics = fit_ink_to_canvas(ink, target)
+    if metrics["limit_exceeded"]:
+        action = "OVER_LIMIT_PROPOSAL"
+    elif unwrapped:
+        action = "TWO_LINE_UNWRAPPED"
+    elif cleaned:
+        action = "EDGE_CLEANED"
+    elif metrics["scale_x"] < 1.0:
+        action = "WIDTH_SQUEEZE"
+    elif metrics["resize_scale"] > 1.000001:
+        action = "ENLARGED"
+    elif metrics["resize_scale"] < 0.999999:
+        action = "RESIZED"
+    else:
+        action = "REFRAME_REVIEW"
+    return ReviewTransform(
+        output, action, metrics["scale_x"], metrics["resize_scale"],
+        metrics["height_ratio"], metrics["limit_exceeded"],
+    )
+
+
+def review_transform(image: Image.Image, target: tuple[int, int]):
+    """Compatibility wrapper returning (canvas, action, width-squash factor)."""
+    result = review_transform_details(image, target)
+    return result.image, result.action, result.scale_x
 
 
 @dataclass(frozen=True)
@@ -102,35 +180,34 @@ class Fit:
     scale: float = 1.0
 
     def offset(self, target: tuple[int, int]) -> tuple[int, int]:
-        """Translation of source ink into the final canvas."""
+        if self.action == "PAD":
+            return (target[0] - self.size[0]) // 2, 0
         l, t, r, b = self.box
-        w = round((r - l) * self.scale)
-        return (target[0] - w) // 2 - l, (target[1] - (b - t)) // 2 - t
+        w, h = r - l, b - t
+        return (target[0] - w) // 2 - l, (target[1] - h) // 2 - t
 
 
 def measure(image: Image.Image, target: tuple[int, int]) -> Fit:
+    """Classify only strict lossless Global candidates; all other shapes are review transforms."""
     alpha = image.getchannel("A")
     box = alpha.getbbox()
     if not box:
         return Fit(image.size, (0, 0, 0, 0), "EMPTY", False)
     l, t, r, b = box
-    w, h = r - l, b - t
-    W, H = target
-    scale = 1.0
-    if h > H or w > 4 * (W - 4):
-        action = "DIMENSION_MISMATCH"
-    elif h > H - 4:
-        action = "INSUFFICIENT_MARGIN"
-    elif w > W - 4:
-        action = "SQUEEZE"
-        scale = (W - 4) / w
-    elif image.size == target and min(l, t, W - r, H - b) >= 2:
-        action = "EXACT"
-    elif image.width <= W and image.height <= H and image.size != target:
-        action = "PAD"
+    ink_w, ink_h = r - l, b - t
+    jp_w, jp_h = target
+    two = suspected_two_line(alpha)
+    if image.size == target and not two:
+        action, scale = "EXACT", 1.0
+    elif image.height == jp_h and not two and image.width < jp_w:
+        action, scale = "PAD", 1.0
+    elif image.height == jp_h and not two and image.width > jp_w and ink_w <= jp_w and ink_h <= jp_h:
+        action, scale = "REFRAME", 1.0
+    elif image.height == jp_h and not two and ink_w > jp_w:
+        action, scale = "SQUEEZE", jp_w / ink_w
     else:
-        action = "REFRAME"
-    return Fit(image.size, box, action, suspected_two_line(alpha), scale)
+        action, scale = "DIMENSION_MISMATCH", 1.0
+    return Fit(image.size, box, action, two, scale)
 
 
 def read_rgba(path: Path) -> Image.Image:
@@ -139,12 +216,13 @@ def read_rgba(path: Path) -> Image.Image:
 
 
 def centered(image: Image.Image, fit: Fit, target: tuple[int, int]) -> Image.Image:
-    if fit.two_line or fit.action not in {"PAD", "REFRAME", "SQUEEZE"}:
-        raise ValueError("Ineligible Serif transform")
-    ink = image.crop(fit.box)
-    if fit.action == "SQUEEZE":
-        ink = ink.resize((target[0] - 4, ink.height), Image.Resampling.LANCZOS)
+    """Losslessly center a smaller canvas or trim transparent excess around raw ink."""
+    if fit.two_line or fit.action not in {"PAD", "REFRAME"}:
+        raise ValueError("Ineligible Serif lossless transform")
     out = Image.new("RGBA", target)
-    dx, dy = fit.offset(target)
-    out.paste(ink, (fit.box[0] + dx, fit.box[1] + dy))
+    if fit.action == "PAD":
+        out.paste(image.convert("RGBA"), ((target[0] - image.width) // 2, 0))
+        return out
+    ink = image.crop(fit.box).convert("RGBA")
+    out.paste(ink, ((target[0] - ink.width) // 2, (target[1] - ink.height) // 2))
     return out

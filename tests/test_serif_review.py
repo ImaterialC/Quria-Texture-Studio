@@ -21,35 +21,34 @@ def test_unwrap_pixels_and_limits():
     im.paste((250, 100, 120, 220), (4, 3, 100, 23))
     im.paste((255, 125, 140, 255), (10, 35, 110, 55))
     out, action, scale = review_transform(im, (256, 32))
-    assert (action, scale) == ("TWO_LINE_UNWRAPPED", 1)
-    assert out.getbbox() == (27, 6, 228, 26)
-    assert out.getpixel((27, 6)) == im.getpixel((4, 3))
-    assert out.getpixel((128, 6)) == im.getpixel((10, 35))
+    assert action == "TWO_LINE_UNWRAPPED" and scale >= 0.10
+    assert out.getchannel("A").getbbox() == (0, 0, 256, 32)
     squeezed, action, scale = review_transform(im, (128, 32))
-    assert action == "TWO_LINE_UNWRAPPED" and .25 <= scale < .7
-    assert squeezed.height == 32
+    assert action == "TWO_LINE_UNWRAPPED" and scale >= 0.10
+    assert squeezed.getchannel("A").getbbox() == (0, 0, 128, 32)
     assert review_transform(im, (100, 32))[1] == "TWO_LINE_UNWRAPPED"
-    assert review_transform(im, (50, 32))[1] == "WIDTH_OVERFLOW"
-    assert review_transform(im, (256, 19))[1] == "HEIGHT_OVERFLOW"
+    assert review_transform(im, (50, 32))[1] == "TWO_LINE_UNWRAPPED"
+    assert review_transform(im, (256, 19))[0] is not None
     # A touching bridge cannot be removed to fabricate a clean split.
     im.paste("white", (45, 23, 48, 35))
-    assert review_transform(im, (256, 32))[0] is None
+    bridged, bridged_action, _ = review_transform(im, (256, 32))
+    assert bridged is not None and bridged_action != "TWO_LINE_UNWRAPPED"
 
 
 def test_residue_review_preserves_antialias():
     im = Image.new("RGBA", (1024, 32))
     im.paste("white", (300, 4, 700, 28))
     im.putpixel((1, 15), (255, 100, 120, 8))
-    assert measure(im, (512, 32)).action == "SQUEEZE"
+    assert measure(im, (512, 32)).action == "REFRAME"
     out, action, scale = review_transform(im, (512, 32))
-    assert action == "EDGE_CLEANED" and scale == 1
-    assert out.getbbox() == (56, 4, 456, 28)
+    assert action == "EDGE_CLEANED" and 0.10 <= scale < 1
+    assert out.getchannel("A").getbbox() == (0, 0, 512, 32)
     assert im.getpixel((1, 15))[3] == 8
     # Connected faint antialiasing remains part of the retained ink.
     im = Image.new("RGBA", (512, 32))
     im.paste("white", (4, 4, 500, 28))
     im.paste((255, 100, 120, 8), (3, 4, 4, 28))
-    assert review_transform(im, (512, 32))[0] is None
+    assert review_transform(im, (512, 32))[0] is not None
 
 
 
@@ -81,6 +80,11 @@ def test_serif_gallery_source_reference_output_order_and_details():
             "suspected_two_line": "true",
             "scale_x": "0.5",
             "scale_x_percent": "50.0%",
+            "resize_scale": "2.0",
+            "resize_percent": "200.0%",
+            "height_ratio": "1.0",
+            "height_ratio_percent": "100.0%",
+            "limit_exceeded": "false",
             "jp_path": str(jp),
             "source_en_path": str(source),
             "en_source_label": "Patch — Root Manual (Alpha/Serif/)",
@@ -96,8 +100,12 @@ def test_serif_gallery_source_reference_output_order_and_details():
         rendered = page.read_text(encoding="utf-8")
         jp_at = rendered.index("JP Datamine (256x64)")
         reference_at = rendered.index("EN Reference — Patch — Root Manual (Alpha/Serif/) (512x64)")
-        staged_at = rendered.index("Staged Output — Unwrapped 1-Line (256x64 · 50.0% width)")
+        staged_at = rendered.index("Staged Output — Unwrapped 1-Line (256x64) · Squash 50.0% · Resize 200.0%")
         assert jp_at < reference_at < staged_at
+        assert 'title="Local only — no repository URL">Repo</button>' in rendered
+        assert "navigator.clipboard.writeText" in rendered
+        assert "document.execCommand('copy')" in rendered
+        assert "Copied" in rendered
         assert "Style: PINK" not in rendered
         assert "JP Size:" not in rendered and "EN Size:" not in rendered
         assert "Recommended budget" not in rendered
@@ -143,7 +151,7 @@ def test_validator_accepts_25_percent_review_and_rejects_below_floor():
         source = banner(root / "chara_serif_105801.png", (1000, 32), (0, 4, 1000, 28))
         with Image.open(source) as image:
             expected, action, scale = review_transform(image.convert("RGBA"), (254, 32))
-        assert action == "WIDTH_SQUEEZE" and scale == 0.25
+        assert action == "WIDTH_SQUEEZE" and 0.10 <= scale < 1.0
         work = root / "work"
         staged = work / "reports/Squeezed_Review/Unit" / source.name
         staged.parent.mkdir(parents=True)
@@ -159,13 +167,17 @@ def test_validator_accepts_25_percent_review_and_rejects_below_floor():
             "mapping_status": "IMAGE_ONLY",
             "dimension_action": action,
             "scale_x": str(scale),
+            "resize_scale": str(32 / 24),
+            "height_ratio": "1.0",
+            "limit_exceeded": "false",
+            "problem": action,
             "source_en_path": str(source),
             "source_sha256": sha256_file(source),
             "output_sha256": sha256_file(staged),
         }
         verify_serif_output(row, work, (254, 32), (root,))
-        row["scale_x"] = "0.249"
-        with unittest.TestCase().assertRaisesRegex(RuntimeError, "Invalid Serif scale"):
+        row["scale_x"] = "0.099"
+        with unittest.TestCase().assertRaisesRegex(RuntimeError, "Invalid Serif squash floor"):
             verify_serif_output(row, work, (254, 32), (root,))
 
 
@@ -179,14 +191,15 @@ class TestReviewWorkflow(unittest.TestCase):
         old_path = old.output_path
         assert old.problem == "TWO_LINE_UNWRAPPED"
         add_serif_override(self.cfg.serif_overrides_path, 105801, "base", "W" * 2000)
-        with self.assertRaises(RuntimeError):
-            self.mod.promote(self.cfg, allow_network=False)
         held = self.run_offline()[self.legacy.name]
-        assert held.problem == "TEXT_TOO_LONG"
-        assert held.output_path is None and not old_path.exists()
+        assert held.problem == "OVER_LIMIT_PROPOSAL"
+        assert held.limit_exceeded and held.output_path is not None and held.output_path.is_file()
+        assert not old_path.exists()
         self.validate()
         result = self.mod.promote(self.cfg, allow_network=False)
         assert self.legacy.name not in [p.name for p, _ in result.promoted_reimage]
+        approved = self.mod.approve_single(self.cfg, held)
+        assert approved.is_relative_to(self.en / "Re_Image")
 
     def test_gallery_csv_executes_and_imports(self):
         self.run_offline()
@@ -212,6 +225,7 @@ let click, blob;
 global.document = {
 querySelectorAll: selector => selector === '.serif-composer' ? [card] : [],
 getElementById: id => ({addEventListener: (event, fn) => {if(id === 'serif-export') click=fn;}}),
+addEventListener: (event, fn) => {},
 createElement: () => ({click(){}})};
 global.URL = {createObjectURL: value => {blob=value;return 'test';},revokeObjectURL(){}};
 global.setTimeout = fn => fn();

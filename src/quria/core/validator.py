@@ -483,8 +483,11 @@ def validate_name_run(
 
 
 def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int], source_roots: tuple[Path, ...] = ()) -> None:
-    """Recheck the source and exact transform for QA and both promotion entry points."""
-    from quria.modules.serif.dimensions import centered, measure, read_rgba, review_transform
+    """Recheck lossless provenance and reproduce every deterministic Serif proposal."""
+    import math
+    import tempfile
+    from quria.modules.serif.dimensions import centered, measure, read_rgba, review_transform_details
+    from quria.modules.serif.layout import render_serif_png, resolve_serif_font
 
     name = row["filename"]
     path = Path(row["output_path"])
@@ -495,7 +498,11 @@ def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int]
         raise RuntimeError(f"Serif manifest variant mismatch: {name}")
     draft = _is_truthy(row.get("draft_rendered"))
     exact = row["bucket"] == "EXACT_MATCH"
-    stage = "Staged_Exact_Match" if exact else ("reports/Draft_Rendered" if draft else ("reports/Unwrapped_Review" if row.get("dimension_action") == "TWO_LINE_UNWRAPPED" else "reports/Squeezed_Review"))
+    action = row.get("dimension_action", "")
+    stage = "Staged_Exact_Match" if exact else (
+        "reports/Draft_Rendered" if draft else
+        ("reports/Unwrapped_Review" if action == "TWO_LINE_UNWRAPPED" else "reports/Squeezed_Review")
+    )
     if row.get("mapping_status") == "TEXT_TOO_LONG":
         raise RuntimeError(f"Serif layout exceeds the safe fit floor; manual layout review is required: {name}")
     root = work.resolve() / stage
@@ -504,51 +511,97 @@ def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int]
         raise RuntimeError(f"Unexpected or missing Serif output: {output}")
     result = read_rgba(output)
     box = result.getchannel("A").getbbox()
-    if result.size != target or not box or min(box[0], box[1], target[0] - box[2], target[1] - box[3]) < 2:
-        raise RuntimeError(f"Invalid Serif dimensions or border alpha: {name}")
-    scale = float(row["scale_x"])
-    if not 0.25 <= scale <= 1:
-        raise RuntimeError(f"Invalid Serif scale: {name}")
-    if draft:
-        text = row["target_text_en"].strip()
-        font_size = int(row["font_size"])
-        font_floor = 16 if target[1] <= 32 else 20
-        font_ceiling = max(font_floor, round((target[1] - 4) * 0.94))
-        if (exact or row["bucket"] not in {"MISSING_MASTER", "SPECIAL_STYLE_REVIEW"}
-                or row["mapping_status"] == "UNMAPPED_TEXT"
-                or not text or contains_japanese_script(text) or len(text.splitlines()) != 1
-                or "\\n" in text or not font_floor <= font_size <= font_ceiling
-                or box[3] - box[1] > target[1] - 4):
-            raise RuntimeError(f"Invalid single-line Serif draft: {name}")
-    else:
-        source = Path(row["source_en_path"])
+    if (result.size != target or not box
+            or not (0 <= box[0] <= box[2] <= target[0] and 0 <= box[1] <= box[3] <= target[1])):
+        raise RuntimeError(f"Invalid Serif dimensions or full-canvas bounds: {name}")
+
+    scale = float(row.get("scale_x") or 1.0)
+    resize_scale = float(row.get("resize_scale") or 1.0)
+    height_ratio = float(row.get("height_ratio") or 1.0)
+    limit_exceeded = _is_truthy(row.get("limit_exceeded"))
+    minimum_height_ratio = max(1, round(target[1] * 0.50)) / target[1]
+    if not (0 < scale <= 1.0 and minimum_height_ratio <= height_ratio <= 1.0 and resize_scale > 0):
+        raise RuntimeError(f"Invalid Serif fit metrics: {name}")
+    if limit_exceeded:
+        if scale >= 0.10 or not math.isclose(height_ratio, minimum_height_ratio, abs_tol=1e-9) or row.get("problem") != "OVER_LIMIT_PROPOSAL":
+            raise RuntimeError(f"Invalid OVER_LIMIT_PROPOSAL metrics: {name}")
+    elif scale < 0.10:
+        raise RuntimeError(f"Invalid Serif squash floor: {name}")
+
+    source_value = str(row.get("source_en_path") or "").strip()
+    source = Path(source_value) if source_value else None
+    if source is not None:
         src_match = _SERIF_FILENAME_RE.fullmatch(source.name)
         if (not src_match or int(match[1]) != int(src_match[1])
                 or int(match[2] or -1) != int(src_match[2] or -1)):
             raise RuntimeError(f"Serif source variant mismatch: {name}")
         if (source.resolve().is_relative_to(work.resolve()) or source.is_symlink()
+                or not source.is_file()
                 or (source_roots and not any(source.resolve().is_relative_to(root.resolve()) for root in source_roots))
                 or (row.get("source_sha256") and sha256_file(source) != row["source_sha256"])):
             raise RuntimeError(f"Invalid or changed original Serif source: {name}")
-        original = read_rgba(source)
-        if not exact:
-            expected, action, expected_scale = review_transform(original, target)
-            if (expected is None or action != row["dimension_action"] or expected_scale != scale
-                    or expected.tobytes() != result.tobytes()):
-                raise RuntimeError(f"Changed reviewed Serif pixels: {name}")
-            if sha256_file(output) != row["output_sha256"]:
-                raise RuntimeError(f"Changed Serif output: {name}")
-            return
-        fit = measure(original, target)
-        allowed = {"EXACT", "PAD", "REFRAME"} if exact else {"SQUEEZE"}
-        if (fit.action not in allowed or fit.action != row["dimension_action"] or fit.scale != scale
-                or fit.two_line or _is_truthy(row.get("suspected_two_line"))):
-            raise RuntimeError(f"Ineligible Serif source for {stage}: {name}")
-        if fit.action == "EXACT":
-            if sha256_file(output) != sha256_file(source):
-                raise RuntimeError(f"Changed exact Serif copy: {name}")
-        elif centered(original, fit, target).tobytes() != result.tobytes():
-            raise RuntimeError(f"Changed centered Serif pixels: {name}")
+    elif not draft:
+        raise RuntimeError(f"Missing original Serif source: {name}")
+
+    if draft:
+        text = row["target_text_en"].strip()
+        font_size = int(row["font_size"])
+        font_floor = 16 if target[1] <= 32 else 20
+        font_ceiling = max(font_floor, round(target[1] * 0.94))
+        if (exact or row["bucket"] not in {"MISSING_MASTER", "SPECIAL_STYLE_REVIEW"}
+                or row["mapping_status"] == "UNMAPPED_TEXT"
+                or not text or contains_japanese_script(text) or len(text.splitlines()) != 1
+                or "\\n" in text or not font_floor <= font_size <= font_ceiling
+                or box[3] - box[1] > target[1]):
+            raise RuntimeError(f"Invalid single-line Serif draft: {name}")
+        font_value = str(row.get("font_path") or "")
+        font_path = Path(font_value) if font_value else resolve_serif_font()
+        if font_path is None or not font_path.is_file():
+            raise RuntimeError(f"Missing Serif draft font for deterministic validation: {name}")
+        with tempfile.TemporaryDirectory(prefix="quria-serif-qa-") as temp:
+            expected_path = Path(temp) / name
+            meta = render_serif_png(text, target[0], target[1], font_path, expected_path)
+            expected = read_rgba(expected_path)
+        if (expected.tobytes() != result.tobytes()
+                or meta["font_size"] != font_size
+                or not math.isclose(meta["scale_x"], scale, rel_tol=0, abs_tol=1e-9)
+                or not math.isclose(meta["resize_scale"], resize_scale, rel_tol=0, abs_tol=1e-9)
+                or not math.isclose(meta["height_ratio"], height_ratio, rel_tol=0, abs_tol=1e-9)
+                or bool(meta["limit_exceeded"]) != limit_exceeded
+                or meta["action"] != action):
+            raise RuntimeError(f"Changed or non-deterministic Serif draft pixels: {name}")
+        if sha256_file(output) != row["output_sha256"]:
+            raise RuntimeError(f"Changed Serif output: {name}")
+        return
+
+    assert source is not None
+    original = read_rgba(source)
+    if not exact:
+        expected = review_transform_details(original, target)
+        if (expected.image is None or expected.action != action
+                or not math.isclose(expected.scale_x, scale, rel_tol=0, abs_tol=1e-9)
+                or not math.isclose(expected.resize_scale, resize_scale, rel_tol=0, abs_tol=1e-9)
+                or not math.isclose(expected.height_ratio, height_ratio, rel_tol=0, abs_tol=1e-9)
+                or expected.limit_exceeded != limit_exceeded
+                or expected.image.tobytes() != result.tobytes()):
+            raise RuntimeError(f"Changed reviewed Serif pixels: {name}")
+        if sha256_file(output) != row["output_sha256"]:
+            raise RuntimeError(f"Changed Serif output: {name}")
+        return
+
+    fit = measure(original, target)
+    if (fit.action not in {"EXACT", "PAD", "REFRAME"} or fit.action != action
+            or fit.two_line or _is_truthy(row.get("suspected_two_line"))
+            or not math.isclose(scale, 1.0, abs_tol=1e-9)
+            or not math.isclose(resize_scale, 1.0, abs_tol=1e-9)
+            or not math.isclose(height_ratio, 1.0, abs_tol=1e-9)
+            or limit_exceeded):
+        raise RuntimeError(f"Ineligible Serif source for lossless {stage}: {name}")
+    if fit.action == "EXACT":
+        if sha256_file(output) != sha256_file(source):
+            raise RuntimeError(f"Changed exact Serif copy: {name}")
+    elif centered(original, fit, target).tobytes() != result.tobytes():
+        raise RuntimeError(f"Changed centered Serif pixels: {name}")
     if sha256_file(output) != row["output_sha256"]:
         raise RuntimeError(f"Changed Serif output: {name}")
 

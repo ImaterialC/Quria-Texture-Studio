@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import configparser
 import csv
+import re
 import shutil
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote
 
 from quria import APP_BRANDING
 from quria.core.config import (
@@ -53,9 +56,46 @@ from quria.modules.serif.assets import (
     scan_en_serif_tree,
     variant_display_label,
 )
-from quria.modules.serif.dimensions import review_transform, visible_box, centered, measure, read_rgba
+from quria.modules.serif.dimensions import review_transform_details, visible_box, centered, measure, read_rgba
 from quria.modules.serif.layout import SerifFitError, render_serif_png, resolve_serif_font
 from quria.modules.serif.text_resolver import SerifTextResolver
+
+
+def github_raw_url(path: Optional[Path]) -> str:
+    """Build a raw GitHub URL from local .git/HEAD and .git/config only; never contacts GitHub."""
+    if path is None:
+        return ""
+    try:
+        resolved = Path(path).resolve()
+        for root in (resolved.parent, *resolved.parents):
+            git_dir = root / ".git"
+            head_path, config_path = git_dir / "HEAD", git_dir / "config"
+            if not (head_path.is_file() and config_path.is_file()):
+                continue
+            head = head_path.read_text(encoding="utf-8").strip()
+            if not head.startswith("ref: refs/heads/"):
+                return ""
+            branch_name = head.removeprefix("ref: refs/heads/").strip()
+            parser = configparser.ConfigParser(interpolation=None)
+            parser.read(config_path, encoding="utf-8")
+            remote = parser.get('remote "origin"', "url", fallback="").strip()
+            remote = remote.removesuffix(".git")
+            match = re.fullmatch(
+                r"(?:https?://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+)/([^/]+)/?",
+                remote,
+                flags=re.IGNORECASE,
+            )
+            if not match:
+                return ""
+            owner, repository = match.groups()
+            relative = resolved.relative_to(root).as_posix()
+            encoded_path = "/".join(quote(segment, safe="") for segment in relative.split("/"))
+            encoded_branch = quote(branch_name, safe="/")
+            return f"https://raw.githubusercontent.com/{owner}/{repository}/{encoded_branch}/{encoded_path}"
+    except (OSError, ValueError, configparser.Error):
+        return ""
+    return ""
+
 
 
 def _clean_directory(path: Path) -> None:
@@ -131,16 +171,34 @@ def _write_serif_reports(
     manifest_fields.extend([
         "active_en_path", "reference_path", "reference_origin", "en_dimensions", "dimension_action",
         "padded", "padding_offset", "ink_bbox", "suspected_two_line", "scale_x", "scale_x_percent",
-        "scale_warning", "font_size", "output_sha256", "visible_ink_bbox",
+        "resize_scale", "resize_percent", "height_ratio", "height_ratio_percent", "limit_exceeded",
+        "scale_warning", "font_size", "font_path", "output_sha256", "visible_ink_bbox",
         "en_source_label", "problem", "proposal", "source_sha256",
+        "jp_local_path", "source_en_local_path", "output_local_path",
+        "jp_repo_url", "source_en_repo_url", "output_repo_url",
     ])
     with manifest_path.open("w", newline="", encoding="utf-8-sig") as stream:
         writer = csv.DictWriter(stream, fieldnames=manifest_fields)
         writer.writeheader()
         for dec in decisions:
             row = {key: getattr(dec, key, "") for key in manifest_fields}
-            row.update(scale_x_percent=f"{dec.scale_x * 100}%", scale_warning=dec.scale_x < 0.7,
-                       output_sha256=sha256_file(dec.output_path) if dec.output_path else "")
+            squash = float(getattr(dec, "scale_x", 1.0) or 1.0)
+            resize = float(getattr(dec, "resize_scale", 1.0) or 1.0)
+            height_ratio = float(getattr(dec, "height_ratio", 1.0) or 1.0)
+            row.update(
+                scale_x_percent=f"{squash * 100:.1f}%",
+                resize_percent=f"{resize * 100:.1f}%",
+                height_ratio_percent=f"{height_ratio * 100:.1f}%",
+                scale_warning=(squash < 0.70 or height_ratio < 1.00),
+                limit_exceeded=bool(getattr(dec, "limit_exceeded", False)),
+                output_sha256=sha256_file(dec.output_path) if dec.output_path else "",
+                jp_local_path=str(dec.jp_path.resolve()) if dec.jp_path else "",
+                source_en_local_path=str(dec.source_en_path.resolve()) if dec.source_en_path else "",
+                output_local_path=str(dec.output_path.resolve()) if dec.output_path else "",
+                jp_repo_url=github_raw_url(dec.jp_path),
+                source_en_repo_url=github_raw_url(dec.source_en_path),
+                output_repo_url=github_raw_url(dec.output_path),
+            )
             writer.writerow(row)
 
     # missing_masters.csv (mapped EN text ready/rendered as drafts)
@@ -182,7 +240,8 @@ def _write_serif_reports(
 
     # unmapped_serifs.csv — directly round-trip re-importable as `serif_dictionary`
     unmapped_items = [d for d in decisions if d.bucket == BUCKET_UNMAPPED_TEXT
-                      or d.suspected_two_line or d.mapping_status in {"DIMENSION_MISMATCH", "TEXT_TOO_LONG", "INSUFFICIENT_MARGIN"}]
+                      or d.suspected_two_line or getattr(d, "limit_exceeded", False)
+                      or d.mapping_status in {"DIMENSION_MISMATCH", "TEXT_TOO_LONG", "EMPTY_DRAFT"}]
     with unmapped_path.open("w", newline="", encoding="utf-8-sig") as stream:
         fields = [
             "filename",
@@ -645,12 +704,17 @@ class SerifTextureModule(TextureModule):
                 image = read_rgba(path)
                 fit = measure(image, target)
                 fits[path] = fit
+                transform = review_transform_details(image, target) if fit.action not in {"EXACT", "PAD", "REFRAME"} else None
                 canvas = ("EXACT" if image.size == target else
                           "SMALLER" if image.width <= jp_w and image.height <= jp_h else "LARGER")
                 audit.append(dict(
                     filename=jp_path.name, source=kind, path=path, jp_dimensions=jp_dims,
                     en_dimensions=f"{image.width}x{image.height}", canvas=canvas, ink_bbox=fit.box,
-                    dimension_action=fit.action, suspected_two_line=fit.two_line, scale_x=fit.scale,
+                    dimension_action=fit.action, suspected_two_line=fit.two_line,
+                    scale_x=transform.scale_x if transform and transform.image is not None else fit.scale,
+                    resize_scale=transform.resize_scale if transform and transform.image is not None else 1.0,
+                    height_ratio=transform.height_ratio if transform and transform.image is not None else 1.0,
+                    limit_exceeded=transform.limit_exceeded if transform and transform.image is not None else False,
                     visible_ink_bbox=str(visible_box(image)),
                 ))
             active = next((path for kind, path in candidates if kind in ORGANIZED), None)
@@ -728,48 +792,51 @@ class SerifTextureModule(TextureModule):
                 dec.suspected_two_line = fit.two_line
                 dec.mapping_status = "MAPPED" if text_res.resolved else "IMAGE_ONLY"
                 dec.reason = f"{fit.action} from {source.parent.name}/{source.name}."
-                dec.problem = {"EXACT": "EXACT_MATCH", "PAD": "LOSSLESS_PAD", "REFRAME": "LOSSLESS_PAD", "SQUEEZE": "WIDTH_SQUEEZE", "INSUFFICIENT_MARGIN": "TIGHT_VERTICAL_MARGIN"}.get(fit.action, "WIDTH_OVERFLOW" if fit.box[2] - fit.box[0] > 4 * (target[0] - 4) else "HEIGHT_OVERFLOW")
-                problems = []
-                ink_w, ink_h = fit.box[2] - fit.box[0], fit.box[3] - fit.box[1]
-                if ink_h > target[1]:
-                    problems.append("HEIGHT_OVERFLOW")
-                elif ink_h > target[1] - 4:
-                    problems.append("TIGHT_VERTICAL_MARGIN")
-                if ink_w > 4 * (target[0] - 4):
-                    problems.append("WIDTH_OVERFLOW")
-                if problems:
-                    dec.problem = " + ".join(problems)
-                dec.proposal = "Review lossless staging for add-only Global promotion."
+                dec.problem = {
+                    "EXACT": "EXACT_MATCH", "PAD": "LOSSLESS_PAD", "REFRAME": "LOSSLESS_PAD",
+                    "SQUEEZE": "WIDTH_SQUEEZE", "DIMENSION_MISMATCH": "DIMENSION_MISMATCH",
+                }.get(fit.action, fit.action)
                 override = text_res.source == "serif_override" and text_res.resolved
-                reviewed, diagnosis, review_scale = review_transform(read_rgba(source), target)
+                reviewed = review_transform_details(read_rgba(source), target)
                 if not fit.two_line and fit.action in {"EXACT", "PAD", "REFRAME"}:
-                    reviewed = None  # Prefer an eligible lossless original over residue cleanup.
+                    reviewed = None  # Lossless Global candidates always take priority over cleanup.
                 if override:
-                    if fit.action in {"DIMENSION_MISMATCH", "INSUFFICIENT_MARGIN"}:
+                    if fit.action == "DIMENSION_MISMATCH":
                         dec.mapping_status = fit.action
                     dec.bucket = BUCKET_SPECIAL_STYLE
                     dec.proposal = "Review the explicit correction as a Re_Image draft."
-                elif record and reviewed is not None:
+                elif reviewed is not None and reviewed.image is not None:
                     dec.bucket = BUCKET_SPECIAL_STYLE
-                    dec.dimension_action = diagnosis
-                    dec.problem = diagnosis
-                    dec.scale_x = review_scale
-                    dec.proposal = "Review transformed artwork for Re_Image promotion."
+                    dec.dimension_action = reviewed.action
+                    dec.problem = "OVER_LIMIT_PROPOSAL" if reviewed.limit_exceeded else reviewed.action
+                    dec.scale_x = reviewed.scale_x
+                    dec.resize_scale = reviewed.resize_scale
+                    dec.height_ratio = reviewed.height_ratio
+                    dec.limit_exceeded = reviewed.limit_exceeded
+                    dec.proposal = (
+                        "Visual proposal is below the automatic fit floor; inspect manually. Bulk promotion is held."
+                        if reviewed.limit_exceeded else
+                        "Review transformed artwork for Re_Image promotion."
+                    )
                     dec.reason = {
                         "TWO_LINE_UNWRAPPED": "Separated two-line artwork staged as a single line for review.",
-                        "WIDTH_SQUEEZE": "Width-only squeeze staged for review.",
-                        "EDGE_CLEANED": "Edge cleanup staged for review.",
-                    }.get(diagnosis, "Transformed EN artwork staged for review.")
-                    dest = (unwrap_root if diagnosis == "TWO_LINE_UNWRAPPED" else squeeze_root) / folder_name / jp_path.name
+                        "WIDTH_SQUEEZE": "Width-only squash staged for review.",
+                        "EDGE_CLEANED": "Isolated edge residue cleaned and staged for review.",
+                        "ENLARGED": "EN ink enlarged proportionally to the full JP canvas height.",
+                        "RESIZED": "EN ink resized proportionally to the full JP canvas height.",
+                        "OVER_LIMIT_PROPOSAL": "Fit exceeds the 10% width / 50% height floor; visual proposal retained for manual review.",
+                    }.get(reviewed.action, "Transformed EN artwork staged for review.")
+                    dest_root = unwrap_root if reviewed.action == "TWO_LINE_UNWRAPPED" else squeeze_root
+                    dest = dest_root / folder_name / jp_path.name
                     guard.assert_run_writable(dest)
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    reviewed.save(dest)
+                    reviewed.image.save(dest)
                     dec.output_path = dest
                     continue
-                elif fit.two_line or fit.action in {"EMPTY", "INSUFFICIENT_MARGIN", "DIMENSION_MISMATCH"}:
+                elif fit.two_line or fit.action in {"EMPTY", "DIMENSION_MISMATCH"}:
                     dec.bucket = BUCKET_SPECIAL_STYLE
                     dec.mapping_status = fit.action if not fit.two_line or fit.action == "DIMENSION_MISMATCH" else "TWO_LINE"
-                    dec.problem = "TWO_LINE_NEEDS_RERENDER" if fit.two_line else (dec.problem if problems else diagnosis)
+                    dec.problem = "TWO_LINE_NEEDS_RERENDER" if fit.two_line else dec.problem
                     dec.proposal = "Supply verified EN text to render a single-line Re_Image draft."
                     if fit.two_line:
                         dec.reason += " Suspected two-line original held for review."
@@ -786,18 +853,19 @@ class SerifTextureModule(TextureModule):
                     dec.reason += " Canvas padding disabled."
                     continue
                 else:
-                    squeeze = fit.action == "SQUEEZE"
-                    dec.bucket = BUCKET_SPECIAL_STYLE if squeeze else BUCKET_EXACT_MATCH
-                    dest = (squeeze_root if squeeze else exact_root) / folder_name / jp_path.name
+                    dec.bucket = BUCKET_EXACT_MATCH
+                    dest = exact_root / folder_name / jp_path.name
                     guard.assert_run_writable(dest)
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     if fit.action == "EXACT":
                         shutil.copyfile(source, dest)
                     else:
                         centered(read_rgba(source), fit, target).save(dest)
-                        dec.padded = not squeeze
+                        dec.padded = True
                         dec.padding_offset = str(fit.offset(target))
-                        dec.scale_x = fit.scale
+                    dec.scale_x = 1.0
+                    dec.resize_scale = 1.0
+                    dec.height_ratio = 1.0
                     dec.output_path = dest
                     continue
             else:
@@ -819,22 +887,33 @@ class SerifTextureModule(TextureModule):
                 except SerifFitError as err:
                     dec.reason += f" {err}"
                     dec.bucket = BUCKET_SPECIAL_STYLE
-                    dec.mapping_status = "TEXT_TOO_LONG"
-                    dec.problem = "TEXT_TOO_LONG"
-                    dec.proposal = "Layout review required; promotion is blocked until the text fits the calibrated height and 25% width floor."
+                    dec.mapping_status = "EMPTY_DRAFT"
+                    dec.problem = "EMPTY_DRAFT"
+                    dec.proposal = "No visible glyphs were rendered; verify the selected font and source text."
                     continue
                 dec.target_text_en = meta["lines"][0]
                 dec.scale_x = meta["scale_x"]
+                dec.resize_scale = meta["resize_scale"]
+                dec.height_ratio = meta["height_ratio"]
+                dec.limit_exceeded = meta["limit_exceeded"]
+                dec.dimension_action = meta["action"]
                 dec.font_size = meta["font_size"]
+                dec.font_path = str(resolved_font)
                 dec.output_path = draft_path
                 dec.draft_rendered = True
-                dec.proposal = "Review the verified single-line draft for Re_Image promotion."
+                dec.problem = "OVER_LIMIT_PROPOSAL" if meta["limit_exceeded"] else dec.problem
+                dec.proposal = (
+                    "Visual proposal is below the automatic fit floor; inspect manually. Bulk promotion is held."
+                    if meta["limit_exceeded"] else
+                    "Review the verified single-line draft for Re_Image promotion."
+                )
                 dec.reason += f" Single-line draft from {text_res.source}."
 
         with (reports_dir / "dimension_audit.csv").open("w", encoding="utf-8-sig", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=(
                 "filename", "source", "path", "jp_dimensions", "en_dimensions", "canvas", "ink_bbox",
-                "dimension_action", "suspected_two_line", "scale_x", "visible_ink_bbox",
+                "dimension_action", "suspected_two_line", "scale_x", "resize_scale",
+                "height_ratio", "limit_exceeded", "visible_ink_bbox",
             ))
             writer.writeheader()
             writer.writerows(audit)
@@ -848,7 +927,7 @@ class SerifTextureModule(TextureModule):
         audit_summary = (
             f"{len(audit)} pairs, {len({row['filename'] for row in audit})} matched variants. "
             + ", ".join(f"{action}={actions[action]}" for action in (
-                "EXACT", "PAD", "REFRAME", "SQUEEZE", "INSUFFICIENT_MARGIN", "DIMENSION_MISMATCH", "EMPTY"
+                "EXACT", "PAD", "REFRAME", "SQUEEZE", "DIMENSION_MISMATCH", "EMPTY"
             ))
             + f". Suspected two-line={sum(row['suspected_two_line'] for row in audit)}."
         )
@@ -890,6 +969,7 @@ class SerifTextureModule(TextureModule):
         from_recolor_dir: Optional[Path] = None,
         from_draft_dir: Optional[Path] = None,
         allow_network: bool = True,
+        include_over_limit: bool = False,
         _selected: Optional[Path] = None,
     ) -> PromoteResult:
         """Promote approved Serif PNGs into pure provenance folders (strictly ZERO fan-out)."""
@@ -937,6 +1017,9 @@ class SerifTextureModule(TextureModule):
                 continue
             if not path.is_file():
                 result.skipped.append((path, "Missing or rejected stage"))
+                continue
+            if str(row.get("limit_exceeded", "")).strip().lower() in {"true", "1", "yes"} and not include_over_limit:
+                result.skipped.append((path, "OVER_LIMIT_PROPOSAL held from automatic bulk promotion"))
                 continue
             parsed = parse_serif_filename(path.name)
             if parsed is None:
@@ -992,7 +1075,10 @@ class SerifTextureModule(TextureModule):
         """Apply the same manifest and collision checks as bulk promotion."""
         if not decision.output_path or not decision.output_path.is_file():
             raise FileNotFoundError(f"No staged output for {decision.filename}")
-        result = self.promote(config, apply_changes=True, move_files=move_file, _selected=decision.output_path)
+        result = self.promote(
+            config, apply_changes=True, move_files=move_file,
+            include_over_limit=True, _selected=decision.output_path,
+        )
         for _, dest in result.promoted_global + result.promoted_reimage:
             return dest
         raise ValueError(f"Stale, excluded or already installed Serif: {decision.filename}")

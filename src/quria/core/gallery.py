@@ -95,6 +95,16 @@ def make_thumbnail(path: Path, size: tuple[int, int]) -> Any:
     return canvas.convert("RGB")
 
 
+
+def scale_percent_value(value: Any, fallback: float) -> float:
+    """Return a scale factor from either a numeric manifest value or a percent string."""
+    try:
+        text = str(value or "").strip().removesuffix("%")
+        return float(text) / 100.0 if "%" in str(value) else float(text)
+    except (TypeError, ValueError):
+        return float(fallback)
+
+
 def render_gallery_html(
     items: list[dict[str, Any]],
     gallery_path: Path,
@@ -111,6 +121,25 @@ def render_gallery_html(
     reports_dir.mkdir(parents=True, exist_ok=True)
 
     is_serif = (module_label or "").strip().lower() == "serif"
+
+    def caption_actions(local_value: Any, repo_url: Any) -> str:
+        local_path = Path(str(local_value)) if local_value else None
+        local_text = ""
+        if local_path is not None and local_path.is_file():
+            local_text = str(local_path.resolve())
+        local_button = (
+            f'<button type="button" class="caption-copy" data-copy="{html.escape(local_text, quote=True)}" title="Copy local filesystem path">Local</button>'
+            if local_text else
+            '<button type="button" class="caption-copy" disabled title="Local path unavailable">Local</button>'
+        )
+        raw_url = str(repo_url or "").strip()
+        repo_button = (
+            f'<button type="button" class="caption-copy" data-copy="{html.escape(raw_url, quote=True)}" title="Copy GitHub raw URL">Repo</button>'
+            if raw_url else
+            '<button type="button" class="caption-copy" disabled title="Local only — no repository URL">Repo</button>'
+        )
+        return f'<span class="caption-actions">{local_button}{repo_button}</span>'
+
     counts = Counter(str(item.get("bucket", "")) for item in items)
     padded_total = sum(1 for item in items if is_truthy(item.get("padded")))
     draft_total = sum(1 for item in items if is_truthy(item.get("draft_rendered")))
@@ -127,6 +156,7 @@ def render_gallery_html(
             ("DIMENSION_MISMATCH", "Dim Mismatch", sum(i.get("mapping_status") == "DIMENSION_MISMATCH" for i in items)),
             ("TWO_LINE", "Suspected two-line", sum(is_truthy(i.get("suspected_two_line")) for i in items)),
             ("SQUEEZE", "Squeezed", sum(float(i.get("scale_x") or 1) < 1 for i in items)),
+            ("OVER_LIMIT_PROPOSAL", "Over-limit proposals", sum(is_truthy(i.get("limit_exceeded")) for i in items)),
         ):
             extra_filters += f'<button data-filter="{key}">{label} ({count})</button>'
     cards_html: list[str] = []
@@ -149,6 +179,12 @@ def render_gallery_html(
         pad_offset = str(item.get("padding_offset", ""))
         draft_rendered = is_truthy(item.get("draft_rendered"))
         reason = str(item.get("reason", ""))
+        resize_scale = float(item.get("resize_scale") or 1.0)
+        height_ratio = float(item.get("height_ratio") or 1.0)
+        limit_exceeded = is_truthy(item.get("limit_exceeded")) or str(item.get("problem", "")) == "OVER_LIMIT_PROPOSAL"
+        squash_percent = f"{float(item.get('scale_x') or 1.0) * 100:.1f}%"
+        resize_percent = f"{resize_scale * 100:.1f}%"
+        height_percent = f"{height_ratio * 100:.1f}%"
 
         jp_path_raw = item.get("jp_path")
         jp_path = Path(jp_path_raw) if jp_path_raw else None
@@ -188,7 +224,7 @@ def render_gallery_html(
         search_text = (
             f"{texture_id} {unit_id_str} {variant} {variant_label} {unit_name} {unit_name_jp} "
             f"{folder_name} {bucket} {voice_en} {mapping_status} {source_text_jp} {target_text_en} "
-            f"{'padded' if padded else ''}"
+            f"{'padded' if padded else ''} {'over limit' if limit_exceeded else ''}"
         ).lower()
 
         pad_badge = f' | Padded: <code>{html.escape(pad_offset)}</code>' if padded else ""
@@ -228,10 +264,14 @@ def render_gallery_html(
                 variant_pill += f' <span class="badge VARIANT">{html.escape(action)}</span>'
             if two:
                 variant_pill += ' <span class="badge UNMAPPED">Suspected two-line</span>'
-            if scale < 1:
-                style = "UNMAPPED" if scale < 0.7 else "VARIANT"
-                percent = html.escape(item.get("scale_x_percent") or f"{scale:.2%}")
-                variant_pill += f' <span class="badge {style}">Width {percent}{" · Review" if scale < 0.7 else ""}</span>'
+            if scale < 0.70:
+                variant_pill += f' <span class="badge UNMAPPED">Squash {squash_percent} · Review</span>'
+            elif scale < 1.0:
+                variant_pill += f' <span class="badge VARIANT">Squash {squash_percent}</span>'
+            if height_ratio < 1.0:
+                variant_pill += f' <span class="badge UNMAPPED">Height {height_percent} · Review</span>'
+            if limit_exceeded:
+                variant_pill += ' <span class="badge OVER_LIMIT_PROPOSAL">OVER_LIMIT_PROPOSAL</span>'
 
             output_exists = bool(out_path and out_path.is_file())
             ref_candidates = [src_en_path]
@@ -257,8 +297,12 @@ def render_gallery_html(
                 if reference_src:
                     reference_label = html.escape(str(item.get("en_source_label") or "EN Reference"))
                     reference_dims = html.escape(str(item.get("en_dimensions") or "—"))
+                    reference_actions = caption_actions(
+                        item.get("source_en_local_path") or src_en_path,
+                        item.get("source_en_repo_url"),
+                    )
                     reference_html = (
-                        f'<figure><figcaption>EN Reference — {reference_label} ({reference_dims})</figcaption>'
+                        f'<figure><figcaption>{reference_actions}<span>EN Reference — {reference_label} ({reference_dims})</span></figcaption>'
                         f'<div class="checker serif-checker"><img loading="lazy" src="{html.escape(reference_src)}" alt="EN reference"></div></figure>'
                     )
 
@@ -269,31 +313,39 @@ def render_gallery_html(
                     if embed_images else _rel_url(out_path, reports_dir)
                 )
                 if output_src:
-                    scale_suffix = (
-                        f' · {html.escape(str(item.get("scale_x_percent") or f"{scale:.0%}"))} width'
-                        if scale < 1 else ""
+                    metrics_suffix = f" · Squash {squash_percent} · Resize {resize_percent}"
+                    output_actions = caption_actions(
+                        item.get("output_local_path") or out_path,
+                        item.get("output_repo_url"),
                     )
                     if draft_rendered:
-                        staged_caption = f"Draft Rendered ({html.escape(jp_dims)}{scale_suffix})"
+                        staged_caption = f"Draft Rendered ({html.escape(jp_dims)}){metrics_suffix}"
                     else:
                         action_label = {
                             "TWO_LINE_UNWRAPPED": "Unwrapped 1-Line",
                             "WIDTH_SQUEEZE": "Squeezed",
                             "SQUEEZE": "Squeezed",
                             "EDGE_CLEANED": "Edge Cleaned",
+                            "ENLARGED": "Enlarged",
+                            "RESIZED": "Resized",
+                            "OVER_LIMIT_PROPOSAL": "Over-limit Proposal",
                             "PAD": "Lossless Pad",
                             "REFRAME": "Lossless Reframe",
                             "EXACT": "Exact",
                         }.get(action, "Staged")
-                        staged_caption = f"Staged Output — {action_label} ({html.escape(jp_dims)}{scale_suffix})"
+                        staged_caption = f"Staged Output — {action_label} ({html.escape(jp_dims)}){metrics_suffix}"
                     staged_html = (
-                        f'<figure><figcaption>{staged_caption}</figcaption>'
+                        f'<figure><figcaption>{output_actions}<span>{staged_caption}</span></figcaption>'
                         f'<div class="checker serif-checker"><img loading="lazy" src="{html.escape(output_src)}" alt="Staged output"></div></figure>'
                     )
 
+            jp_actions = caption_actions(
+                item.get("jp_local_path") or jp_path,
+                item.get("jp_repo_url"),
+            )
             jp_caption = f"JP Datamine ({html.escape(jp_dims)})"
             compare_images_html = (
-                f'<figure><figcaption>{jp_caption}</figcaption>'
+                f'<figure><figcaption>{jp_actions}<span>{jp_caption}</span></figcaption>'
                 f'<div class="{checker_cls}">{jp_img_html}</div></figure>'
                 + reference_html + staged_html
             )
@@ -325,6 +377,10 @@ def render_gallery_html(
                 ("Raw ink bounds", raw_box or "—"),
                 ("Visible ink bounds", visible or "—"),
                 ("Ink dimensions raw / visible", f"{ink_size(raw_box)} / {ink_size(visible)}"),
+                ("Squash", squash_percent),
+                ("Resize", resize_percent),
+                ("Height ratio", height_percent),
+                ("Limit exceeded", "True — OVER_LIMIT_PROPOSAL" if limit_exceeded else "False"),
                 ("Problem / Diagnosis", diagnosis or "—"),
                 ("Proposal / Next Step", proposal or reason or "—"),
             )
@@ -379,7 +435,7 @@ def render_gallery_html(
 
         cards_html.append(
             f"""
-            <article class="card" data-two="{int(two)}" data-mismatch="{int(mismatch)}" data-squeezed="{int(scale < 1)}" data-bucket="{html.escape(bucket)}" data-padded="{'1' if padded else '0'}" data-draft="{'1' if draft_rendered else '0'}" data-unmapped="{'1' if is_unmapped else '0'}" data-search="{html.escape(search_text)}">
+            <article class="card" data-two="{int(two)}" data-mismatch="{int(mismatch)}" data-squeezed="{int(scale < 1)}" data-limit="{'1' if limit_exceeded else '0'}" data-bucket="{html.escape(bucket)}" data-padded="{'1' if padded else '0'}" data-draft="{'1' if draft_rendered else '0'}" data-unmapped="{'1' if is_unmapped else '0'}" data-search="{html.escape(search_text)}">
               <header>
                 <span class="badge {html.escape(bucket)}">{html.escape("NONE" if not is_serif and bucket == "SPECIAL_STYLE_REVIEW" else bucket)}</span>
                 {variant_pill}
@@ -446,7 +502,12 @@ def render_gallery_html(
   .compare {{ display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }}
   .compare.serif-compare {{ grid-template-columns: 1fr; gap: 8px; }}
   figure {{ margin: 0; }}
-  figcaption {{ font-size: 0.77rem; color: var(--muted); margin-bottom: 4px; }}
+  figcaption {{ display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 0.77rem; line-height: 1; color: var(--muted); margin-bottom: 4px; }}
+  .caption-actions {{ display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; }}
+  .caption-copy {{ height: 12px; padding: 0 3px; border: 1px solid var(--border); border-radius: 3px; background: #202a3a; color: #dbe7fb; font: inherit; font-size: 0.58rem; line-height: 1; cursor: pointer; }}
+  .caption-copy:hover {{ border-color: var(--gold); }}
+  .caption-copy:disabled {{ opacity: 0.32; cursor: not-allowed; }}
+  .OVER_LIMIT_PROPOSAL {{ background: #991b1b; color: #fff; border: 1px solid #ef4444; }}
   .checker {{ min-height: 78px; display: flex; align-items: center; justify-content: center; border-radius: 7px; padding: 6px;
     background-image: linear-gradient(45deg, #272f3d 25%, transparent 25%), linear-gradient(-45deg, #272f3d 25%, transparent 25%),
       linear-gradient(45deg, transparent 75%, #272f3d 75%), linear-gradient(-45deg, transparent 75%, #272f3d 75%);
@@ -499,6 +560,34 @@ function serifTranslationsCSV() {{
   }});
   return '\ufeff' + rows.map(row => row.map(value => '"' + String(value).replaceAll('"', '""') + '"').join(',')).join('\\r\\n') + '\\r\\n';
 }}
+async function quriaCopyCaptionText(value) {{
+  if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {{
+    try {{ await navigator.clipboard.writeText(value); return; }} catch (error) {{}}
+  }}
+  const area = document.createElement('textarea');
+  area.value = value;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  const copied = document.execCommand('copy');
+  area.remove();
+  if (!copied) throw new Error('Clipboard copy failed');
+}}
+document.addEventListener('click', async event => {{
+  const button = event.target.closest('button.caption-copy[data-copy]');
+  if (!button || button.disabled) return;
+  const original = button.textContent;
+  try {{
+    await quriaCopyCaptionText(button.dataset.copy);
+    button.textContent = 'Copied';
+  }} catch (error) {{
+    button.textContent = 'Copy failed';
+  }}
+  setTimeout(() => {{ button.textContent = original; }}, 1000);
+}});
+
 document.getElementById('serif-export').addEventListener('click', () => {{
   const url = URL.createObjectURL(new Blob([serifTranslationsCSV()], {{type: 'text/csv;charset=utf-8'}}));
   const a = document.createElement('a'); a.href = url; a.download = 'serif_translations.csv'; a.click();
@@ -516,6 +605,7 @@ document.getElementById('serif-export').addEventListener('click', () => {{
       if (activeFilter === 'TWO_LINE') matchBucket = card.dataset.two === '1';
       if (activeFilter === 'DIMENSION_MISMATCH') matchBucket = card.dataset.mismatch === '1';
       if (activeFilter === 'SQUEEZE') matchBucket = card.dataset.squeezed === '1';
+      if (activeFilter === 'OVER_LIMIT_PROPOSAL') matchBucket = card.dataset.limit === '1';
       if (activeFilter === 'PADDED') matchBucket = card.dataset.padded === '1';
       if (activeFilter === 'DRAFT_RENDERED') matchBucket = card.dataset.draft === '1';
       if (activeFilter === 'UNMAPPED_JP') matchBucket = card.dataset.unmapped === '1';

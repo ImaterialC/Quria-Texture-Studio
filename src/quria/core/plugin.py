@@ -75,6 +75,10 @@ class TriageDecision:
     proposal: str = ""
     source_sha256: str = ""
     scale_x: float = 1.0
+    resize_scale: float = 1.0
+    height_ratio: float = 1.0
+    limit_exceeded: bool = False
+    font_path: str = ""
     suspected_two_line: bool = False
     font_size: int = 0
 

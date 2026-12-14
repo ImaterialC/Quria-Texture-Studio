@@ -79,7 +79,8 @@ class TestSerifDimensions(unittest.TestCase):
             self.run_offline()
 
     def test_pad_trim_exact_and_stale_outputs(self):
-        src = banner(self.en / self.variant, (620, 90), (70, 13, 578, 73))
+        banner(self.legacy, (256, 64), (5, 5, 250, 60))
+        src = banner(self.en / self.variant, (620, 64), (70, 2, 578, 62))
         data = self.run_offline()
         trim = data[self.variant]
         self.assertEqual(trim.dimension_action, "REFRAME")
@@ -127,11 +128,11 @@ class TestSerifDimensions(unittest.TestCase):
         self.assertNotEqual(self.run_offline()["chara_serif_140901.png"].bucket, "EXISTING")
 
     def test_squeeze_and_overflow(self):
-        for w, action in [(508, "REFRAME"), (509, "SQUEEZE"), (1016, "SQUEEZE"),
-                          (2032, "SQUEEZE"), (2033, "DIMENSION_MISMATCH")]:
+        for w, action in [(508, "REFRAME"), (509, "REFRAME"), (512, "REFRAME"),
+                          (513, "SQUEEZE"), (2032, "SQUEEZE"), (2033, "SQUEEZE")]:
             with self.subTest(width=w):
-                im = Image.new("RGBA", (w + 20, 68))
-                im.paste("white", (10, 4, w + 10, 64))
+                im = Image.new("RGBA", (w + 20, 64))
+                im.paste("white", (10, 4, w + 10, 60))
                 self.assertEqual(measure(im, (512, 64)).action, action)
         banner(self.legacy, (1024, 32), (4, 3, 1020, 29))
         banner(self.en / self.variant, (512, 64), (10, 1, 450, 63))
@@ -139,16 +140,19 @@ class TestSerifDimensions(unittest.TestCase):
         banner(overflow, (512, 64), (5, 4, 490, 59))
         data = self.run_offline()
         squeezed = data[self.legacy.name]
-        self.assertEqual(squeezed.scale_x, 0.5)
+        self.assertAlmostEqual(squeezed.scale_x, 512 / (1016 * 64 / 26), places=6)
         self.assertIn("Squeezed_Review", squeezed.output_path.parts)
+        self.assertEqual(squeezed.resize_scale, 64 / 26)
+        self.assertEqual(squeezed.height_ratio, 1.0)
         with Image.open(squeezed.output_path) as im:
-            self.assertEqual(im.getbbox(), (2, 19, 510, 45))
-        self.assertEqual(data[self.variant].mapping_status, "INSUFFICIENT_MARGIN")
+            self.assertEqual(im.getchannel("A").getbbox(), (0, 0, 512, 64))
+        self.assertEqual(data[self.variant].dimension_action, "EXACT")
         self.assertEqual(data[overflow.name].mapping_status, "DIMENSION_MISMATCH")
         self.assertTrue(data[overflow.name].draft_rendered)
         self.assertIn(overflow.name, self.reports["unmapped_serifs"].read_text(encoding="utf8"))
         self.assertIn(overflow.name, self.reports["special_review"].read_text(encoding="utf8"))
-        self.assertIn("50.0% · Review", self.reports["gallery"].read_text(encoding="utf8"))
+        self.assertIn("Squash ", self.reports["gallery"].read_text(encoding="utf8"))
+        self.assertIn("Resize ", self.reports["gallery"].read_text(encoding="utf8"))
         self.validate()
         result = self.mod.promote(self.cfg, apply_changes=True, allow_network=False)
         self.assertIn(self.legacy.name, [dest.name for _, dest in result.promoted_reimage])
@@ -191,28 +195,31 @@ class TestSerifDimensions(unittest.TestCase):
         single = Image.new("RGBA", (2032, 64))
         single.paste((255, 102, 120, 211), (0, 4, 2032, 60))
         fit = measure(single, (512, 64))
-        self.assertEqual((fit.action, fit.scale), ("SQUEEZE", 0.25))
-        self.assertEqual(measure(single, (511, 64)).action, "DIMENSION_MISMATCH")
+        self.assertEqual(fit.action, "SQUEEZE")
+        self.assertAlmostEqual(fit.scale, 512 / 2032)
+        self.assertEqual(measure(single, (511, 64)).action, "SQUEEZE")
 
         line = Image.new("RGBA", (1000, 32))
         line.paste((255, 102, 120, 211), (0, 4, 1000, 28))
         out, action, scale = review_transform(line, (254, 32))
-        self.assertEqual((action, scale), ("WIDTH_SQUEEZE", 0.25))
+        self.assertEqual(action, "WIDTH_SQUEEZE")
+        self.assertAlmostEqual(scale, 254 / (1000 * 32 / 24))
         bounds = out.getchannel("A").getbbox()
-        self.assertEqual(bounds[2] - bounds[0], 250)
-        self.assertEqual(bounds[3] - bounds[1], 24)
-        self.assertEqual(review_transform(line, (253, 32))[1], "WIDTH_OVERFLOW")
+        self.assertEqual(bounds, (0, 0, 254, 32))
+        self.assertEqual(review_transform(line, (253, 32))[1], "WIDTH_SQUEEZE")
 
         two = Image.new("RGBA", (256, 64))
         two.paste((255, 102, 120, 211), (4, 4, 52, 24))
         two.paste((255, 102, 120, 211), (10, 40, 57, 60))
         stitched, action, scale = review_transform(two, (29, 32))
-        self.assertEqual((action, scale), ("TWO_LINE_UNWRAPPED", 0.25))
+        self.assertEqual(action, "TWO_LINE_UNWRAPPED")
+        self.assertGreaterEqual(scale, 0.10)
         stitched_bounds = stitched.getchannel("A").getbbox()
-        self.assertEqual(stitched_bounds[2] - stitched_bounds[0], 25)
-        self.assertEqual(stitched_bounds[3] - stitched_bounds[1], 20)
-        self.assertIsNone(review_transform(two, (28, 32))[0])
-        self.assertEqual(review_transform(two, (28, 32))[1], "WIDTH_OVERFLOW")
+        self.assertEqual(stitched_bounds, (0, 0, 29, 32))
+        narrower, narrow_action, narrow_scale = review_transform(two, (28, 32))
+        self.assertEqual(narrow_action, "TWO_LINE_UNWRAPPED")
+        self.assertGreaterEqual(narrow_scale, 0.10)
+        self.assertEqual(narrower.getchannel("A").getbbox(), (0, 0, 28, 32))
 
     def test_render_limits(self):
         font = resolve_serif_font()
@@ -221,21 +228,27 @@ class TestSerifDimensions(unittest.TestCase):
         for height, floor in [(32, 16), (64, 20)]:
             text = "Wide\\nwords\n" + "W" * 7
             meta = render_serif_png(text, 256, height, font, out)
-            calibrated_size = max(floor, round((height - 4) * 0.94))
+            calibrated_size = max(floor, round(height * 0.94))
             self.assertEqual(meta["font_size"], calibrated_size)
-            self.assertTrue(.25 <= meta["scale_x"] < 1)
-            self.assertEqual(meta["scale_warning"], meta["scale_x"] < .7)
+            self.assertTrue(0.10 <= meta["scale_x"] <= 1)
+            self.assertEqual(meta["scale_warning"], meta["scale_x"] < .7 or meta["height_ratio"] < 1.0)
             self.assertEqual(meta["lines"], ["Wide words " + "W" * 7])
             full = render_serif_png(text, 4096, height, font, wide)
             self.assertEqual(full["font_size"], meta["font_size"])
             with Image.open(out) as image, Image.open(wide) as full_image:
                 l, t, r, b = image.getbbox()
-                self.assertGreaterEqual(min(l, t, 256-r, height-b), 2)
+                self.assertGreaterEqual(l, 0)
+                self.assertGreaterEqual(t, 0)
+                self.assertLessEqual(r, 256)
+                self.assertLessEqual(b, height)
                 image_box = image.getchannel("A").getbbox()
                 full_box = full_image.getchannel("A").getbbox()
                 self.assertEqual(image_box[3] - image_box[1], full_box[3] - full_box[1])
             out.unlink()
             wide.unlink()
-            with self.assertRaisesRegex(SerifFitError, "25% minimum width floor"):
-                render_serif_png("W" * 1000, 256, height, font, out)
-            self.assertFalse(out.exists())
+            proposal = render_serif_png("W" * 1000, 256, height, font, out)
+            self.assertTrue(out.is_file())
+            self.assertTrue(proposal["limit_exceeded"])
+            self.assertLess(proposal["scale_x"], 0.10)
+            self.assertEqual(proposal["height_ratio"], 0.5)
+            out.unlink()

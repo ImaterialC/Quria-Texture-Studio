@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
@@ -440,8 +440,11 @@ class QuriaMainWindow(QMainWindow):
             ("DIMENSION_MISMATCH", "Dim Mismatch"),
             ("TWO_LINE", "Suspected two-line"),
             ("SQUEEZE", "Squeezed"),
+            ("OVER_LIMIT_PROPOSAL", "Over-limit"),
         ):
             btn = SummaryBadgeButton(key, label, self._set_bucket_filter)
+            if key == "OVER_LIMIT_PROPOSAL":
+                btn.setStyleSheet("QPushButton { color: #ffffff; background: #991b1b; border: 1px solid #ef4444; }")
             self.badge_buttons[key] = btn
 
         self.badge_buttons["ALL"].set_active(True)
@@ -753,7 +756,7 @@ class QuriaMainWindow(QMainWindow):
         self.btn_run_quality_control.setVisible(is_name)
         self.name_gallery_path = self.config.work_path / "reports/gallery.html"
         self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
-        self.table.setColumnCount(16 if is_serif else 9)
+        self.table.setColumnCount(19 if is_serif else 9)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive if is_serif else QHeaderView.ResizeMode.Stretch)
         for col in ((0, 2, 4, 5, 6, 7, 8) if is_serif else (0, 4, 5)):
@@ -775,10 +778,11 @@ class QuriaMainWindow(QMainWindow):
         # Table headers & search hint
         if is_serif:
             header.setSectionResizeMode(9, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(18, QHeaderView.ResizeMode.ResizeToContents)
             self.table.setColumnWidth(1, 110)
             self.table.setColumnWidth(3, 105)
             self.table.setHorizontalHeaderLabels(
-                ["Unit ID", "Variant", "Bucket", "Character", "JP Size", "EN Size", "Fit", "Review", "Width", "EN Serif", "Folder", "EN Source / Reference", "Active in Patch", "Raw / Visible Ink", "Proposal / Next Step", "Source Path"]
+                ["Unit ID", "Variant", "Bucket", "Character", "JP Size", "EN Size", "Fit", "Review", "Squash", "EN Serif", "Folder", "EN Source / Reference", "Active in Patch", "Raw / Visible Ink", "Proposal / Next Step", "Source Path", "Resize", "Height", "Limit"]
             )
             self.search_input.setPlaceholderText("Filter unit ID, variant, character, JP/EN serif...")
             self.preview_group.setTitle("Live Stacked Checkerboard Preview (JP vs EN Serif Banner)")
@@ -1226,6 +1230,7 @@ class QuriaMainWindow(QMainWindow):
         "DIMENSION_MISMATCH": lambda d: d.mapping_status == "DIMENSION_MISMATCH",
         "TWO_LINE": lambda d: d.suspected_two_line,
         "SQUEEZE": lambda d: d.scale_x < 1,
+        "OVER_LIMIT_PROPOSAL": lambda d: bool(getattr(d, "limit_exceeded", False)),
     }
 
     def _apply_table_filter(self) -> None:
@@ -1249,7 +1254,7 @@ class QuriaMainWindow(QMainWindow):
                 haystack = (
                     f"{dec.texture_id} {dec.unit_id or ''} {dec.variant} {dec.variant_label} "
                     f"{dec.unit_name} {dec.unit_name_jp} {dec.folder_name} {dec.voice_en} "
-                    f"{dec.source_text_jp} {dec.target_text_en} {dec.bucket}"
+                    f"{dec.source_text_jp} {dec.target_text_en} {dec.bucket} {dec.problem} {dec.dimension_action}"
                 ).lower()
                 if query not in haystack:
                     continue
@@ -1265,8 +1270,12 @@ class QuriaMainWindow(QMainWindow):
                 vals = [
                     uid_disp, var_disp, dec.bucket, char_disp, dec.jp_dimensions, dec.en_dimensions,
                     dec.problem or dec.dimension_action, "Two-line?" if dec.suspected_two_line else "",
-                    ("! " if dec.scale_x < .7 else "") + f"{dec.scale_x:.2%}", dec.target_text_en, dec.folder_name, dec.en_source_label, str(dec.active_en_path or "Not installed"),
+                    ("! " if dec.scale_x < .70 or getattr(dec, "height_ratio", 1.0) < 1.0 else "") + f"{dec.scale_x * 100:.1f}%",
+                    dec.target_text_en, dec.folder_name, dec.en_source_label, str(dec.active_en_path or "Not installed"),
                     f"{dec.ink_bbox} / {dec.visible_ink_bbox}", dec.proposal, str(dec.source_en_path or ""),
+                    f"{getattr(dec, 'resize_scale', 1.0) * 100:.1f}%",
+                    f"{getattr(dec, 'height_ratio', 1.0) * 100:.1f}%",
+                    "OVER_LIMIT_PROPOSAL" if getattr(dec, "limit_exceeded", False) else "",
                 ]
             else:
                 en_disp = dec.unit_name or (f"(UNMAPPED: {dec.unit_name_jp})" if dec.unit_name_jp else "(Unmapped)")
@@ -1284,7 +1293,20 @@ class QuriaMainWindow(QMainWindow):
             for col_idx, val in enumerate(vals):
                 item = QTableWidgetItem(val)
                 if is_serif:
-                    item.setToolTip(f"{val}\nEN Source / Reference — {dec.en_source_label}\nActive in Patch — {dec.active_en_path or 'Not installed'}\nProblem / Diagnosis — {dec.problem}\nRaw ink — {dec.ink_bbox}\nVisible ink — {dec.visible_ink_bbox}\nProposal / Next Step — {dec.proposal}\n{dec.reason}")
+                    item.setToolTip(
+                        f"{val}\nEN Source / Reference — {dec.en_source_label}"
+                        f"\nActive in Patch — {dec.active_en_path or 'Not installed'}"
+                        f"\nProblem / Diagnosis — {dec.problem}"
+                        f"\nSquash — {dec.scale_x * 100:.1f}%"
+                        f"\nResize — {getattr(dec, 'resize_scale', 1.0) * 100:.1f}%"
+                        f"\nHeight ratio — {getattr(dec, 'height_ratio', 1.0) * 100:.1f}%"
+                        f"\nLimit exceeded — {getattr(dec, 'limit_exceeded', False)}"
+                        f"\nRaw ink — {dec.ink_bbox}\nVisible ink — {dec.visible_ink_bbox}"
+                        f"\nProposal / Next Step — {dec.proposal}\n{dec.reason}"
+                    )
+                    if getattr(dec, "limit_exceeded", False) and col_idx == 18:
+                        item.setBackground(QColor("#991b1b"))
+                        item.setForeground(QColor("#ffffff"))
                 elif col_idx == 8 and dec.active_en_path:
                     item.setToolTip(str(dec.active_en_path))
                 self.table.setItem(row_idx, col_idx, item)
@@ -1310,14 +1332,30 @@ class QuriaMainWindow(QMainWindow):
         en_target = dec.output_path if (dec.output_path and dec.output_path.is_file()) else dec.source_en_path
         self.preview_en.set_image_path(en_target)
 
-        if (is_serif and dec.dimension_action in {"SQUEEZE", "WIDTH_SQUEEZE", "TWO_LINE_UNWRAPPED", "EDGE_CLEANED"} and not dec.draft_rendered
-                and dec.output_path and dec.output_path.is_file()):
-            self.en_preview_title.setText(f"EN width {dec.scale_x:.2%} (→ Re_Image/)")
-            self.btn_approve_one.setText("Approve → Re_Image/")
+        if (is_serif and dec.dimension_action in {
+                "SQUEEZE", "WIDTH_SQUEEZE", "TWO_LINE_UNWRAPPED", "EDGE_CLEANED",
+                "ENLARGED", "RESIZED", "REFRAME_REVIEW", "OVER_LIMIT_PROPOSAL",
+            } and not dec.draft_rendered and dec.output_path and dec.output_path.is_file()):
+            if getattr(dec, "limit_exceeded", False):
+                self.en_preview_title.setText(
+                    f"OVER_LIMIT_PROPOSAL · Squash {dec.scale_x * 100:.1f}% · "
+                    f"Resize {getattr(dec, 'resize_scale', 1.0) * 100:.1f}% · manual review"
+                )
+                self.btn_approve_one.setText("Approve Proposal → Re_Image/")
+            else:
+                self.en_preview_title.setText(
+                    f"EN Squash {dec.scale_x * 100:.1f}% · Resize "
+                    f"{getattr(dec, 'resize_scale', 1.0) * 100:.1f}% (→ Re_Image/)"
+                )
+                self.btn_approve_one.setText("Approve → Re_Image/")
             can_approve = True
         elif dec.draft_rendered and dec.output_path and dec.output_path.is_file():
-            self.en_preview_title.setText("EN Draft Rendered (→ Re_Image/)")
-            self.btn_approve_one.setText("Approve → Re_Image/")
+            if getattr(dec, "limit_exceeded", False):
+                self.en_preview_title.setText("OVER_LIMIT_PROPOSAL — draft · manual review (→ Re_Image/)")
+                self.btn_approve_one.setText("Approve Proposal → Re_Image/")
+            else:
+                self.en_preview_title.setText("EN Draft Rendered (→ Re_Image/)")
+                self.btn_approve_one.setText("Approve → Re_Image/")
             can_approve = True
         elif dec.bucket == BUCKET_NEEDS_RECOLOR and dec.output_path and dec.output_path.is_file():
             self.en_preview_title.setText("EN 2D LUT Recolored (→ Re_Color/)")
