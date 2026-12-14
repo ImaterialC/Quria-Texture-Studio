@@ -742,6 +742,8 @@ class SerifTextureModule(TextureModule):
                 dec.proposal = "Review lossless staging for add-only Global promotion."
                 override = text_res.source == "serif_override" and text_res.resolved
                 reviewed, diagnosis, review_scale = review_transform(read_rgba(source), target)
+                if not fit.two_line and fit.action in {"EXACT", "PAD", "REFRAME"}:
+                    reviewed = None  # Prefer an eligible lossless original over residue cleanup.
                 if override:
                     if fit.action in {"DIMENSION_MISMATCH", "INSUFFICIENT_MARGIN"}:
                         dec.mapping_status = fit.action

@@ -140,3 +140,13 @@ global.setTimeout = fn => fn();
         assert self.legacy.name in [p.name for _, p in result.promoted_reimage]
         assert self.legacy.name not in [p.name for _, p in result.promoted_global]
         assert self.legacy.read_bytes() == original
+
+    def test_lossless_original_takes_priority_over_cleanup(self):
+        im = Image.new("RGBA", (512, 64))
+        im.paste("white", (100, 4, 400, 28))
+        im.putpixel((4, 15), (255, 100, 120, 8))
+        im.save(self.legacy)
+        dec = self.run_offline()[self.legacy.name]
+        assert dec.problem == "EXACT_MATCH"
+        assert dec.output_path.read_bytes() == self.legacy.read_bytes()
+        self.validate()
