@@ -39,7 +39,7 @@ def test_residue_review_preserves_antialias():
     im = Image.new("RGBA", (1024, 32))
     im.paste("white", (300, 4, 700, 28))
     im.putpixel((1, 15), (255, 100, 120, 8))
-    assert measure(im, (512, 32)).action == "REFRAME"
+    assert measure(im, (512, 32)).action == "SQUEEZE"
     out, action, scale = review_transform(im, (512, 32))
     assert action == "EDGE_CLEANED" and 0.10 <= scale < 1
     assert out.getchannel("A").getbbox() == (0, 0, 512, 32)

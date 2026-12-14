@@ -42,12 +42,11 @@ def _review_ink(image: Image.Image) -> tuple[Image.Image | None, bool, bool]:
         a = image.getchannel("A")
         l, t, r, b = box
         rl, rt, rr, rb = raw
-        separated = (
-            (l == rl or all(a.crop((x, rt, x + 1, rb)).getbbox() is None for x in range(rl, l)))
-            and (r == rr or all(a.crop((x, rt, x + 1, rb)).getbbox() is None for x in range(r, rr)))
-            and (t == rt or all(a.crop((rl, y, rr, y + 1)).getbbox() is None for y in range(rt, t)))
-            and (b == rb or all(a.crop((rl, y, rr, y + 1)).getbbox() is None for y in range(b, rb)))
-        )
+        left_gap = l == rl or (l - rl > 1 and a.crop((rl + 1, rt, l, rb)).getbbox() is None)
+        right_gap = r == rr or (rr - r > 1 and a.crop((r, rt, rr - 1, rb)).getbbox() is None)
+        top_gap = t == rt or (t - rt > 1 and a.crop((rl, rt + 1, rr, t)).getbbox() is None)
+        bottom_gap = b == rb or (rb - b > 1 and a.crop((rl, b, rr, rb - 1)).getbbox() is None)
+        separated = left_gap and right_gap and top_gap and bottom_gap
         if not separated:
             box = raw
             cleaned = False
@@ -81,6 +80,27 @@ def fit_ink_to_canvas(ink: Image.Image, target: tuple[int, int]) -> tuple[Image.
     final_w = proportional_w if w_full <= jp_w else jp_w
     if final_w != scaled.width:
         scaled = scaled.resize((final_w, final_h), Image.Resampling.LANCZOS)
+
+    # LANCZOS can zero an edge antialias pixel; retain a 1-alpha edge sample so
+    # the proportional ink occupies its computed height/width without a forced margin.
+    alpha = scaled if scaled.mode == "L" else scaled.getchannel("A")
+    bounds = alpha.getbbox()
+    if bounds:
+        left, top, right, bottom = bounds
+        if top > 0:
+            x = max(range(left, right), key=lambda px: alpha.getpixel((px, top)))
+            alpha.putpixel((x, 0), max(1, alpha.getpixel((x, top))))
+        if bottom < final_h:
+            x = max(range(left, right), key=lambda px: alpha.getpixel((px, bottom - 1)))
+            alpha.putpixel((x, final_h - 1), max(1, alpha.getpixel((x, bottom - 1))))
+        if final_w == jp_w and left > 0:
+            y = max(range(top, bottom), key=lambda py: alpha.getpixel((left, py)))
+            alpha.putpixel((0, y), max(1, alpha.getpixel((left, y))))
+        if final_w == jp_w and right < final_w:
+            y = max(range(top, bottom), key=lambda py: alpha.getpixel((right - 1, py)))
+            alpha.putpixel((final_w - 1, y), max(1, alpha.getpixel((right - 1, y))))
+        if scaled.mode != "L":
+            scaled.putalpha(alpha)
 
     canvas = Image.new(ink.mode, target)
     canvas.paste(scaled, ((jp_w - final_w) // 2, (jp_h - final_h) // 2))

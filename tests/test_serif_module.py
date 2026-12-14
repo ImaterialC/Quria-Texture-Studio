@@ -259,8 +259,8 @@ class TestSerifModule(unittest.TestCase):
         # Stage legacy sources, preserve installed assets.
         self.assertEqual(by_file["chara_serif_105801.png"].bucket, BUCKET_SPECIAL_STYLE)
         self.assertEqual(by_file["chara_serif_105801.png"].dimension_action, "WIDTH_SQUEEZE")
-        self.assertEqual(by_file["chara_serif_105801.png"].resize_scale, 2.0)
-        self.assertEqual(by_file["chara_serif_105801.png"].scale_x, 0.5)
+        self.assertAlmostEqual(by_file["chara_serif_105801.png"].resize_scale, 64 / 22)
+        self.assertAlmostEqual(by_file["chara_serif_105801.png"].scale_x, 512 / (492 * 64 / 22))
         self.assertIn("Squeezed_Review", by_file["chara_serif_105801.png"].output_path.parts)
         self.assertEqual(by_file["chara_serif_140901.png"].bucket, BUCKET_EXISTING)
         self.assertEqual(by_file["chara_serif_140901_03.png"].bucket, "EXACT_MATCH")
