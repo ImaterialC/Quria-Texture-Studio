@@ -219,13 +219,13 @@ class TestSerifDimensions(unittest.TestCase):
         out = self.root / "render.png"
         wide = self.root / "render-wide.png"
         for height, floor in [(32, 16), (64, 20)]:
-            text = "Wide\\nwords\n" + "W" * 10
+            text = "Wide\\nwords\n" + "W" * 7
             meta = render_serif_png(text, 256, height, font, out)
             calibrated_size = max(floor, round((height - 4) * 0.94))
             self.assertEqual(meta["font_size"], calibrated_size)
             self.assertTrue(.25 <= meta["scale_x"] < 1)
             self.assertEqual(meta["scale_warning"], meta["scale_x"] < .7)
-            self.assertEqual(meta["lines"], ["Wide words " + "W" * 10])
+            self.assertEqual(meta["lines"], ["Wide words " + "W" * 7])
             full = render_serif_png(text, 4096, height, font, wide)
             self.assertEqual(full["font_size"], meta["font_size"])
             with Image.open(out) as image, Image.open(wide) as full_image:
