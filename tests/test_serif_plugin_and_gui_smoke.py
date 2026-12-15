@@ -172,6 +172,60 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
                     self.assertTrue(window.btn_approve_one.isEnabled(), action)
                     self.assertEqual(window.btn_approve_one.text(), "Approve → Re_Image/")
 
+            # 4-slot Serif preview shows Global Datamine, Existing, and Product while blocking overwrite
+            from quria.core.plugin import BUCKET_EXACT_MATCH, TriageDecision
+
+            crunchy_ref = self.root / "crunchy-ref.png"
+            installed_global = alpha / "Serif/Global/Pecorine/chara_serif_105801.png"
+            write_solid_rgba_png(crunchy_ref, 256, 64, (255, 102, 120, 255))
+            write_solid_rgba_png(installed_global, 512, 64, (255, 102, 120, 255))
+            four_slot_dec = TriageDecision(
+                texture_id=1058,
+                unit_id=105801,
+                variant="base",
+                variant_label="Gacha Get",
+                filename="chara_serif_105801.png",
+                jp_path=staged_preview,
+                jp_dimensions="512x64",
+                jp_palette="PINK",
+                jp_sha256="0" * 64,
+                unit_name="Pecorine",
+                unit_name_jp="ペコリーヌ",
+                base_character="Pecorine",
+                folder_name="Pecorine",
+                rarity=3,
+                target_style="PINK",
+                mapping_status="MAPPED",
+                profile_status="MAPPED",
+                bucket=BUCKET_EXACT_MATCH,
+                reason="PAD from Crunchyroll/chara_serif_105801.png.",
+                source_en_path=crunchy_ref,
+                output_path=staged_preview,
+                padded=True,
+                padding_offset="128,0",
+                active_en_path=installed_global,
+                active_en_label="Patch — Global/ (Installed)",
+                active_en_dimensions="512x64",
+                reference_path=crunchy_ref,
+                reference_origin="REPO_GLOBAL_FALLBACK",
+                reference_label="Patch — Crunchyroll/ (Legacy Fallback)",
+                reference_dimensions="256x64",
+                en_dimensions="256x64",
+                dimension_action="PAD",
+                en_source_label="Patch — Crunchyroll/ (Legacy Fallback)",
+                problem="LOSSLESS_PAD",
+            )
+            window.decisions = [four_slot_dec]
+            window._update_badges_and_table()
+            self.assertEqual(window.badge_buttons["EXISTING"].text(), "Existing (1)")
+            window.table.selectRow(0)
+            app.processEvents()
+            self.assertFalse(window.ref_preview_slot.isHidden())
+            self.assertFalse(window.existing_preview_slot.isHidden())
+            self.assertFalse(window.en_preview_slot.isHidden())
+            self.assertFalse(window.btn_approve_one.isEnabled())
+            self.assertEqual(window.btn_approve_one.text(), "Already installed (review only)")
+
             # Switch back to Name mode and confirm Name work_dir stayed isolated
             window._switch_mode("name")
             self.assertTrue(window.name_tabs.isTabVisible(1))

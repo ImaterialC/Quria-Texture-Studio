@@ -64,8 +64,12 @@ class TriageDecision:
     target_text_en: str = ""
     text_source: str = ""
     active_en_path: Optional[Path] = None
+    active_en_label: str = ""
+    active_en_dimensions: str = ""
     reference_origin: str = ""
     reference_path: Optional[Path] = None
+    reference_label: str = ""
+    reference_dimensions: str = ""
     en_dimensions: str = ""
     dimension_action: str = ""
     ink_bbox: str = ""

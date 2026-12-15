@@ -142,6 +142,93 @@ def test_serif_gallery_source_reference_output_order_and_details():
         assert '<div class="serif-composer"' in cards[1]
 
 
+def test_serif_gallery_four_slot_comparison_and_existing_badge():
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        jp = banner(root / "jp.png", (512, 64), (10, 10, 490, 50))
+        ref = banner(root / "Crunchyroll/chara_serif_105801.png", (256, 64), (10, 10, 240, 50))
+        existing = banner(root / "Global/Pecorine/chara_serif_105801.png", (512, 64), (20, 10, 480, 50))
+        staged = banner(root / "Staged_Exact_Match/Pecorine/chara_serif_105801.png", (512, 64), (128, 10, 384, 50))
+        page = root / "gallery.html"
+        items = [
+            {
+                "bucket": "EXACT_MATCH",
+                "texture_id": "1058",
+                "unit_id": "105801",
+                "variant": "base",
+                "variant_label": "Gacha Get",
+                "filename": "chara_serif_105801.png",
+                "unit_name": "Pecorine",
+                "unit_name_jp": "ペコリーヌ",
+                "folder_name": "Pecorine",
+                "target_style": "PINK",
+                "jp_dimensions": "512x64",
+                "en_dimensions": "256x64",
+                "dimension_action": "PAD",
+                "padded": "true",
+                "scale_x": "1.0",
+                "resize_scale": "1.0",
+                "height_ratio": "1.0",
+                "jp_path": str(jp),
+                "jp_local_path": str(jp),
+                "reference_path": str(ref),
+                "reference_local_path": str(ref),
+                "reference_label": "Patch — Crunchyroll/ (Legacy Fallback)",
+                "reference_dimensions": "256x64",
+                "source_en_path": str(ref),
+                "source_en_local_path": str(ref),
+                "en_source_label": "Patch — Crunchyroll/ (Legacy Fallback)",
+                "active_en_path": str(existing),
+                "active_en_local_path": str(existing),
+                "active_en_label": "Patch — Global/ (Installed)",
+                "active_en_dimensions": "512x64",
+                "output_path": str(staged),
+                "output_local_path": str(staged),
+            },
+            {
+                "bucket": "EXACT_MATCH",
+                "texture_id": "1059",
+                "unit_id": "105901",
+                "variant": "base",
+                "filename": "chara_serif_105901.png",
+                "jp_dimensions": "512x64",
+                "en_dimensions": "512x64",
+                "dimension_action": "EXACT",
+                "scale_x": "1.0",
+                "resize_scale": "1.0",
+                "height_ratio": "1.0",
+                "jp_path": str(jp),
+                "reference_path": str(existing),
+                "reference_label": "Patch — Global/ (Installed)",
+                "reference_dimensions": "512x64",
+                "source_en_path": str(existing),
+                "active_en_path": str(existing),
+                "active_en_label": "Patch — Global/ (Installed)",
+                "active_en_dimensions": "512x64",
+                "output_path": str(staged),
+            },
+        ]
+        render_gallery_html(items, page, module_label="Serif")
+        rendered = page.read_text(encoding="utf-8")
+        assert '<button data-filter="EXISTING">Existing (2)</button>' in rendered
+        assert '<button data-filter="EXACT_MATCH">Exact Match (2)</button>' in rendered
+        assert 'data-existing="1"' in rendered
+
+        cards = re.findall(r'<article class="card".*?</article>', rendered, re.S)
+        assert len(cards) == 2
+        # Card 0: all 4 slots in strict order
+        s1 = cards[0].index("JP Datamine (512x64)")
+        s2 = cards[0].index("Global Datamine — Patch — Crunchyroll/ (Legacy Fallback) (256x64)")
+        s3 = cards[0].index("Existing — Patch — Global/ (Installed) (512x64)")
+        s4 = cards[0].index("Product — Staged Output — Lossless Pad (512x64)")
+        assert s1 < s2 < s3 < s4
+        assert f'data-copy="{existing.resolve()}"' in cards[0]
+        # Card 1: reference_path == active_en_path deduplicated cleanly (no Global Datamine duplicate)
+        assert "Global Datamine —" not in cards[1]
+        assert "Existing — Patch — Global/ (Installed) (512x64)" in cards[1]
+        assert "Product — Staged Output — Exact (512x64)" in cards[1]
+
+
 def test_validator_accepts_10_percent_review_and_rejects_below_floor():
     from quria.core.guards import sha256_file
     from quria.core.validator import verify_serif_output

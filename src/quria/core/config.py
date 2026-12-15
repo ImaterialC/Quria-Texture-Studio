@@ -149,12 +149,48 @@ class QuriaConfig:
         for sub in ("serif", "a/unit/serif"):
             if (root / sub).is_dir():
                 return root / sub
-        return root if root.name.casefold() == "serif" else root / "serif"
+        if root.name.casefold() == "serif" or (
+            root.is_dir() and any(p.is_file() and SERIF_RE.fullmatch(p.name) for p in root.iterdir())
+        ):
+            return root
+        return root / "serif"
+
+    @property
+    def has_crunchyroll_serif_reference(self) -> bool:
+        """True when active Serif EN root contains a read-only Crunchyroll/ folder with Serif PNGs."""
+        en_dir = self.active_en_path_for("serif")
+        if en_dir is None or not en_dir.is_dir():
+            return False
+        crunchy_dir = en_dir / "Crunchyroll"
+        if not crunchy_dir.is_dir():
+            return False
+        return any(p.is_file() and SERIF_RE.fullmatch(p.name) for p in crunchy_dir.rglob("*.png"))
+
+    def reference_audit_for(self, module_id: Optional[str] = None) -> bool:
+        """Return whether Reference Audit mode is active for the specified module."""
+        mode = (self.options.reference_mode or "auto").strip().lower()
+        if mode == "reference":
+            return True
+        if mode == "incremental":
+            return False
+        mod = (module_id or self.active_module or "name").strip().lower()
+        if mod == "serif":
+            ext_root = self.global_serif_reference_path
+            has_ext_serif = bool(
+                ext_root is not None
+                and ext_root.is_dir()
+                and any(p.is_file() and SERIF_RE.fullmatch(p.name) for p in ext_root.rglob("*.png"))
+            )
+            return (
+                bool(self.sources.global_datamine_root.strip())
+                or has_ext_serif
+                or self.has_crunchyroll_serif_reference
+            )
+        return bool(self.sources.global_datamine_root.strip())
 
     @property
     def reference_audit(self) -> bool:
-        mode = self.options.reference_mode
-        return mode == "reference" or (mode == "auto" and bool(self.sources.global_datamine_root.strip()))
+        return self.reference_audit_for(self.active_module)
 
     @property
     def active_en_path(self) -> Optional[Path]:
@@ -517,10 +553,16 @@ def run_preflight(config: QuriaConfig, *, module_id: Optional[str] = None) -> Pr
     if module == "serif":
         root = config.global_serif_reference_path
         external = root and root.is_dir() and any(SERIF_RE.fullmatch(p.name) for p in root.rglob("*.png"))
+        has_crunchy = config.has_crunchyroll_serif_reference
+        fallback_note = (
+            "Using read-only Crunchyroll/ then Global/ fallback per variant."
+            if has_crunchy
+            else "Using repository Global/ fallback per variant (no Crunchyroll/ or external Serif found)."
+        )
         items.append(PreflightItem(
             "global_datamine_root", "Original Global Datamine", "OK" if external else "WARNING",
-            f"External Serif: {root}. Fill missing variants from Global/ then Crunchyroll/."
-            if external else "Using repository Global/ then Crunchyroll/ per variant.",
+            f"External Serif: {root}. Fill missing variants from Crunchyroll/ (RO) then Global/."
+            if external else fallback_note,
             str(root or ""), required=False,
         ))
     if module == "name":

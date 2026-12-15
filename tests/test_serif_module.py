@@ -262,7 +262,8 @@ class TestSerifModule(unittest.TestCase):
         self.assertAlmostEqual(by_file["chara_serif_105801.png"].resize_scale, 64 / 22)
         self.assertAlmostEqual(by_file["chara_serif_105801.png"].scale_x, 512 / (492 * 64 / 22))
         self.assertIn("Squeezed_Review", by_file["chara_serif_105801.png"].output_path.parts)
-        self.assertEqual(by_file["chara_serif_140901.png"].bucket, BUCKET_EXISTING)
+        self.assertEqual(by_file["chara_serif_140901.png"].bucket, BUCKET_UNMAPPED_TEXT)
+        self.assertEqual(by_file["chara_serif_140901.png"].active_en_path, manual_png)
         self.assertEqual(by_file["chara_serif_140901_03.png"].bucket, "EXACT_MATCH")
         # Mapped via serif_overrides.json
         self.assertEqual(by_file["chara_serif_105801_03.png"].bucket, BUCKET_MISSING_MASTER)
@@ -296,7 +297,13 @@ class TestSerifModule(unittest.TestCase):
         self.assertTrue(prev["sheets"]["draft"])
         summary = mod.validate(cfg, check_git_clean=False, allow_network=False)
         self.assertEqual(summary.draft_rendered_count, 2)
-        self.assertEqual(summary.unmapped_jp_count, 3)
+        self.assertEqual(summary.unmapped_jp_count, 4)
+
+        # Incremental mode preserves short-circuiting installed assets into EXISTING
+        cfg.options.reference_mode = "incremental"
+        inc_by_file = {d.filename: d for d in mod.run(cfg, render_drafts=True, embed_images=True, allow_network=False).decisions}
+        self.assertEqual(inc_by_file["chara_serif_140901.png"].bucket, BUCKET_EXISTING)
+        cfg.options.reference_mode = "auto"
 
         # Round-trip test: fill unmapped_serifs.csv for 107501 and feed straight back as serif_dictionary!
         unmapped_csv = serif_work / "reports/unmapped_serifs.csv"

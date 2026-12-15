@@ -490,24 +490,47 @@ class QuriaMainWindow(QMainWindow):
             meta_row.addWidget(zbtn)
         prev_l.addLayout(meta_row)
 
-        self.compare_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        jp_col = QVBoxLayout()
-        jp_lbl = QLabel("JP Datamine Source")
-        jp_lbl.setStyleSheet(f"color: {COLOR_MUTED}; font-weight: 600;")
-        self.preview_jp = CheckerboardImageWidget("No JP preview")
-        jp_col.addWidget(jp_lbl)
-        jp_col.addWidget(self.preview_jp, 1)
+        compare_scroll = QScrollArea()
+        compare_scroll.setWidgetResizable(True)
+        compare_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        compare_container = QWidget()
+        self.compare_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, compare_container)
+        self.compare_layout.setContentsMargins(0, 0, 0, 0)
+        self.compare_layout.setSpacing(6)
 
-        en_col = QVBoxLayout()
-        self.en_preview_title = QLabel("EN Staged / Reference")
-        self.en_preview_title.setStyleSheet(f"color: {COLOR_GOLD}; font-weight: 600;")
-        self.preview_en = CheckerboardImageWidget("No EN asset yet")
-        en_col.addWidget(self.en_preview_title)
-        en_col.addWidget(self.preview_en, 1)
+        def _make_preview_slot(title_text: str, placeholder: str, color: str) -> tuple[QWidget, QLabel, CheckerboardImageWidget]:
+            slot = QWidget()
+            slot_l = QVBoxLayout(slot)
+            slot_l.setContentsMargins(0, 0, 0, 0)
+            slot_l.setSpacing(3)
+            lbl = QLabel(title_text)
+            lbl.setStyleSheet(f"color: {color}; font-weight: 600;")
+            viewer = CheckerboardImageWidget(placeholder)
+            slot_l.addWidget(lbl)
+            slot_l.addWidget(viewer, 1)
+            return slot, lbl, viewer
 
-        self.compare_layout.addLayout(jp_col, 1)
-        self.compare_layout.addLayout(en_col, 1)
-        prev_l.addLayout(self.compare_layout, 1)
+        self.jp_preview_slot, self.jp_preview_title, self.preview_jp = _make_preview_slot(
+            "JP Datamine Source", "No JP preview", COLOR_MUTED
+        )
+        self.ref_preview_slot, self.ref_preview_title, self.preview_ref = _make_preview_slot(
+            "Global Datamine", "No Global Datamine", COLOR_PINK
+        )
+        self.existing_preview_slot, self.existing_preview_title, self.preview_existing = _make_preview_slot(
+            "Existing", "No Existing patch", "#93c5fd"
+        )
+        self.en_preview_slot, self.en_preview_title, self.preview_en = _make_preview_slot(
+            "EN Staged / Reference", "No EN asset yet", COLOR_GOLD
+        )
+        self.ref_preview_slot.hide()
+        self.existing_preview_slot.hide()
+
+        self.compare_layout.addWidget(self.jp_preview_slot, 1)
+        self.compare_layout.addWidget(self.ref_preview_slot, 1)
+        self.compare_layout.addWidget(self.existing_preview_slot, 1)
+        self.compare_layout.addWidget(self.en_preview_slot, 1)
+        compare_scroll.setWidget(compare_container)
+        prev_l.addWidget(compare_scroll, 1)
 
         review_btns = QHBoxLayout()
         self.btn_approve_one = QPushButton("Approve & Promote Selected")
@@ -785,10 +808,13 @@ class QuriaMainWindow(QMainWindow):
                 ["Unit ID", "Variant", "Bucket", "Character", "JP Size", "EN Size", "Fit", "Review", "Squash", "EN Serif", "Folder", "EN Source / Reference", "Active in Patch", "Raw / Visible Ink", "Proposal / Next Step", "Source Path", "Resize", "Height", "Limit"]
             )
             self.search_input.setPlaceholderText("Filter unit ID, variant, character, JP/EN serif...")
-            self.preview_group.setTitle("Live Stacked Checkerboard Preview (JP vs EN Serif Banner)")
+            self.preview_group.setTitle("Live Stacked Checkerboard Preview (JP → Global Datamine → Existing → Product)")
             self.compare_layout.setDirection(QBoxLayout.Direction.TopToBottom)
-            self.preview_jp.setMinimumSize(220, 52)
-            self.preview_en.setMinimumSize(220, 52)
+            self.jp_preview_title.setText("JP Datamine")
+            self.preview_jp.setMinimumSize(220, 48)
+            self.preview_ref.setMinimumSize(220, 48)
+            self.preview_existing.setMinimumSize(220, 48)
+            self.preview_en.setMinimumSize(220, 48)
             self.btn_add_override.setText("Add / Edit EN Serif Text…")
         else:
             self.table.setHorizontalHeaderLabels(
@@ -797,6 +823,10 @@ class QuriaMainWindow(QMainWindow):
             self.search_input.setPlaceholderText("Filter ID, EN/JP name, VA, folder...")
             self.preview_group.setTitle("Live Side-by-Side Checkerboard Preview (JP vs EN)")
             self.compare_layout.setDirection(QBoxLayout.Direction.LeftToRight)
+            self.jp_preview_title.setText("JP Datamine Source")
+            self.ref_preview_slot.hide()
+            self.existing_preview_slot.hide()
+            self.en_preview_slot.show()
             self.preview_jp.setMinimumSize(220, 128)
             self.preview_en.setMinimumSize(220, 128)
             self.btn_add_override.setText("Add JP → EN Override…")
@@ -817,7 +847,12 @@ class QuriaMainWindow(QMainWindow):
         self._apply_mode_ui()
         self._update_badges_and_table()
         self.preview_jp.set_image_path(None)
+        self.preview_ref.set_image_path(None)
+        self.preview_existing.set_image_path(None)
         self.preview_en.set_image_path(None)
+        self.ref_preview_slot.hide()
+        self.existing_preview_slot.hide()
+        self.en_preview_slot.show()
         self.refresh_preflight()
         self._refresh_cli_strip()
 
@@ -928,10 +963,16 @@ class QuriaMainWindow(QMainWindow):
 
         if "global_datamine_root" in by_key:
             item = by_key["global_datamine_root"]
-            mode = "Reference audit" if self.config.reference_audit else "Incremental"
-            source = "External Global originals" if item.status == "OK" else "Repository Global fallback (may be edited)"
-            if self.active_module_id == "serif" and item.status == "OK":
-                source = "External → Global → Crunchyroll per variant"
+            mode = "Reference audit" if self.config.reference_audit_for(self.active_module_id) else "Incremental"
+            if self.active_module_id == "serif":
+                if item.status == "OK":
+                    source = "External → Crunchyroll/ (RO) → Global/"
+                elif self.config.has_crunchyroll_serif_reference:
+                    source = "Crunchyroll/ (RO) → Global/ fallback"
+                else:
+                    source = "Repository Global/ fallback (may be edited)"
+            else:
+                source = "External Global originals" if item.status == "OK" else "Repository Global fallback (may be edited)"
             self.reference_status_lbl.setText(f"{mode} | {source}")
             self.reference_status_lbl.setToolTip(item.detail)
         if "global_guard" in by_key:
@@ -1216,7 +1257,8 @@ class QuriaMainWindow(QMainWindow):
         self.badge_buttons[BUCKET_MISSING_MASTER].set_count(counts[BUCKET_MISSING_MASTER])
         self.badge_buttons["UNMAPPED_JP"].set_count(unmapped_n)
         self.badge_buttons[BUCKET_SPECIAL_STYLE].set_count(counts[BUCKET_SPECIAL_STYLE])
-        self.badge_buttons[BUCKET_EXISTING].set_count(counts[BUCKET_EXISTING])
+        existing_n = sum(1 for d in self.decisions if d.bucket == BUCKET_EXISTING or d.active_en_path is not None)
+        self.badge_buttons[BUCKET_EXISTING].set_count(existing_n)
         self._apply_table_filter()
 
     def _set_bucket_filter(self, key: str) -> None:
@@ -1246,6 +1288,9 @@ class QuriaMainWindow(QMainWindow):
                     continue
             elif self._active_filter == "UNMAPPED_JP":
                 if not (dec.mapping_status in {"UNMAPPED_JP_NAME", "UNMAPPED_TEXT"} or dec.bucket == BUCKET_UNMAPPED_TEXT):
+                    continue
+            elif self._active_filter == BUCKET_EXISTING:
+                if not (dec.bucket == BUCKET_EXISTING or dec.active_en_path is not None):
                     continue
             elif self._active_filter != "ALL" and dec.bucket != self._active_filter:
                 continue
@@ -1310,6 +1355,7 @@ class QuriaMainWindow(QMainWindow):
                 elif col_idx == 8 and dec.active_en_path:
                     item.setToolTip(str(dec.active_en_path))
                 self.table.setItem(row_idx, col_idx, item)
+        self._on_row_selected()
 
     def _selected_decision(self) -> Optional[TriageDecision]:
         row = self.table.currentRow()
@@ -1321,7 +1367,12 @@ class QuriaMainWindow(QMainWindow):
         dec = self._selected_decision()
         if dec is None:
             self.preview_jp.set_image_path(None)
+            self.preview_ref.set_image_path(None)
+            self.preview_existing.set_image_path(None)
             self.preview_en.set_image_path(None)
+            self.ref_preview_slot.hide()
+            self.existing_preview_slot.hide()
+            self.en_preview_slot.show()
             self.btn_approve_one.setEnabled(False)
             self.btn_reject_one.setEnabled(False)
             self.btn_add_override.setEnabled(False)
@@ -1329,8 +1380,58 @@ class QuriaMainWindow(QMainWindow):
 
         is_serif = self.active_module_id == "serif"
         self.preview_jp.set_image_path(dec.jp_path)
-        en_target = dec.output_path if (dec.output_path and dec.output_path.is_file()) else dec.source_en_path
-        self.preview_en.set_image_path(en_target)
+        out_path = getattr(dec, "output_path", None)
+        out_exists = bool(out_path and out_path.is_file())
+        out_res = out_path.resolve() if out_exists and out_path is not None else None
+        if is_serif:
+            self.jp_preview_title.setText(f"JP Datamine ({dec.jp_dimensions})")
+            active_path = getattr(dec, "active_en_path", None)
+            active_exists = bool(active_path and active_path.is_file())
+            active_res = active_path.resolve() if active_exists and active_path is not None else None
+            ref_path = getattr(dec, "reference_path", None)
+            src_path = getattr(dec, "source_en_path", None)
+
+            if ref_path and ref_path.is_file() and ref_path.resolve() not in {active_res, out_res}:
+                ref_label = getattr(dec, "reference_label", "") or getattr(dec, "en_source_label", "") or "Original"
+                ref_dims = getattr(dec, "reference_dimensions", "") or getattr(dec, "en_dimensions", "") or "—"
+                self.ref_preview_title.setText(f"Global Datamine — {ref_label} ({ref_dims})")
+                self.preview_ref.set_image_path(ref_path)
+                self.ref_preview_slot.show()
+            elif src_path and src_path.is_file() and src_path.resolve() not in {active_res, out_res}:
+                src_label = getattr(dec, "en_source_label", "") or "EN Reference"
+                src_dims = getattr(dec, "en_dimensions", "") or "—"
+                self.ref_preview_title.setText(f"EN Reference — {src_label} ({src_dims})")
+                self.preview_ref.set_image_path(src_path)
+                self.ref_preview_slot.show()
+            else:
+                self.preview_ref.set_image_path(None)
+                self.ref_preview_slot.hide()
+
+            if active_exists and active_path is not None and active_res != out_res:
+                act_label = getattr(dec, "active_en_label", "") or "Installed"
+                act_dims = getattr(dec, "active_en_dimensions", "") or "—"
+                self.existing_preview_title.setText(f"Existing — {act_label} ({act_dims})")
+                self.preview_existing.set_image_path(active_path)
+                self.existing_preview_slot.show()
+            else:
+                self.preview_existing.set_image_path(None)
+                self.existing_preview_slot.hide()
+
+            self.preview_en.set_image_path(out_path if out_exists else None)
+            if out_exists:
+                self.en_preview_slot.show()
+            elif self.ref_preview_slot.isVisible() or self.existing_preview_slot.isVisible():
+                self.en_preview_slot.hide()
+            else:
+                self.en_preview_slot.show()
+        else:
+            self.ref_preview_slot.hide()
+            self.existing_preview_slot.hide()
+            self.preview_ref.set_image_path(None)
+            self.preview_existing.set_image_path(None)
+            self.en_preview_slot.show()
+            en_target = out_path if out_exists else dec.source_en_path
+            self.preview_en.set_image_path(en_target)
 
         if (is_serif and dec.dimension_action in {
                 "SQUEEZE", "WIDTH_SQUEEZE", "TWO_LINE_UNWRAPPED", "EDGE_CLEANED",
@@ -1338,23 +1439,29 @@ class QuriaMainWindow(QMainWindow):
             } and not dec.draft_rendered and dec.output_path and dec.output_path.is_file()):
             if getattr(dec, "limit_exceeded", False):
                 self.en_preview_title.setText(
-                    f"OVER_LIMIT_PROPOSAL · Squash {dec.scale_x * 100:.1f}% · "
+                    f"Product — OVER_LIMIT_PROPOSAL · Squash {dec.scale_x * 100:.1f}% · "
                     f"Resize {getattr(dec, 'resize_scale', 1.0) * 100:.1f}% · manual review"
                 )
                 self.btn_approve_one.setText("Approve Proposal → Re_Image/")
             else:
                 self.en_preview_title.setText(
-                    f"EN Squash {dec.scale_x * 100:.1f}% · Resize "
+                    f"Product — EN Squash {dec.scale_x * 100:.1f}% · Resize "
                     f"{getattr(dec, 'resize_scale', 1.0) * 100:.1f}% (→ Re_Image/)"
                 )
                 self.btn_approve_one.setText("Approve → Re_Image/")
             can_approve = True
         elif dec.draft_rendered and dec.output_path and dec.output_path.is_file():
             if getattr(dec, "limit_exceeded", False):
-                self.en_preview_title.setText("OVER_LIMIT_PROPOSAL — draft · manual review (→ Re_Image/)")
+                self.en_preview_title.setText(
+                    "Product — OVER_LIMIT_PROPOSAL — draft · manual review (→ Re_Image/)"
+                    if is_serif else "OVER_LIMIT_PROPOSAL — draft · manual review (→ Re_Image/)"
+                )
                 self.btn_approve_one.setText("Approve Proposal → Re_Image/")
             else:
-                self.en_preview_title.setText("EN Draft Rendered (→ Re_Image/)")
+                self.en_preview_title.setText(
+                    f"Product — Draft Rendered ({dec.jp_dimensions}) (→ Re_Image/)"
+                    if is_serif else "EN Draft Rendered (→ Re_Image/)"
+                )
                 self.btn_approve_one.setText("Approve → Re_Image/")
             can_approve = True
         elif dec.bucket == BUCKET_NEEDS_RECOLOR and dec.output_path and dec.output_path.is_file():
@@ -1362,11 +1469,14 @@ class QuriaMainWindow(QMainWindow):
             self.btn_approve_one.setText("Approve → Re_Color/")
             can_approve = True
         elif dec.bucket == BUCKET_EXACT_MATCH and dec.output_path and dec.output_path.is_file():
-            self.en_preview_title.setText("EN Staged Exact Match (→ Global/ Add-Only)")
+            self.en_preview_title.setText(
+                f"Product — Staged Exact Match ({dec.jp_dimensions}) (→ Global/ Add-Only)"
+                if is_serif else "EN Staged Exact Match (→ Global/ Add-Only)"
+            )
             self.btn_approve_one.setText("Approve → Global/ (Add-Only)")
             can_approve = True
         else:
-            self.en_preview_title.setText("EN Active Reference")
+            self.en_preview_title.setText("Product" if is_serif else "EN Active Reference")
             self.btn_approve_one.setText("Approve & Promote Selected")
             can_approve = False
 
@@ -1392,6 +1502,8 @@ class QuriaMainWindow(QMainWindow):
 
     def _set_preview_zoom(self, mode: str) -> None:
         self.preview_jp.set_zoom_mode(mode)
+        self.preview_ref.set_zoom_mode(mode)
+        self.preview_existing.set_zoom_mode(mode)
         self.preview_en.set_zoom_mode(mode)
 
     def _approve_selected_item(self) -> None:
