@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "active_module": "serif",
+  "sources": {
+    "master_db": {
+      "local_path": "D:/Kyouka-Asset-Explorer-Beta/master.db",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "jp_textures": {
+      "local_path": "D:/CDN",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "name_dictionary": {
+      "local_path": "C:/[Gacha]/PriconneRe-TL/src/BepInEx/Translation/en/Text/Character/1_Names.txt",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "va_dictionary": {
+      "local_path": "C:/[Gacha]/PriconneRe-TL/src/BepInEx/Translation/en/Text/Character/2_Voice Actress.txt",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "unit_names_fallback": {
+      "local_path": "",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "name_overrides": "name_overrides.json",
+    "font_path": "",
+    "serif_dictionary": {
+      "local_path": "",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "character_text_dir": {
+      "local_path": "",
+      "cdn_url": "",
+      "prefer": "local_then_cdn"
+    },
+    "serif_overrides": "serif_overrides.json"
+  },
+  "outputs": {
+    "active_en_dir": "C:/[Gacha]/PriconneRe-TL/src/BepInEx/Translation/en/Other/Alpha/Serif/Crunchyroll",
+    "global_subdir": "Global",
+    "recolor_subdir": "Re_Color",
+    "reimage_subdir": "Re_Image",
+    "manual_subdir": "Manual",
+    "work_dir": "_work/quria_name",
+    "serif_active_en_dir": "C:/[Gacha]/PriconneRe-TL/src/BepInEx/Translation/en/Other/Alpha/Serif",
+    "serif_work_dir": "D:\\Quria-Texture-Studio\\_work\\quria_serif"
+  },
+  "options": {
+    "pad_canvas": true,
+    "strict_palette": false,
+    "include_excluded_dirs": false,
+    "embed_gallery_images": true,
+    "excluded_draft_ids": [
+      1185
+    ],
+    "excluded_release_dirs": [
+      "New folder",
+      "[Dump]",
+      "Template"
+    ]
+  }
+}
