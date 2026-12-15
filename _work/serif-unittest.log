@@ -1,0 +1,130 @@
+test_add_jp_override_resolves_previously_unmapped_name (test_database_and_resolver.TestDatabaseAndResolver.test_add_jp_override_resolves_previously_unmapped_name) ... ok
+test_modified_and_raw_cygames_jp_db_resolve_identically (test_database_and_resolver.TestDatabaseAndResolver.test_modified_and_raw_cygames_jp_db_resolve_identically) ... ok
+test_va_translation_macrons_and_mao_protection (test_database_and_resolver.TestDatabaseAndResolver.test_va_translation_macrons_and_mao_protection) ... ok
+test_cli_init_config_and_preflight_missing_folder (test_gallery_and_cli.TestGalleryAndCLI.test_cli_init_config_and_preflight_missing_folder) ... [quria] Preflight check failed for module 'name':
+  [MISSING]    Master DB (SQLite): Not configured (set local_path or cdn_url in config.json).
+  [MISSING]    JP Datamine Source: Not configured (set local_path or cdn_url in config.json).
+  [WARNING]    Name Dictionary (1_Names.txt): Not configured (set local_path or cdn_url in config.json).
+  [WARNING]    VA Dictionary (2_Voice Actress.txt): Not configured (set local_path or cdn_url in config.json).
+  [WARNING]    Unit Names Fallback (unit_names.txt): Not configured (set local_path or cdn_url in config.json).
+  [WARNING]    Original Global Datamine: No external Name assets in (not configured); using repository Global/ fallback (legacy Crunchyroll/ only if Global/ is empty).
+  [OK]         Name Overrides JSON: Loaded (C:\Users\Cornelia\AppData\Local\Temp\tmpbsiom0k2\starter\name_overrides.json)
+  [MISSING]    Active EN Textures Dir: Not configured (set outputs.active_en_dir in config.json).
+  [OK]         Staging & Reports Work Dir: Will write staging/reports to C:\Users\Cornelia\AppData\Local\Temp\tmpbsiom0k2\starter\_work\quria_name
+ok
+test_portable_base64_html_survives_moving_and_deleting_png_folders (test_gallery_and_cli.TestGalleryAndCLI.test_portable_base64_html_survives_moving_and_deleting_png_folders) ... ok
+test_empty_original_folder_uses_repository_global_only (test_global_reference_audit.TestGlobalReferenceAudit.test_empty_original_folder_uses_repository_global_only) ... ok
+test_external_originals_reclassify_installed_assets_without_modification (test_global_reference_audit.TestGlobalReferenceAudit.test_external_originals_reclassify_installed_assets_without_modification) ... ok
+test_original_folder_and_staging_cannot_overlap (test_global_reference_audit.TestGlobalReferenceAudit.test_original_folder_and_staging_cannot_overlap) ... ok
+test_qc_uses_same_external_originals_and_config_round_trip (test_global_reference_audit.TestGlobalReferenceAudit.test_qc_uses_same_external_originals_and_config_round_trip) ... ok
+test_cli_qc_with_ids (test_name_qc.TestNameQc.test_cli_qc_with_ids) ... ok
+test_empty_jp_source_cannot_generate_empty_gallery (test_name_qc.TestNameQc.test_empty_jp_source_cannot_generate_empty_gallery) ... ok
+test_existing_official_gets_candidate_and_portable_html_without_modification (test_name_qc.TestNameQc.test_existing_official_gets_candidate_and_portable_html_without_modification) ... ok
+test_manual_is_excluded_and_unsafe_choice_rejected (test_name_qc.TestNameQc.test_manual_is_excluded_and_unsafe_choice_rejected) ... ok
+test_nested_jp_source_works_in_run_preview_and_validation (test_name_qc.TestNameQc.test_nested_jp_source_works_in_run_preview_and_validation) ... ok
+test_proposal_is_non_destructive_and_survives_regeneration (test_name_qc.TestNameQc.test_proposal_is_non_destructive_and_survives_regeneration) ... ok
+test_qc_metrics_identical_pixels_and_transparent_rgb (test_name_qc.TestNameQc.test_qc_metrics_identical_pixels_and_transparent_rgb) ... ok
+test_repeat_benchmark_preserves_evidence_and_measures_fresh_render (test_name_qc.TestNameQc.test_repeat_benchmark_preserves_evidence_and_measures_fresh_render) ... ok
+test_selection_preserves_relative_html_and_accepts_override (test_name_qc.TestNameQc.test_selection_preserves_relative_html_and_accepts_override) ... ok
+test_wrong_serif_or_provenance_root_and_empty_qc_are_rejected (test_name_qc.TestNameQc.test_wrong_serif_or_provenance_root_and_empty_qc_are_rejected) ... ok
+test_approve_single_ignores_excluded_ids_but_blocks_active_ids (test_pipeline_and_guards.TestPipelineAndGuards.test_approve_single_ignores_excluded_ids_but_blocks_active_ids) ... ok
+test_promote_refuses_to_overwrite_existing_global_file (test_pipeline_and_guards.TestPipelineAndGuards.test_promote_refuses_to_overwrite_existing_global_file) ... ok
+test_protected_folder_guard_enforces_global_and_manual_policies (test_pipeline_and_guards.TestPipelineAndGuards.test_protected_folder_guard_enforces_global_and_manual_policies) ... ok
+test_run_stages_exact_match_without_touching_active_provenance_folders (test_pipeline_and_guards.TestPipelineAndGuards.test_run_stages_exact_match_without_touching_active_provenance_folders) ... ok
+test_va_parity_validator_rejects_conflicting_voices (test_pipeline_and_guards.TestPipelineAndGuards.test_va_parity_validator_rejects_conflicting_voices) ... ok
+test_2d_lut_recolor_and_padding_preserves_alpha_and_neutral_shadow (test_recolor_and_typography.TestRecolorAndTypography.test_2d_lut_recolor_and_padding_preserves_alpha_and_neutral_shadow) ... ok
+test_round6a_typography_macrons_zero_clipping_and_wide_halo (test_recolor_and_typography.TestRecolorAndTypography.test_round6a_typography_macrons_zero_clipping_and_wide_halo) ... ok
+test_dimension_and_pixel_validator (test_serif_dimensions.TestSerifDimensions.test_dimension_and_pixel_validator) ... ok
+test_mixed_sources_and_manual_priority (test_serif_dimensions.TestSerifDimensions.test_mixed_sources_and_manual_priority) ... ok
+test_pad_trim_exact_and_stale_outputs (test_serif_dimensions.TestSerifDimensions.test_pad_trim_exact_and_stale_outputs) ... ok
+test_render_limits (test_serif_dimensions.TestSerifDimensions.test_render_limits) ... ok
+test_separated_bands_and_detached_dots (test_serif_dimensions.TestSerifDimensions.test_separated_bands_and_detached_dots) ... ok
+test_squeeze_and_overflow (test_serif_dimensions.TestSerifDimensions.test_squeeze_and_overflow) ... ok
+test_two_line_hold_and_verified_replacement (test_serif_dimensions.TestSerifDimensions.test_two_line_hold_and_verified_replacement) ... ok
+test_filename_parsing_and_recursive_discovery (test_serif_module.TestSerifModule.test_filename_parsing_and_recursive_discovery) ... ok
+test_full_serif_run_guardrail_roundtrip_validate_and_promote (test_serif_module.TestSerifModule.test_full_serif_run_guardrail_roundtrip_validate_and_promote) ... ok
+test_serif_cli_round_trip_and_override_helper (test_serif_module.TestSerifModule.test_serif_cli_round_trip_and_override_helper) ... ok
+test_serif_layout_zero_clipping_and_gradient_palette (test_serif_module.TestSerifModule.test_serif_layout_zero_clipping_and_gradient_palette) ... ok
+test_pyside6_gui_offscreen_smoke (test_serif_plugin_and_gui_smoke.TestSerifPluginAndGuiSmoke.test_pyside6_gui_offscreen_smoke) ... ok
+test_serif_module_active_contract_and_preflight (test_serif_plugin_and_gui_smoke.TestSerifPluginAndGuiSmoke.test_serif_module_active_contract_and_preflight) ... ok
+test_cleaned_residue_routes_only_to_reimage (test_serif_review.TestReviewWorkflow.test_cleaned_residue_routes_only_to_reimage) ... ok
+test_dictionary_does_not_replace_successful_stitch (test_serif_review.TestReviewWorkflow.test_dictionary_does_not_replace_successful_stitch) ... ok
+test_gallery_csv_executes_and_imports (test_serif_review.TestReviewWorkflow.test_gallery_csv_executes_and_imports) ... ok
+test_override_failure_removes_old_stitch (test_serif_review.TestReviewWorkflow.test_override_failure_removes_old_stitch) ... ok
+test_review_cannot_be_relabelled_lossless (test_serif_review.TestReviewWorkflow.test_review_cannot_be_relabelled_lossless) ... ok
+test_missing_module_does_not_fall_back_to_other_module (test_shared_module_roots.TestSharedModuleRoots.test_missing_module_does_not_fall_back_to_other_module) ... ok
+test_mode_switch_routes_both_roots_without_mutating_settings (test_shared_module_roots.TestSharedModuleRoots.test_mode_switch_routes_both_roots_without_mutating_settings) ... ok
+test_name_run_and_qc_use_canonical_subtrees_not_other_modules (test_shared_module_roots.TestSharedModuleRoots.test_name_run_and_qc_use_canonical_subtrees_not_other_modules) ... ok
+test_old_module_and_provenance_paths_migrate_when_loading (test_shared_module_roots.TestSharedModuleRoots.test_old_module_and_provenance_paths_migrate_when_loading) ... ok
+test_bump_version_script_increments_once_and_is_idempotent (test_versioning_and_governance.TestVersioningAndGovernance.test_bump_version_script_increments_once_and_is_idempotent) ... ok
+test_canonical_version_validation_and_patch_bump (test_versioning_and_governance.TestVersioningAndGovernance.test_canonical_version_validation_and_patch_bump) ... ok
+test_cli_version_flag_matches_canonical_version (test_versioning_and_governance.TestVersioningAndGovernance.test_cli_version_flag_matches_canonical_version) ... ok
+test_gallery_html_stamps_quria_version_identity (test_versioning_and_governance.TestVersioningAndGovernance.test_gallery_html_stamps_quria_version_identity) ... ok
+test_governance_files_and_optional_workflow_contract (test_versioning_and_governance.TestVersioningAndGovernance.test_governance_files_and_optional_workflow_contract) ... ok
+test_pyproject_uses_dynamic_canonical_version (test_versioning_and_governance.TestVersioningAndGovernance.test_pyproject_uses_dynamic_canonical_version) ... ok
+
+----------------------------------------------------------------------
+Ran 54 tests in 38.471s
+
+OK
+[quria] Created config template : C:\Users\Cornelia\AppData\Local\Temp\tmpbsiom0k2\starter\config.json
+[quria] Created name overrides  : C:\Users\Cornelia\AppData\Local\Temp\tmpbsiom0k2\starter\name_overrides.json
+[quria] Quria: PriconneRe:TL Texture Studio — by Cornelia — Name (Gacha Nameplates) (STAGE-EXACT)
+  - DB Schema Detected   : RAW_CYGAMES_JP
+  - Total JP Textures    : 25
+  - EXISTING              : 5
+  - EXACT_MATCH           : 5
+  - NEEDS_RECOLOR         : 2
+  - MISSING_MASTER        : 11
+  - SPECIAL_STYLE_REVIEW  : 2
+  ! WARNING: 1 unmapped JP character name(s) detected — see C:\Users\Cornelia\AppData\Local\Temp\tmpghv7ieiv\_work\quria_name\reports\unmapped_names.csv
+  - Coverage Report      : C:\Users\Cornelia\AppData\Local\Temp\tmpghv7ieiv\_work\quria_name\reports\name_coverage_report.md
+  - Visual Gallery       : C:\Users\Cornelia\AppData\Local\Temp\tmpghv7ieiv\_work\quria_name\reports\gallery.html
+[quria] QA validation passed:
+  - Unique active filenames : 8
+  - VA-parity pairs checked : 7
+  - Staged exact clones     : 5 (2 padded)
+  - Staged recolors         : 2 (1 padded)
+  - Missing-master copies   : 11
+  - Draft-rendered PNGs     : 10
+  - Unmapped JP guardrail   : 1
+[quria] Built gallery (Base64 self-contained): C:\Users\Cornelia\AppData\Local\Temp\tmpghv7ieiv\exported_standalone_gallery.html
+[quria] Generated 5 PNG contact sheet(s).
+[quria] Built gallery (Relative links (25 jp_ref)): C:\Users\Cornelia\AppData\Local\Temp\tmpghv7ieiv\_work\quria_name\reports\gallery_light.html
+[quria] Generated 5 PNG contact sheet(s).
+[quria] Name QC: 1/1 candidates rendered
+[quria] QC HTML: C:\Users\Cornelia\AppData\Local\Temp\tmpdw2jbpyl\_work\quria_name\reports\QC\qc.html
+[quria] QC manifest: C:\Users\Cornelia\AppData\Local\Temp\tmpdw2jbpyl\_work\quria_name\reports\QC\qc_manifest.csv
+[quria] Active official assets unchanged; choices are proposals only.
+[quria] Quria: PriconneRe:TL Texture Studio — by Cornelia — Serif (Catchphrase & Ascension Banners) (SERIF-RUN)
+  - DB Schema Detected   : MODIFIED_EN_JP
+  - Total JP Textures    : 9
+  - EXISTING              : 1
+  - EXACT_MATCH           : 2
+  - MISSING_MASTER        : 3
+  - UNMAPPED_TEXT         : 2
+  - SPECIAL_STYLE_REVIEW  : 1
+  - Dimension Audit      : C:\Users\Cornelia\AppData\Local\Temp\tmp3r6pteki\_work\quria_serif\reports\dimension_audit.csv
+  - Serif scanned=9, unmapped_text=2, drafts=3. 3 pairs, 3 matched variants. EXACT=2, PAD=1, REFRAME=0, SQUEEZE=0, INSUFFICIENT_MARGIN=0, DIMENSION_MISMATCH=0, EMPTY=0. Suspected two-line=0.
+  ! WARNING: 2 unmapped Serif line(s) detected — fill C:\Users\Cornelia\AppData\Local\Temp\tmp3r6pteki\_work\quria_serif\reports\unmapped_serifs.csv or serif_overrides.json
+  - Coverage Report      : C:\Users\Cornelia\AppData\Local\Temp\tmp3r6pteki\_work\quria_serif\reports\serif_coverage_report.md
+  - Visual Gallery       : C:\Users\Cornelia\AppData\Local\Temp\tmp3r6pteki\_work\quria_serif\reports\gallery.html
+[quria] QA validation passed:
+  - Unique active filenames : 1
+  - VA-parity pairs checked : 0
+  - Staged exact clones     : 2 (1 padded)
+  - Staged recolors         : 0 (0 padded)
+  - Missing-master copies   : 5
+  - Draft-rendered PNGs     : 3
+  - Unmapped JP guardrail   : 2
+[quria] Built gallery (Base64 self-contained): C:\Users\Cornelia\AppData\Local\Temp\tmp3r6pteki\_work\quria_serif\reports\gallery.html
+[quria] Generated 5 PNG contact sheet(s).
+[quria] Promote (DRY-RUN):
+  - Global/ (add-only)   : 2
+  - Re_Color/            : 0
+  - Re_Image/            : 3
+  - Alt fan-out          : 0
+  - Skipped              : 0
+PR #1 advanced version 0.1.0 -> 0.1.1
+PR #1 already recorded in C:\Users\Cornelia\AppData\Local\Temp\tmp5gte4518\version-bumps.log
+PR #2 advanced version 0.1.1 -> 0.1.2

@@ -1,0 +1,58 @@
+....F.F......F........F...................                        [100%]
+================================== FAILURES ===================================
+_ TestGalleryAndCLI.test_portable_base64_html_survives_moving_and_deleting_png_folders _
+tests\test_gallery_and_cli.py:54: in test_portable_base64_html_survives_moving_and_deleting_png_folders
+    rc_val = cli_main(["validate", "--config", str(cfg_path), "--no-git-check", "--offline"])
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\quria\cli\main.py:419: in main
+    summary = module.validate(
+src\quria\modules\name\module.py:1436: in validate
+    return validate_name_run(
+src\quria\core\validator.py:483: in validate_name_run
+    draft_count = verify_draft_rendered(work_root, jp_root, rows, excluded_draft_ids=excluded_draft_ids)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\quria\core\validator.py:425: in verify_draft_rendered
+    raise RuntimeError(f"Rendered draft clipped canvas boundary for {filename}: {bounds} in {(jp_w, jp_h)}")
+E   RuntimeError: Rendered draft clipped canvas boundary for chara_name_1129.png: (3, 1, 253, 125) in (256, 128)
+---------------------------- Captured stdout call -----------------------------
+[quria] Quria: PriconneRe:TL Texture Studio \u2014 by Cornelia \u2014 Name (Gacha Nameplates) (STAGE-EXACT)\n  - DB Schema Detected   : RAW_CYGAMES_JP\n  - Total JP Textures    : 25\n  - EXISTING              : 5\n  - EXACT_MATCH           : 5\n  - NEEDS_RECOLOR         : 2\n  - MISSING_MASTER        : 11\n  - SPECIAL_STYLE_REVIEW  : 2\n  ! WARNING: 1 unmapped JP character name(s) detected \u2014 see C:\\Users\\Cornelia\\AppData\\Local\\Temp\\tmp2mr3v1gl\\_work\\quria_name\\reports\\unmapped_names.csv\n  - Coverage Report      : C:\\Users\\Cornelia\\AppData\\Local\\Temp\\tmp2mr3v1gl\\_work\\quria_name\\reports\\name_coverage_report.md\n  - Visual Gallery       : C:\\Users\\Cornelia\\AppData\\Local\\Temp\\tmp2mr3v1gl\\_work\\quria_name\\reports\\gallery.html
+_ TestGlobalReferenceAudit.test_external_originals_reclassify_installed_assets_without_modification _
+tests\test_global_reference_audit.py:76: in test_external_originals_reclassify_installed_assets_without_modification
+    self.module.validate(self.config, check_git_clean=False, allow_network=False)
+src\quria\modules\name\module.py:1436: in validate
+    return validate_name_run(
+src\quria\core\validator.py:483: in validate_name_run
+    draft_count = verify_draft_rendered(work_root, jp_root, rows, excluded_draft_ids=excluded_draft_ids)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\quria\core\validator.py:425: in verify_draft_rendered
+    raise RuntimeError(f"Rendered draft clipped canvas boundary for {filename}: {bounds} in {(jp_w, jp_h)}")
+E   RuntimeError: Rendered draft clipped canvas boundary for chara_name_1010.png: (2, 1, 254, 126) in (256, 128)
+____ TestNameQc.test_nested_jp_source_works_in_run_preview_and_validation _____
+tests\test_name_qc.py:149: in test_nested_jp_source_works_in_run_preview_and_validation
+    self.module.validate(self.config, check_git_clean=False, allow_network=False)
+src\quria\modules\name\module.py:1436: in validate
+    return validate_name_run(
+src\quria\core\validator.py:483: in validate_name_run
+    draft_count = verify_draft_rendered(work_root, jp_root, rows, excluded_draft_ids=excluded_draft_ids)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\quria\core\validator.py:425: in verify_draft_rendered
+    raise RuntimeError(f"Rendered draft clipped canvas boundary for {filename}: {bounds} in {(jp_w, jp_h)}")
+E   RuntimeError: Rendered draft clipped canvas boundary for chara_name_1129.png: (3, 1, 253, 125) in (256, 128)
+_ TestPipelineAndGuards.test_run_stages_exact_match_without_touching_active_provenance_folders _
+tests\test_pipeline_and_guards.py:121: in test_run_stages_exact_match_without_touching_active_provenance_folders
+    summary = module.validate(cfg, check_git_clean=False, allow_network=False)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\quria\modules\name\module.py:1436: in validate
+    return validate_name_run(
+src\quria\core\validator.py:483: in validate_name_run
+    draft_count = verify_draft_rendered(work_root, jp_root, rows, excluded_draft_ids=excluded_draft_ids)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+src\quria\core\validator.py:425: in verify_draft_rendered
+    raise RuntimeError(f"Rendered draft clipped canvas boundary for {filename}: {bounds} in {(jp_w, jp_h)}")
+E   RuntimeError: Rendered draft clipped canvas boundary for chara_name_1129.png: (3, 1, 253, 125) in (256, 128)
+=========================== short test summary info ===========================
+FAILED tests/test_gallery_and_cli.py::TestGalleryAndCLI::test_portable_base64_html_survives_moving_and_deleting_png_folders
+FAILED tests/test_global_reference_audit.py::TestGlobalReferenceAudit::test_external_originals_reclassify_installed_assets_without_modification
+FAILED tests/test_name_qc.py::TestNameQc::test_nested_jp_source_works_in_run_preview_and_validation
+FAILED tests/test_pipeline_and_guards.py::TestPipelineAndGuards::test_run_stages_exact_match_without_touching_active_provenance_folders
+4 failed, 38 passed, 7 subtests passed in 24.93s

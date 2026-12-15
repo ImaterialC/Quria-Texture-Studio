@@ -12,7 +12,8 @@ venv/
 
 # Local user config & working caches
 config.json
-_work/
+#_work/
+_work/venv_ocr/
 .quria_cache/
 
 # SQLite transient files

@@ -1,0 +1,68 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0 -- C:\Users\Cornelia\AppData\Local\Programs\Python\Python312\python.exe
+cachedir: .pytest_cache
+hypothesis profile 'default'
+rootdir: D:\Quria-Texture-Studio
+configfile: pyproject.toml
+testpaths: tests
+plugins: anyio-4.16.0, hypothesis-6.170.36
+collecting ... collected 53 items
+
+tests/test_database_and_resolver.py::TestDatabaseAndResolver::test_add_jp_override_resolves_previously_unmapped_name PASSED [  1%]
+tests/test_database_and_resolver.py::TestDatabaseAndResolver::test_modified_and_raw_cygames_jp_db_resolve_identically PASSED [  3%]
+tests/test_database_and_resolver.py::TestDatabaseAndResolver::test_va_translation_macrons_and_mao_protection PASSED [  5%]
+tests/test_gallery_and_cli.py::TestGalleryAndCLI::test_cli_init_config_and_preflight_missing_folder PASSED [  7%]
+tests/test_gallery_and_cli.py::TestGalleryAndCLI::test_portable_base64_html_survives_moving_and_deleting_png_folders PASSED [  9%]
+tests/test_global_reference_audit.py::TestGlobalReferenceAudit::test_empty_original_folder_uses_repository_global_only PASSED [ 11%]
+tests/test_global_reference_audit.py::TestGlobalReferenceAudit::test_external_originals_reclassify_installed_assets_without_modification PASSED [ 13%]
+tests/test_global_reference_audit.py::TestGlobalReferenceAudit::test_original_folder_and_staging_cannot_overlap PASSED [ 15%]
+tests/test_global_reference_audit.py::TestGlobalReferenceAudit::test_qc_uses_same_external_originals_and_config_round_trip PASSED [ 16%]
+tests/test_name_qc.py::TestNameQc::test_cli_qc_with_ids PASSED           [ 18%]
+tests/test_name_qc.py::TestNameQc::test_empty_jp_source_cannot_generate_empty_gallery PASSED [ 20%]
+tests/test_name_qc.py::TestNameQc::test_existing_official_gets_candidate_and_portable_html_without_modification PASSED [ 22%]
+tests/test_name_qc.py::TestNameQc::test_manual_is_excluded_and_unsafe_choice_rejected PASSED [ 24%]
+tests/test_name_qc.py::TestNameQc::test_nested_jp_source_works_in_run_preview_and_validation PASSED [ 26%]
+tests/test_name_qc.py::TestNameQc::test_proposal_is_non_destructive_and_survives_regeneration PASSED [ 28%]
+tests/test_name_qc.py::TestNameQc::test_qc_metrics_identical_pixels_and_transparent_rgb PASSED [ 30%]
+tests/test_name_qc.py::TestNameQc::test_repeat_benchmark_preserves_evidence_and_measures_fresh_render PASSED [ 32%]
+tests/test_name_qc.py::TestNameQc::test_selection_preserves_relative_html_and_accepts_override PASSED [ 33%]
+tests/test_name_qc.py::TestNameQc::test_wrong_serif_or_provenance_root_and_empty_qc_are_rejected PASSED [ 35%]
+tests/test_pipeline_and_guards.py::TestPipelineAndGuards::test_approve_single_ignores_excluded_ids_but_blocks_active_ids PASSED [ 37%]
+tests/test_pipeline_and_guards.py::TestPipelineAndGuards::test_promote_refuses_to_overwrite_existing_global_file PASSED [ 39%]
+tests/test_pipeline_and_guards.py::TestPipelineAndGuards::test_protected_folder_guard_enforces_global_and_manual_policies PASSED [ 41%]
+tests/test_pipeline_and_guards.py::TestPipelineAndGuards::test_run_stages_exact_match_without_touching_active_provenance_folders PASSED [ 43%]
+tests/test_pipeline_and_guards.py::TestPipelineAndGuards::test_va_parity_validator_rejects_conflicting_voices PASSED [ 45%]
+tests/test_recolor_and_typography.py::TestRecolorAndTypography::test_2d_lut_recolor_and_padding_preserves_alpha_and_neutral_shadow PASSED [ 47%]
+tests/test_recolor_and_typography.py::TestRecolorAndTypography::test_round6a_typography_macrons_zero_clipping_and_wide_halo PASSED [ 49%]
+tests/test_serif_dimensions.py::TestSerifDimensions::test_dimension_and_pixel_validator 
+tests/test_serif_dimensions.py::TestSerifDimensions::test_dimension_and_pixel_validator PASSED [ 50%]
+tests/test_serif_dimensions.py::TestSerifDimensions::test_mixed_sources_and_manual_priority PASSED [ 52%]
+tests/test_serif_dimensions.py::TestSerifDimensions::test_pad_trim_exact_and_stale_outputs PASSED [ 54%]
+tests/test_serif_dimensions.py::TestSerifDimensions::test_render_limits PASSED [ 56%]
+tests/test_serif_dimensions.py::TestSerifDimensions::test_separated_bands_and_detached_dots PASSED [ 58%]
+tests/test_serif_dimensions.py::TestSerifDimensions::test_squeeze_and_overflow 
+tests/test_serif_dimensions.py::TestSerifDimensions::test_squeeze_and_overflow PASSED [ 60%]
+tests/test_serif_dimensions.py::TestSerifDimensions::test_two_line_hold_and_verified_replacement PASSED [ 62%]
+tests/test_serif_module.py::TestSerifModule::test_filename_parsing_and_recursive_discovery PASSED [ 64%]
+tests/test_serif_module.py::TestSerifModule::test_full_serif_run_guardrail_roundtrip_validate_and_promote PASSED [ 66%]
+tests/test_serif_module.py::TestSerifModule::test_serif_cli_round_trip_and_override_helper PASSED [ 67%]
+tests/test_serif_module.py::TestSerifModule::test_serif_layout_zero_clipping_and_gradient_palette PASSED [ 69%]
+tests/test_serif_plugin_and_gui_smoke.py::TestSerifPluginAndGuiSmoke::test_pyside6_gui_offscreen_smoke PASSED [ 71%]
+tests/test_serif_plugin_and_gui_smoke.py::TestSerifPluginAndGuiSmoke::test_serif_module_active_contract_and_preflight PASSED [ 73%]
+tests/test_serif_review.py::test_unwrap_pixels_and_limits PASSED         [ 75%]
+tests/test_serif_review.py::test_residue_review_preserves_antialias PASSED [ 77%]
+tests/test_serif_review.py::TestReviewWorkflow::test_gallery_csv_executes_and_imports PASSED [ 79%]
+tests/test_serif_review.py::TestReviewWorkflow::test_override_failure_removes_old_stitch PASSED [ 81%]
+tests/test_shared_module_roots.py::TestSharedModuleRoots::test_missing_module_does_not_fall_back_to_other_module PASSED [ 83%]
+tests/test_shared_module_roots.py::TestSharedModuleRoots::test_mode_switch_routes_both_roots_without_mutating_settings PASSED [ 84%]
+tests/test_shared_module_roots.py::TestSharedModuleRoots::test_name_run_and_qc_use_canonical_subtrees_not_other_modules PASSED [ 86%]
+tests/test_shared_module_roots.py::TestSharedModuleRoots::test_old_module_and_provenance_paths_migrate_when_loading PASSED [ 88%]
+tests/test_versioning_and_governance.py::TestVersioningAndGovernance::test_bump_version_script_increments_once_and_is_idempotent PASSED [ 90%]
+tests/test_versioning_and_governance.py::TestVersioningAndGovernance::test_canonical_version_validation_and_patch_bump 
+tests/test_versioning_and_governance.py::TestVersioningAndGovernance::test_canonical_version_validation_and_patch_bump PASSED [ 92%]
+tests/test_versioning_and_governance.py::TestVersioningAndGovernance::test_cli_version_flag_matches_canonical_version PASSED [ 94%]
+tests/test_versioning_and_governance.py::TestVersioningAndGovernance::test_gallery_html_stamps_quria_version_identity PASSED [ 96%]
+tests/test_versioning_and_governance.py::TestVersioningAndGovernance::test_governance_files_and_optional_workflow_contract PASSED [ 98%]
+tests/test_versioning_and_governance.py::TestVersioningAndGovernance::test_pyproject_uses_dynamic_canonical_version PASSED [100%]
+
+=================== 53 passed, 14 subtests passed in 35.98s ===================

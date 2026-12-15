@@ -1,0 +1,21 @@
+{
+  "problems": {
+    "WIDTH_SQUEEZE": 167,
+    "TWO_LINE_NEEDS_RERENDER": 20,
+    "TIGHT_VERTICAL_MARGIN": 86,
+    "TIGHT_VERTICAL_MARGIN + WIDTH_OVERFLOW": 30,
+    "TWO_LINE_UNWRAPPED": 125,
+    "MISSING_EN_ASSET": 758,
+    "WIDTH_OVERFLOW": 65,
+    "LOSSLESS_PAD": 22,
+    "EXACT_MATCH": 4
+  },
+  "two": {
+    "DIMENSION_MISMATCH": 18,
+    "TWO_LINE_UNWRAPPED": 125,
+    "INSUFFICIENT_MARGIN": 2
+  },
+  "source_pngs_unchanged": 1802,
+  "global": 26,
+  "reimage": 292
+}

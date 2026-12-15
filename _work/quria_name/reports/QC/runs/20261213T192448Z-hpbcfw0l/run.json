@@ -1,0 +1,17 @@
+{
+  "run_id": "20261213T192448Z-hpbcfw0l",
+  "quria_version": "0.1.1",
+  "renderer_sha256": "b2aaa9cfc9682f3e62a6b09c6825b1fab38a964a1c056250fc396965303a52b8",
+  "font": "C:\\Windows\\Fonts\\arialbd.ttf",
+  "font_sha256": "9e77165c7bfb4a5436f1ab683f1592bb2a9826e15aecad8dc9ed278ce03e8882",
+  "master_db_sha256": "63e814c87a842bfd940687f965fc962f0a018e867113c8a410978d039f3c288e",
+  "dictionary_sha256": {
+    "name_dict": "d3e8e971f74e22fb803be98c392389080132418f77a57de9f8498a0a64b19d30",
+    "va_dict": "4fb674d01e86a5a41f0086842a0a1eacd67de47d12ff019287f861a84c34a36f",
+    "unit_names": "",
+    "overrides": ""
+  },
+  "reference_origin": "REPO_GLOBAL_FALLBACK",
+  "total": 221,
+  "rendered": 220
+}

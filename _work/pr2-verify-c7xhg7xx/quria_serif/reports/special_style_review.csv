@@ -1,0 +1,494 @@
+﻿filename,unit_id,variant,unit_name,unit_name_jp,mapping_status,jp_dimensions,reason
+chara_serif_100101.png,100101,base,Hiyori,ヒヨリ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_100101.png.
+chara_serif_100101_01.png,100101,01,Hiyori,ヒヨリ,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_100101_01.png. Suspected two-line original held for review.
+chara_serif_100101_02.png,100101,02,Hiyori,ヒヨリ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_100101_02.png.
+chara_serif_100101_03.png,100101,03,Hiyori,ヒヨリ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_100101_03.png.
+chara_serif_100101_04.png,100101,04,Hiyori,ヒヨリ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_100101_04.png.
+chara_serif_100101_05.png,100101,05,Hiyori,ヒヨリ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_100101_05.png. Suspected two-line original held for review.
+chara_serif_100201.png,100201,base,Yui,ユイ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_100201.png.
+chara_serif_100201_01.png,100201,01,Yui,ユイ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_100201_01.png.
+chara_serif_100201_02.png,100201,02,Yui,ユイ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_100201_02.png.
+chara_serif_100201_03.png,100201,03,Yui,ユイ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_100201_03.png.
+chara_serif_100201_04.png,100201,04,Yui,ユイ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_100201_04.png.
+chara_serif_100201_05.png,100201,05,Yui,ユイ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_100201_05.png. Suspected two-line original held for review.
+chara_serif_100301.png,100301,base,Rei,レイ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_100301.png.
+chara_serif_100301_01.png,100301,01,Rei,レイ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_100301_01.png.
+chara_serif_100301_02.png,100301,02,Rei,レイ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_100301_02.png.
+chara_serif_100301_03.png,100301,03,Rei,レイ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_100301_03.png.
+chara_serif_100301_04.png,100301,04,Rei,レイ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_100301_04.png.
+chara_serif_100301_05.png,100301,05,Rei,レイ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_100301_05.png. Suspected two-line original held for review.
+chara_serif_100401.png,100401,base,Misogi,ミソギ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_100401.png.
+chara_serif_100401_01.png,100401,01,Misogi,ミソギ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_100401_01.png.
+chara_serif_100401_02.png,100401,02,Misogi,ミソギ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_100401_02.png.
+chara_serif_100401_03.png,100401,03,Misogi,ミソギ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_100401_03.png.
+chara_serif_100401_04.png,100401,04,Misogi,ミソギ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_100401_04.png.
+chara_serif_100501.png,100501,base,Matsuri,マツリ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_100501.png.
+chara_serif_100501_02.png,100501,02,Matsuri,マツリ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_100501_02.png.
+chara_serif_100501_03.png,100501,03,Matsuri,マツリ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_100501_03.png.
+chara_serif_100501_04.png,100501,04,Matsuri,マツリ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_100501_04.png.
+chara_serif_100601.png,100601,base,Akari,アカリ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_100601.png.
+chara_serif_100601_02.png,100601,02,Akari,アカリ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_100601_02.png.
+chara_serif_100601_03.png,100601,03,Akari,アカリ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_100601_03.png.
+chara_serif_100601_04.png,100601,04,Akari,アカリ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_100601_04.png.
+chara_serif_100701.png,100701,base,Miyako,ミヤコ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_100701.png.
+chara_serif_100701_02.png,100701,02,Miyako,ミヤコ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_100701_02.png.
+chara_serif_100701_03.png,100701,03,Miyako,ミヤコ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_100701_03.png.
+chara_serif_100701_04.png,100701,04,Miyako,ミヤコ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_100701_04.png.
+chara_serif_100801.png,100801,base,Yuki,ユキ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_100801.png.
+chara_serif_100801_02.png,100801,02,Yuki,ユキ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_100801_02.png.
+chara_serif_100801_03.png,100801,03,Yuki,ユキ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_100801_03.png.
+chara_serif_100801_04.png,100801,04,Yuki,ユキ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_100801_04.png.
+chara_serif_100901_03.png,100901,03,Anna,アンナ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_100901_03.png.
+chara_serif_100901_04.png,100901,04,Anna,アンナ,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_100901_04.png. Suspected two-line original held for review.
+chara_serif_101001.png,101001,base,Maho,マホ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_101001.png.
+chara_serif_101001_03.png,101001,03,Maho,マホ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_101001_03.png.
+chara_serif_101001_04.png,101001,04,Maho,マホ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_101001_04.png.
+chara_serif_101001_05.png,101001,05,Maho,マホ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_101001_05.png. Suspected two-line original held for review.
+chara_serif_101101_03.png,101101,03,Rino,リノ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_101101_03.png. Suspected two-line original held for review.
+chara_serif_101101_04.png,101101,04,Rino,リノ,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_101101_04.png. Suspected two-line original held for review.
+chara_serif_101201.png,101201,base,Hatsune,ハツネ,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_101201.png. Suspected two-line original held for review.
+chara_serif_101201_03.png,101201,03,Hatsune,ハツネ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_101201_03.png.
+chara_serif_101201_04.png,101201,04,Hatsune,ハツネ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_101201_04.png.
+chara_serif_101201_05.png,101201,05,Hatsune,ハツネ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_101201_05.png.
+chara_serif_101301.png,101301,base,Nanaka,ナナカ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_101301.png. Suspected two-line original held for review.
+chara_serif_101301_02.png,101301,02,Nanaka,ナナカ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_101301_02.png.
+chara_serif_101301_03.png,101301,03,Nanaka,ナナカ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_101301_03.png.
+chara_serif_101301_04.png,101301,04,Nanaka,ナナカ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_101301_04.png.
+chara_serif_101401.png,101401,base,Kasumi,カスミ,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_101401.png. Suspected two-line original held for review.
+chara_serif_101401_03.png,101401,03,Kasumi,カスミ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_101401_03.png.
+chara_serif_101401_04.png,101401,04,Kasumi,カスミ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_101401_04.png. Suspected two-line original held for review.
+chara_serif_101501.png,101501,base,Misato,ミサト,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_101501.png. Suspected two-line original held for review.
+chara_serif_101501_02.png,101501,02,Misato,ミサト,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_101501_02.png.
+chara_serif_101501_03.png,101501,03,Misato,ミサト,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_101501_03.png.
+chara_serif_101501_04.png,101501,04,Misato,ミサト,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_101501_04.png.
+chara_serif_101601.png,101601,base,Suzuna,スズナ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_101601.png.
+chara_serif_101601_02.png,101601,02,Suzuna,スズナ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_101601_02.png.
+chara_serif_101601_03.png,101601,03,Suzuna,スズナ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_101601_03.png.
+chara_serif_101601_04.png,101601,04,Suzuna,スズナ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_101601_04.png.
+chara_serif_101701.png,101701,base,Kaori,カオリ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_101701.png.
+chara_serif_101701_02.png,101701,02,Kaori,カオリ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_101701_02.png.
+chara_serif_101701_03.png,101701,03,Kaori,カオリ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_101701_03.png.
+chara_serif_101701_04.png,101701,04,Kaori,カオリ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_101701_04.png. Suspected two-line original held for review.
+chara_serif_101801.png,101801,base,Io,イオ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_101801.png.
+chara_serif_101801_03.png,101801,03,Io,イオ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_101801_03.png.
+chara_serif_101801_04.png,101801,04,Io,イオ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_101801_04.png.
+chara_serif_101801_05.png,101801,05,Io,イオ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_101801_05.png.
+chara_serif_102001.png,102001,base,Mimi,ミミ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_102001.png.
+chara_serif_102001_02.png,102001,02,Mimi,ミミ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_102001_02.png.
+chara_serif_102001_03.png,102001,03,Mimi,ミミ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_102001_03.png.
+chara_serif_102001_04.png,102001,04,Mimi,ミミ,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_102001_04.png. Suspected two-line original held for review.
+chara_serif_102101.png,102101,base,Kurumi,クルミ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_102101.png.
+chara_serif_102101_01.png,102101,01,Kurumi,クルミ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_102101_01.png.
+chara_serif_102101_02.png,102101,02,Kurumi,クルミ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_102101_02.png.
+chara_serif_102101_03.png,102101,03,Kurumi,クルミ,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_102101_03.png. Suspected two-line original held for review.
+chara_serif_102101_04.png,102101,04,Kurumi,クルミ,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_102101_04.png. Suspected two-line original held for review.
+chara_serif_102201.png,102201,base,Yori,ヨリ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_102201.png.
+chara_serif_102201_01.png,102201,01,Yori,ヨリ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_102201_01.png.
+chara_serif_102201_02.png,102201,02,Yori,ヨリ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_102201_02.png.
+chara_serif_102201_03.png,102201,03,Yori,ヨリ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_102201_03.png.
+chara_serif_102201_04.png,102201,04,Yori,ヨリ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_102201_04.png.
+chara_serif_102301_02.png,102301,02,Ayane,アヤネ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_102301_02.png.
+chara_serif_102301_05.png,102301,05,Ayane,アヤネ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_102301_05.png.
+chara_serif_102501.png,102501,base,Suzume,スズメ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_102501.png.
+chara_serif_102501_01.png,102501,01,Suzume,スズメ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_102501_01.png.
+chara_serif_102501_02.png,102501,02,Suzume,スズメ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_102501_02.png.
+chara_serif_102501_03.png,102501,03,Suzume,スズメ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_102501_03.png.
+chara_serif_102501_04.png,102501,04,Suzume,スズメ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_102501_04.png.
+chara_serif_102601.png,102601,base,Rin,リン,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_102601.png.
+chara_serif_102601_02.png,102601,02,Rin,リン,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_102601_02.png.
+chara_serif_102601_03.png,102601,03,Rin,リン,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_102601_03.png.
+chara_serif_102601_04.png,102601,04,Rin,リン,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_102601_04.png.
+chara_serif_102701.png,102701,base,Eriko,エリコ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_102701.png.
+chara_serif_102701_02.png,102701,02,Eriko,エリコ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_102701_02.png.
+chara_serif_102701_03.png,102701,03,Eriko,エリコ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_102701_03.png.
+chara_serif_102701_04.png,102701,04,Eriko,エリコ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_102701_04.png.
+chara_serif_102801_03.png,102801,03,Saren,サレン,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_102801_03.png.
+chara_serif_102801_04.png,102801,04,Saren,サレン,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_102801_04.png.
+chara_serif_102801_05.png,102801,05,Saren,サレン,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_102801_05.png.
+chara_serif_102901.png,102901,base,Nozomi,ノゾミ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_102901.png.
+chara_serif_102901_03.png,102901,03,Nozomi,ノゾミ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_102901_03.png.
+chara_serif_102901_04.png,102901,04,Nozomi,ノゾミ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_102901_04.png.
+chara_serif_103001_03.png,103001,03,Ninon,ニノン,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_103001_03.png.
+chara_serif_103001_04.png,103001,04,Ninon,ニノン,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_103001_04.png. Suspected two-line original held for review.
+chara_serif_103001_05.png,103001,05,Ninon,ニノン,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_103001_05.png.
+chara_serif_103101.png,103101,base,Shinobu,シノブ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_103101.png.
+chara_serif_103101_02.png,103101,02,Shinobu,シノブ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_103101_02.png.
+chara_serif_103101_03.png,103101,03,Shinobu,シノブ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_103101_03.png.
+chara_serif_103101_04.png,103101,04,Shinobu,シノブ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_103101_04.png.
+chara_serif_103201.png,103201,base,Akino,アキノ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_103201.png. Suspected two-line original held for review.
+chara_serif_103201_03.png,103201,03,Akino,アキノ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_103201_03.png.
+chara_serif_103201_04.png,103201,04,Akino,アキノ,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_103201_04.png. Suspected two-line original held for review.
+chara_serif_103201_05.png,103201,05,Akino,アキノ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_103201_05.png.
+chara_serif_103301.png,103301,base,Mahiru,マヒル,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_103301.png.
+chara_serif_103301_02.png,103301,02,Mahiru,マヒル,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_103301_02.png.
+chara_serif_103301_03.png,103301,03,Mahiru,マヒル,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_103301_03.png.
+chara_serif_103301_04.png,103301,04,Mahiru,マヒル,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_103301_04.png. Suspected two-line original held for review.
+chara_serif_103301_05.png,103301,05,Mahiru,マヒル,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_103301_05.png.
+chara_serif_103401.png,103401,base,Yukari,ユカリ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_103401.png. Suspected two-line original held for review.
+chara_serif_103401_01.png,103401,01,Yukari,ユカリ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_103401_01.png.
+chara_serif_103401_02.png,103401,02,Yukari,ユカリ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_103401_02.png.
+chara_serif_103401_03.png,103401,03,Yukari,ユカリ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_103401_03.png. Suspected two-line original held for review.
+chara_serif_103401_04.png,103401,04,Yukari,ユカリ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_103401_04.png.
+chara_serif_103401_05.png,103401,05,Yukari,ユカリ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_103401_05.png.
+chara_serif_103601.png,103601,base,Kyouka,キョウカ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_103601.png.
+chara_serif_103601_03.png,103601,03,Kyouka,キョウカ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_103601_03.png.
+chara_serif_103601_04.png,103601,04,Kyouka,キョウカ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_103601_04.png.
+chara_serif_103701.png,103701,base,Tomo,トモ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_103701.png.
+chara_serif_103701_03.png,103701,03,Tomo,トモ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_103701_03.png.
+chara_serif_103701_04.png,103701,04,Tomo,トモ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_103701_04.png.
+chara_serif_103801.png,103801,base,Shiori,シオリ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_103801.png.
+chara_serif_103801_02.png,103801,02,Shiori,シオリ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_103801_02.png.
+chara_serif_103801_03.png,103801,03,Shiori,シオリ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_103801_03.png.
+chara_serif_103801_04.png,103801,04,Shiori,シオリ,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_103801_04.png. Suspected two-line original held for review.
+chara_serif_104001.png,104001,base,Aoi,アオイ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_104001.png.
+chara_serif_104001_01.png,104001,01,Aoi,アオイ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_104001_01.png.
+chara_serif_104001_02.png,104001,02,Aoi,アオイ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_104001_02.png.
+chara_serif_104001_03.png,104001,03,Aoi,アオイ,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_104001_03.png. Suspected two-line original held for review.
+chara_serif_104001_04.png,104001,04,Aoi,アオイ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_104001_04.png.
+chara_serif_104201.png,104201,base,Chika,チカ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_104201.png.
+chara_serif_104201_02.png,104201,02,Chika,チカ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_104201_02.png.
+chara_serif_104201_03.png,104201,03,Chika,チカ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_104201_03.png.
+chara_serif_104201_04.png,104201,04,Chika,チカ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_104201_04.png.
+chara_serif_104301.png,104301,base,Makoto,マコト,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_104301.png.
+chara_serif_104301_03.png,104301,03,Makoto,マコト,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_104301_03.png.
+chara_serif_104301_04.png,104301,04,Makoto,マコト,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_104301_04.png.
+chara_serif_104401.png,104401,base,Illya,イリヤ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_104401.png.
+chara_serif_104401_03.png,104401,03,Illya,イリヤ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_104401_03.png.
+chara_serif_104401_04.png,104401,04,Illya,イリヤ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_104401_04.png.
+chara_serif_104501.png,104501,base,Kuuka,クウカ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_104501.png.
+chara_serif_104501_02.png,104501,02,Kuuka,クウカ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_104501_02.png.
+chara_serif_104501_03.png,104501,03,Kuuka,クウカ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_104501_03.png.
+chara_serif_104501_04.png,104501,04,Kuuka,クウカ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_104501_04.png.
+chara_serif_104601_02.png,104601,02,Tamaki,タマキ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_104601_02.png.
+chara_serif_104601_03.png,104601,03,Tamaki,タマキ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_104601_03.png.
+chara_serif_104601_04.png,104601,04,Tamaki,タマキ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_104601_04.png.
+chara_serif_104601_05.png,104601,05,Tamaki,タマキ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_104601_05.png. Suspected two-line original held for review.
+chara_serif_104701.png,104701,base,Jun,ジュン,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_104701.png.
+chara_serif_104701_03.png,104701,03,Jun,ジュン,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_104701_03.png.
+chara_serif_104701_04.png,104701,04,Jun,ジュン,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_104701_04.png. Suspected two-line original held for review.
+chara_serif_104801.png,104801,base,Mifuyu,ミフユ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_104801.png.
+chara_serif_104801_02.png,104801,02,Mifuyu,ミフユ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_104801_02.png.
+chara_serif_104801_03.png,104801,03,Mifuyu,ミフユ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_104801_03.png. Suspected two-line original held for review.
+chara_serif_104801_04.png,104801,04,Mifuyu,ミフユ,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_104801_04.png. Suspected two-line original held for review.
+chara_serif_104801_05.png,104801,05,Mifuyu,ミフユ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_104801_05.png.
+chara_serif_104901_03.png,104901,03,Shizuru,シズル,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_104901_03.png.
+chara_serif_104901_04.png,104901,04,Shizuru,シズル,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_104901_04.png.
+chara_serif_104901_05.png,104901,05,Shizuru,シズル,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_104901_05.png.
+chara_serif_105001_01.png,105001,01,Misaki,ミサキ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_105001_01.png.
+chara_serif_105001_02.png,105001,02,Misaki,ミサキ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_105001_02.png.
+chara_serif_105001_03.png,105001,03,Misaki,ミサキ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_105001_03.png.
+chara_serif_105001_04.png,105001,04,Misaki,ミサキ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_105001_04.png.
+chara_serif_105101.png,105101,base,Mitsuki,ミツキ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_105101.png.
+chara_serif_105101_02.png,105101,02,Mitsuki,ミツキ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_105101_02.png.
+chara_serif_105101_03.png,105101,03,Mitsuki,ミツキ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_105101_03.png.
+chara_serif_105101_04.png,105101,04,Mitsuki,ミツキ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_105101_04.png.
+chara_serif_105201.png,105201,base,Lima,リマ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_105201.png.
+chara_serif_105201_01.png,105201,01,Lima,リマ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_105201_01.png.
+chara_serif_105201_02.png,105201,02,Lima,リマ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_105201_02.png.
+chara_serif_105201_03.png,105201,03,Lima,リマ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_105201_03.png.
+chara_serif_105201_04.png,105201,04,Lima,リマ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_105201_04.png.
+chara_serif_105301_03.png,105301,03,Monika,モニカ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_105301_03.png.
+chara_serif_105301_04.png,105301,04,Monika,モニカ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_105301_04.png.
+chara_serif_105401.png,105401,base,Tsumugi,ツムギ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_105401.png. Suspected two-line original held for review.
+chara_serif_105401_02.png,105401,02,Tsumugi,ツムギ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_105401_02.png.
+chara_serif_105401_03.png,105401,03,Tsumugi,ツムギ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_105401_03.png. Suspected two-line original held for review.
+chara_serif_105401_04.png,105401,04,Tsumugi,ツムギ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_105401_04.png.
+chara_serif_105501.png,105501,base,Ayumi,アユミ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_105501.png.
+chara_serif_105501_01.png,105501,01,Ayumi,アユミ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_105501_01.png.
+chara_serif_105501_02.png,105501,02,Ayumi,アユミ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_105501_02.png.
+chara_serif_105501_03.png,105501,03,Ayumi,アユミ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_105501_03.png.
+chara_serif_105501_04.png,105501,04,Ayumi,アユミ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_105501_04.png.
+chara_serif_105601.png,105601,base,Ruka,ルカ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_105601.png.
+chara_serif_105601_03.png,105601,03,Ruka,ルカ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_105601_03.png.
+chara_serif_105601_04.png,105601,04,Ruka,ルカ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_105601_04.png.
+chara_serif_105701.png,105701,base,Djeeta,ジータ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_105701.png.
+chara_serif_105701_03.png,105701,03,Djeeta,ジータ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_105701_03.png.
+chara_serif_105701_04.png,105701,04,Djeeta,ジータ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_105701_04.png.
+chara_serif_105801.png,105801,base,Pecorine,ペコリーヌ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_105801.png.
+chara_serif_105801_01.png,105801,01,Pecorine,ペコリーヌ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_105801_01.png.
+chara_serif_105801_02.png,105801,02,Pecorine,ペコリーヌ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_105801_02.png.
+chara_serif_105801_03.png,105801,03,Pecorine,ペコリーヌ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_105801_03.png.
+chara_serif_105801_04.png,105801,04,Pecorine,ペコリーヌ,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_105801_04.png.
+chara_serif_105801_05.png,105801,05,Pecorine,ペコリーヌ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_105801_05.png. Suspected two-line original held for review.
+chara_serif_105901.png,105901,base,Kokkoro,コッコロ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_105901.png.
+chara_serif_105901_01.png,105901,01,Kokkoro,コッコロ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_105901_01.png.
+chara_serif_105901_02.png,105901,02,Kokkoro,コッコロ,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_105901_02.png.
+chara_serif_105901_03.png,105901,03,Kokkoro,コッコロ,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_105901_03.png.
+chara_serif_105901_04.png,105901,04,Kokkoro,コッコロ,DIMENSION_MISMATCH,1024x32,DIMENSION_MISMATCH from chara_serif_105901_04.png. Suspected two-line original held for review.
+chara_serif_105901_05.png,105901,05,Kokkoro,コッコロ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_105901_05.png. Suspected two-line original held for review.
+chara_serif_106001.png,106001,base,Kyaru,キャル,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_106001.png.
+chara_serif_106001_01.png,106001,01,Kyaru,キャル,INSUFFICIENT_MARGIN,512x32,INSUFFICIENT_MARGIN from chara_serif_106001_01.png.
+chara_serif_106001_02.png,106001,02,Kyaru,キャル,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_106001_02.png.
+chara_serif_106001_03.png,106001,03,Kyaru,キャル,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_106001_03.png.
+chara_serif_106001_04.png,106001,04,Kyaru,キャル,INSUFFICIENT_MARGIN,1024x32,INSUFFICIENT_MARGIN from chara_serif_106001_04.png.
+chara_serif_106001_05.png,106001,05,Kyaru,キャル,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_106001_05.png.
+chara_serif_106101.png,106101,base,Muimi,ムイミ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_106101.png. Suspected two-line original held for review.
+chara_serif_106101_03.png,106101,03,Muimi,ムイミ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_106101_03.png.
+chara_serif_106101_04.png,106101,04,Muimi,ムイミ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_106101_04.png.
+chara_serif_106301.png,106301,base,Arisa,アリサ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_106301.png.
+chara_serif_106301_03.png,106301,03,Arisa,アリサ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_106301_03.png.
+chara_serif_106301_04.png,106301,04,Arisa,アリサ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_106301_04.png.
+chara_serif_106501.png,106501,base,Kaya,カヤ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_106501.png.
+chara_serif_106501_03.png,106501,03,Kaya,カヤ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_106501_03.png.
+chara_serif_106501_04.png,106501,04,Kaya,カヤ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_106501_04.png. Suspected two-line original held for review.
+chara_serif_106601.png,106601,base,Inori,イノリ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_106601.png.
+chara_serif_106601_03.png,106601,03,Inori,イノリ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_106601_03.png. Suspected two-line original held for review.
+chara_serif_106601_04.png,106601,04,Inori,イノリ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_106601_04.png.
+chara_serif_106801.png,106801,base,Labyrista,ラビリスタ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_106801.png. Suspected two-line original held for review.
+chara_serif_106801_03.png,106801,03,Labyrista,ラビリスタ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_106801_03.png.
+chara_serif_106801_04.png,106801,04,Labyrista,ラビリスタ,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_106801_04.png. Suspected two-line original held for review.
+chara_serif_107001.png,107001,base,Neneka,ネネカ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_107001.png.
+chara_serif_107001_03.png,107001,03,Neneka,ネネカ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_107001_03.png. Suspected two-line original held for review.
+chara_serif_107001_04.png,107001,04,Neneka,ネネカ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_107001_04.png.
+chara_serif_107101.png,107101,base,Christina,クリスティーナ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_107101.png. Suspected two-line original held for review.
+chara_serif_107101_03.png,107101,03,Christina,クリスティーナ,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_107101_03.png. Suspected two-line original held for review.
+chara_serif_107101_04.png,107101,04,Christina,クリスティーナ,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_107101_04.png.
+chara_serif_107501.png,107501,base,Pecorine (Summer),ペコリーヌ（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_107501.png.
+chara_serif_107501_03.png,107501,03,Pecorine (Summer),ペコリーヌ（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_107501_03.png.
+chara_serif_107501_04.png,107501,04,Pecorine (Summer),ペコリーヌ（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_107501_04.png.
+chara_serif_107601.png,107601,base,Kokkoro (Summer),コッコロ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_107601.png. Suspected two-line original held for review.
+chara_serif_107601_01.png,107601,01,Kokkoro (Summer),コッコロ（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_107601_01.png.
+chara_serif_107601_02.png,107601,02,Kokkoro (Summer),コッコロ（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_107601_02.png.
+chara_serif_107601_03.png,107601,03,Kokkoro (Summer),コッコロ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_107601_03.png. Suspected two-line original held for review.
+chara_serif_107601_04.png,107601,04,Kokkoro (Summer),コッコロ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_107601_04.png. Suspected two-line original held for review.
+chara_serif_107701.png,107701,base,Suzume (Summer),スズメ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_107701.png. Suspected two-line original held for review.
+chara_serif_107701_03.png,107701,03,Suzume (Summer),スズメ（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_107701_03.png.
+chara_serif_107701_04.png,107701,04,Suzume (Summer),スズメ（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_107701_04.png.
+chara_serif_107801.png,107801,base,Kyaru (Summer),キャル（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_107801.png. Suspected two-line original held for review.
+chara_serif_107801_03.png,107801,03,Kyaru (Summer),キャル（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_107801_03.png.
+chara_serif_107801_04.png,107801,04,Kyaru (Summer),キャル（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_107801_04.png.
+chara_serif_107901.png,107901,base,Tamaki (Summer),タマキ（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_107901.png.
+chara_serif_107901_03.png,107901,03,Tamaki (Summer),タマキ（サマー）,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_107901_03.png. Suspected two-line original held for review.
+chara_serif_107901_04.png,107901,04,Tamaki (Summer),タマキ（サマー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_107901_04.png.
+chara_serif_108001.png,108001,base,Mifuyu (Summer),ミフユ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_108001.png. Suspected two-line original held for review.
+chara_serif_108001_01.png,108001,01,Mifuyu (Summer),ミフユ（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108001_01.png.
+chara_serif_108001_02.png,108001,02,Mifuyu (Summer),ミフユ（サマー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_108001_02.png.
+chara_serif_108001_03.png,108001,03,Mifuyu (Summer),ミフユ（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108001_03.png.
+chara_serif_108001_04.png,108001,04,Mifuyu (Summer),ミフユ（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108001_04.png.
+chara_serif_108101.png,108101,base,Shinobu (Halloween),シノブ（ハロウィン）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_108101.png.
+chara_serif_108101_03.png,108101,03,Shinobu (Halloween),シノブ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_108101_03.png. Suspected two-line original held for review.
+chara_serif_108101_04.png,108101,04,Shinobu (Halloween),シノブ（ハロウィン）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108101_04.png.
+chara_serif_108201.png,108201,base,Miyako (Halloween),ミヤコ（ハロウィン）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_108201.png.
+chara_serif_108201_01.png,108201,01,Miyako (Halloween),ミヤコ（ハロウィン）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_108201_01.png.
+chara_serif_108201_02.png,108201,02,Miyako (Halloween),ミヤコ（ハロウィン）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_108201_02.png.
+chara_serif_108201_03.png,108201,03,Miyako (Halloween),ミヤコ（ハロウィン）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108201_03.png.
+chara_serif_108201_04.png,108201,04,Miyako (Halloween),ミヤコ（ハロウィン）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_108201_04.png.
+chara_serif_108301.png,108301,base,Misaki (Halloween),ミサキ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_108301.png. Suspected two-line original held for review.
+chara_serif_108301_03.png,108301,03,Misaki (Halloween),ミサキ（ハロウィン）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108301_03.png.
+chara_serif_108301_04.png,108301,04,Misaki (Halloween),ミサキ（ハロウィン）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_108301_04.png.
+chara_serif_108401.png,108401,base,Chika (Christmas),チカ（クリスマス）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108401.png.
+chara_serif_108401_03.png,108401,03,Chika (Christmas),チカ（クリスマス）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_108401_03.png.
+chara_serif_108401_04.png,108401,04,Chika (Christmas),チカ（クリスマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_108401_04.png. Suspected two-line original held for review.
+chara_serif_108501.png,108501,base,Kurumi (Christmas),クルミ（クリスマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_108501.png. Suspected two-line original held for review.
+chara_serif_108501_01.png,108501,01,Kurumi (Christmas),クルミ（クリスマス）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_108501_01.png.
+chara_serif_108501_02.png,108501,02,Kurumi (Christmas),クルミ（クリスマス）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108501_02.png.
+chara_serif_108501_03.png,108501,03,Kurumi (Christmas),クルミ（クリスマス）,DIMENSION_MISMATCH,512x32,DIMENSION_MISMATCH from chara_serif_108501_03.png.
+chara_serif_108601.png,108601,base,Ayane (Christmas),アヤネ（クリスマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_108601.png. Suspected two-line original held for review.
+chara_serif_108601_03.png,108601,03,Ayane (Christmas),アヤネ（クリスマス）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_108601_03.png.
+chara_serif_108601_04.png,108601,04,Ayane (Christmas),アヤネ（クリスマス）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_108601_04.png.
+chara_serif_108701.png,108701,base,Hiyori (New Year),ヒヨリ（ニューイヤー）,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_108701.png. Suspected two-line original held for review.
+chara_serif_108701_03.png,108701,03,Hiyori (New Year),ヒヨリ（ニューイヤー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_108701_03.png.
+chara_serif_108701_04.png,108701,04,Hiyori (New Year),ヒヨリ（ニューイヤー）,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_108701_04.png. Suspected two-line original held for review.
+chara_serif_108801.png,108801,base,Yui (New Year),ユイ（ニューイヤー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_108801.png.
+chara_serif_108801_03.png,108801,03,Yui (New Year),ユイ（ニューイヤー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_108801_03.png.
+chara_serif_108801_04.png,108801,04,Yui (New Year),ユイ（ニューイヤー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108801_04.png.
+chara_serif_108901.png,108901,base,Rei (New Year),レイ（ニューイヤー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108901.png.
+chara_serif_108901_01.png,108901,01,Rei (New Year),レイ（ニューイヤー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108901_01.png.
+chara_serif_108901_02.png,108901,02,Rei (New Year),レイ（ニューイヤー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108901_02.png.
+chara_serif_108901_04.png,108901,04,Rei (New Year),レイ（ニューイヤー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_108901_04.png. Suspected two-line original held for review.
+chara_serif_109001.png,109001,base,Eriko (Valentine),エリコ（バレンタイン）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_109001.png.
+chara_serif_109001_01.png,109001,01,Eriko (Valentine),エリコ（バレンタイン）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_109001_01.png.
+chara_serif_109001_02.png,109001,02,Eriko (Valentine),エリコ（バレンタイン）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_109001_02.png.
+chara_serif_109001_03.png,109001,03,Eriko (Valentine),エリコ（バレンタイン）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_109001_03.png.
+chara_serif_109001_04.png,109001,04,Eriko (Valentine),エリコ（バレンタイン）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_109001_04.png.
+chara_serif_109101.png,109101,base,Shizuru (Valentine),シズル（バレンタイン）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_109101.png.
+chara_serif_109101_03.png,109101,03,Shizuru (Valentine),シズル（バレンタイン）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_109101_03.png.
+chara_serif_109101_04.png,109101,04,Shizuru (Valentine),シズル（バレンタイン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_109101_04.png. Suspected two-line original held for review.
+chara_serif_109201.png,109201,base,Anne,アン,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_109201.png.
+chara_serif_109201_03.png,109201,03,Anne,アン,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_109201_03.png.
+chara_serif_109301.png,109301,base,Lou,ルゥ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_109301.png.
+chara_serif_109301_01.png,109301,01,Lou,ルゥ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_109301_01.png.
+chara_serif_109301_02.png,109301,02,Lou,ルゥ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_109301_02.png.
+chara_serif_109301_03.png,109301,03,Lou,ルゥ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_109301_03.png.
+chara_serif_109401.png,109401,base,Grea,グレア,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_109401.png.
+chara_serif_109401_03.png,109401,03,Grea,グレア,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_109401_03.png.
+chara_serif_109401_04.png,109401,04,Grea,グレア,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_109401_04.png. Suspected two-line original held for review.
+chara_serif_109501.png,109501,base,Kuuka (Ooedo),クウカ（オーエド）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_109501.png. Suspected two-line original held for review.
+chara_serif_109501_03.png,109501,03,Kuuka (Ooedo),クウカ（オーエド）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_109501_03.png. Suspected two-line original held for review.
+chara_serif_109501_04.png,109501,04,Kuuka (Ooedo),クウカ（オーエド）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_109501_04.png. Suspected two-line original held for review.
+chara_serif_109601.png,109601,base,Ninon (Ooedo),ニノン（オーエド）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_109601.png.
+chara_serif_109601_03.png,109601,03,Ninon (Ooedo),ニノン（オーエド）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_109601_03.png.
+chara_serif_109601_04.png,109601,04,Ninon (Ooedo),ニノン（オーエド）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_109601_04.png.
+chara_serif_109701.png,109701,base,Rem,レム,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_109701.png. Suspected two-line original held for review.
+chara_serif_109701_03.png,109701,03,Rem,レム,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_109701_03.png.
+chara_serif_109701_04.png,109701,04,Rem,レム,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_109701_04.png.
+chara_serif_109801.png,109801,base,Ram,ラム,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_109801.png.
+chara_serif_109801_01.png,109801,01,Ram,ラム,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_109801_01.png.
+chara_serif_109801_02.png,109801,02,Ram,ラム,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_109801_02.png.
+chara_serif_109801_03.png,109801,03,Ram,ラム,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_109801_03.png.
+chara_serif_109801_04.png,109801,04,Ram,ラム,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_109801_04.png.
+chara_serif_109901.png,109901,base,Emilia,エミリア,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_109901.png.
+chara_serif_109901_03.png,109901,03,Emilia,エミリア,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_109901_03.png.
+chara_serif_109901_04.png,109901,04,Emilia,エミリア,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_109901_04.png.
+chara_serif_110001.png,110001,base,Suzuna (Summer),スズナ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_110001.png. Suspected two-line original held for review.
+chara_serif_110001_03.png,110001,03,Suzuna (Summer),スズナ（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_110001_03.png.
+chara_serif_110001_04.png,110001,04,Suzuna (Summer),スズナ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_110001_04.png. Suspected two-line original held for review.
+chara_serif_110101.png,110101,base,Io (Summer),イオ（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_110101.png.
+chara_serif_110101_01.png,110101,01,Io (Summer),イオ（サマー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_110101_01.png.
+chara_serif_110101_02.png,110101,02,Io (Summer),イオ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_110101_02.png. Suspected two-line original held for review.
+chara_serif_110101_03.png,110101,03,Io (Summer),イオ（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_110101_03.png.
+chara_serif_110101_04.png,110101,04,Io (Summer),イオ（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_110101_04.png.
+chara_serif_110301.png,110301,base,Saren (Summer),サレン（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_110301.png.
+chara_serif_110301_03.png,110301,03,Saren (Summer),サレン（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_110301_03.png.
+chara_serif_110301_04.png,110301,04,Saren (Summer),サレン（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_110301_04.png.
+chara_serif_110401_03.png,110401,03,Makoto (Summer),マコト（サマー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_110401_03.png.
+chara_serif_110401_04.png,110401,04,Makoto (Summer),マコト（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_110401_04.png.
+chara_serif_110501.png,110501,base,Kaori (Summer),カオリ（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_110501.png.
+chara_serif_110501_01.png,110501,01,Kaori (Summer),カオリ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_110501_01.png. Suspected two-line original held for review.
+chara_serif_110501_02.png,110501,02,Kaori (Summer),カオリ（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_110501_02.png.
+chara_serif_110501_03.png,110501,03,Kaori (Summer),カオリ（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_110501_03.png.
+chara_serif_110501_04.png,110501,04,Kaori (Summer),カオリ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_110501_04.png. Suspected two-line original held for review.
+chara_serif_110601.png,110601,base,Maho (Summer),マホ（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_110601.png.
+chara_serif_110601_03.png,110601,03,Maho (Summer),マホ（サマー）,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_110601_03.png. Suspected two-line original held for review.
+chara_serif_110601_04.png,110601,04,Maho (Summer),マホ（サマー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_110601_04.png.
+chara_serif_110701.png,110701,base,Aoi (Student),アオイ（編入生）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_110701.png. Suspected two-line original held for review.
+chara_serif_110701_03.png,110701,03,Aoi (Student),アオイ（編入生）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_110701_03.png. Suspected two-line original held for review.
+chara_serif_110701_04.png,110701,04,Aoi (Student),アオイ（編入生）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_110701_04.png.
+chara_serif_110801.png,110801,base,Chloe,クロエ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_110801.png.
+chara_serif_110801_03.png,110801,03,Chloe,クロエ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_110801_03.png.
+chara_serif_110801_04.png,110801,04,Chloe,クロエ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_110801_04.png. Suspected two-line original held for review.
+chara_serif_110901.png,110901,base,Chieru,チエル,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_110901.png. Suspected two-line original held for review.
+chara_serif_110901_03.png,110901,03,Chieru,チエル,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_110901_03.png. Suspected two-line original held for review.
+chara_serif_110901_04.png,110901,04,Chieru,チエル,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_110901_04.png. Suspected two-line original held for review.
+chara_serif_111001.png,111001,base,Yuni,ユニ,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111001.png. Suspected two-line original held for review.
+chara_serif_111001_03.png,111001,03,Yuni,ユニ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_111001_03.png.
+chara_serif_111001_04.png,111001,04,Yuni,ユニ,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_111001_04.png. Suspected two-line original held for review.
+chara_serif_111101.png,111101,base,Kyouka (Halloween),キョウカ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111101.png. Suspected two-line original held for review.
+chara_serif_111101_03.png,111101,03,Kyouka (Halloween),キョウカ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111101_03.png. Suspected two-line original held for review.
+chara_serif_111101_04.png,111101,04,Kyouka (Halloween),キョウカ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111101_04.png. Suspected two-line original held for review.
+chara_serif_111201.png,111201,base,Misogi (Halloween),ミソギ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111201.png. Suspected two-line original held for review.
+chara_serif_111201_01.png,111201,01,Misogi (Halloween),ミソギ（ハロウィン）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_111201_01.png.
+chara_serif_111201_02.png,111201,02,Misogi (Halloween),ミソギ（ハロウィン）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_111201_02.png.
+chara_serif_111201_03.png,111201,03,Misogi (Halloween),ミソギ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111201_03.png. Suspected two-line original held for review.
+chara_serif_111201_04.png,111201,04,Misogi (Halloween),ミソギ（ハロウィン）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_111201_04.png.
+chara_serif_111301.png,111301,base,Mimi (Halloween),ミミ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111301.png. Suspected two-line original held for review.
+chara_serif_111301_03.png,111301,03,Mimi (Halloween),ミミ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111301_03.png. Suspected two-line original held for review.
+chara_serif_111301_04.png,111301,04,Mimi (Halloween),ミミ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111301_04.png. Suspected two-line original held for review.
+chara_serif_111401.png,111401,base,Luna,ルナ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_111401.png.
+chara_serif_111401_03.png,111401,03,Luna,ルナ,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_111401_03.png.
+chara_serif_111401_04.png,111401,04,Luna,ルナ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_111401_04.png.
+chara_serif_111501.png,111501,base,Christina (Christmas),クリスティーナ（クリスマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111501.png. Suspected two-line original held for review.
+chara_serif_111501_03.png,111501,03,Christina (Christmas),クリスティーナ（クリスマス）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_111501_03.png.
+chara_serif_111501_04.png,111501,04,Christina (Christmas),クリスティーナ（クリスマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111501_04.png. Suspected two-line original held for review.
+chara_serif_111601.png,111601,base,Nozomi (Christmas),ノゾミ（クリスマス）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_111601.png.
+chara_serif_111601_01.png,111601,01,Nozomi (Christmas),ノゾミ（クリスマス）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_111601_01.png.
+chara_serif_111601_02.png,111601,02,Nozomi (Christmas),ノゾミ（クリスマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111601_02.png. Suspected two-line original held for review.
+chara_serif_111601_03.png,111601,03,Nozomi (Christmas),ノゾミ（クリスマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111601_03.png. Suspected two-line original held for review.
+chara_serif_111601_04.png,111601,04,Nozomi (Christmas),ノゾミ（クリスマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111601_04.png. Suspected two-line original held for review.
+chara_serif_111701.png,111701,base,Illya (Christmas),イリヤ（クリスマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111701.png. Suspected two-line original held for review.
+chara_serif_111701_03.png,111701,03,Illya (Christmas),イリヤ（クリスマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111701_03.png. Suspected two-line original held for review.
+chara_serif_111701_04.png,111701,04,Illya (Christmas),イリヤ（クリスマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111701_04.png. Suspected two-line original held for review.
+chara_serif_111901.png,111901,base,Kokkoro (New Year),コッコロ（ニューイヤー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_111901.png.
+chara_serif_111901_03.png,111901,03,Kokkoro (New Year),コッコロ（ニューイヤー）,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_111901_03.png. Suspected two-line original held for review.
+chara_serif_111901_04.png,111901,04,Kokkoro (New Year),コッコロ（ニューイヤー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_111901_04.png. Suspected two-line original held for review.
+chara_serif_112001_03.png,112001,03,NYKyaru,キャル（ニューイヤー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_112001_03.png.
+chara_serif_112001_04.png,112001,04,NYKyaru,キャル（ニューイヤー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_112001_04.png.
+chara_serif_112101.png,112101,base,Suzume (New Year),スズメ（ニューイヤー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112101.png. Suspected two-line original held for review.
+chara_serif_112101_01.png,112101,01,Suzume (New Year),スズメ（ニューイヤー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112101_01.png. Suspected two-line original held for review.
+chara_serif_112101_02.png,112101,02,Suzume (New Year),スズメ（ニューイヤー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_112101_02.png.
+chara_serif_112101_03.png,112101,03,Suzume (New Year),スズメ（ニューイヤー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_112101_03.png.
+chara_serif_112101_04.png,112101,04,Suzume (New Year),スズメ（ニューイヤー）,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_112101_04.png. Suspected two-line original held for review.
+chara_serif_112201.png,112201,base,Kasumi (Magical Girl),カスミ（マジカル）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112201.png. Suspected two-line original held for review.
+chara_serif_112201_03.png,112201,03,Kasumi (Magical Girl),カスミ（マジカル）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112201_03.png. Suspected two-line original held for review.
+chara_serif_112201_04.png,112201,04,Kasumi (Magical Girl),カスミ（マジカル）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112201_04.png. Suspected two-line original held for review.
+chara_serif_112301.png,112301,base,Shiori (Magical Girl),シオリ（マジカル）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_112301.png.
+chara_serif_112301_01.png,112301,01,Shiori (Magical Girl),シオリ（マジカル）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_112301_01.png.
+chara_serif_112301_02.png,112301,02,Shiori (Magical Girl),シオリ（マジカル）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_112301_02.png.
+chara_serif_112301_03.png,112301,03,Shiori (Magical Girl),シオリ（マジカル）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112301_03.png. Suspected two-line original held for review.
+chara_serif_112301_04.png,112301,04,Shiori (Magical Girl),シオリ（マジカル）,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_112301_04.png. Suspected two-line original held for review.
+chara_serif_112401_03.png,112401,03,Uzuki (IM@S CG),ウヅキ（デレマス）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_112401_03.png.
+chara_serif_112401_04.png,112401,04,Uzuki (IM@S CG),ウヅキ（デレマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112401_04.png. Suspected two-line original held for review.
+chara_serif_112501.png,112501,base,Rin (IM@S CG),リン（デレマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112501.png. Suspected two-line original held for review.
+chara_serif_112501_03.png,112501,03,Rin (IM@S CG),リン（デレマス）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_112501_03.png.
+chara_serif_112501_04.png,112501,04,Rin (IM@S CG),リン（デレマス）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_112501_04.png.
+chara_serif_112601.png,112601,base,Mio (IM@S CG),ミオ（デレマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112601.png. Suspected two-line original held for review.
+chara_serif_112601_01.png,112601,01,Mio (IM@S CG),ミオ（デレマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112601_01.png. Suspected two-line original held for review.
+chara_serif_112601_02.png,112601,02,Mio (IM@S CG),ミオ（デレマス）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_112601_02.png.
+chara_serif_112601_03.png,112601,03,Mio (IM@S CG),ミオ（デレマス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112601_03.png. Suspected two-line original held for review.
+chara_serif_112601_04.png,112601,04,Mio (IM@S CG),ミオ（デレマス）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_112601_04.png.
+chara_serif_112701.png,112701,base,Rin (Ranger),リン（レンジャー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112701.png. Suspected two-line original held for review.
+chara_serif_112701_03.png,112701,03,Rin (Ranger),リン（レンジャー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112701_03.png. Suspected two-line original held for review.
+chara_serif_112701_04.png,112701,04,Rin (Ranger),リン（レンジャー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112701_04.png. Suspected two-line original held for review.
+chara_serif_112801.png,112801,base,Mahiru (Ranger),マヒル（レンジャー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_112801.png.
+chara_serif_112801_03.png,112801,03,Mahiru (Ranger),マヒル（レンジャー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_112801_03.png.
+chara_serif_112801_04.png,112801,04,Mahiru (Ranger),マヒル（レンジャー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_112801_04.png.
+chara_serif_112901.png,112901,base,Rino (Wonderland),リノ（ワンダー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_112901.png. Suspected two-line original held for review.
+chara_serif_112901_03.png,112901,03,Rino (Wonderland),リノ（ワンダー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_112901_03.png.
+chara_serif_112901_04.png,112901,04,Rino (Wonderland),リノ（ワンダー）,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_112901_04.png. Suspected two-line original held for review.
+chara_serif_113001.png,113001,base,Ayumi (Wonderland),アユミ（ワンダー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113001.png. Suspected two-line original held for review.
+chara_serif_113001_01.png,113001,01,Ayumi (Wonderland),アユミ（ワンダー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_113001_01.png.
+chara_serif_113001_02.png,113001,02,Ayumi (Wonderland),アユミ（ワンダー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113001_02.png. Suspected two-line original held for review.
+chara_serif_113001_03.png,113001,03,Ayumi (Wonderland),アユミ（ワンダー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_113001_03.png.
+chara_serif_113001_04.png,113001,04,Ayumi (Wonderland),アユミ（ワンダー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113001_04.png. Suspected two-line original held for review.
+chara_serif_113101.png,113101,base,Ruka (Summer),ルカ（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_113101.png.
+chara_serif_113101_03.png,113101,03,Ruka (Summer),ルカ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113101_03.png. Suspected two-line original held for review.
+chara_serif_113101_04.png,113101,04,Ruka (Summer),ルカ（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_113101_04.png.
+chara_serif_113201.png,113201,base,Anna (Summer),アンナ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113201.png. Suspected two-line original held for review.
+chara_serif_113201_01.png,113201,01,Anna (Summer),アンナ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113201_01.png. Suspected two-line original held for review.
+chara_serif_113201_02.png,113201,02,Anna (Summer),アンナ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113201_02.png. Suspected two-line original held for review.
+chara_serif_113201_03.png,113201,03,Anna (Summer),アンナ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113201_03.png. Suspected two-line original held for review.
+chara_serif_113201_04.png,113201,04,Anna (Summer),アンナ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113201_04.png. Suspected two-line original held for review.
+chara_serif_113301.png,113301,base,Nanaka (Summer),ナナカ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113301.png. Suspected two-line original held for review.
+chara_serif_113301_03.png,113301,03,Nanaka (Summer),ナナカ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113301_03.png. Suspected two-line original held for review.
+chara_serif_113301_04.png,113301,04,Nanaka (Summer),ナナカ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113301_04.png. Suspected two-line original held for review.
+chara_serif_113401.png,113401,base,Hatsune (Summer),ハツネ（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113401.png. Suspected two-line original held for review.
+chara_serif_113401_03.png,113401,03,Hatsune (Summer),ハツネ（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_113401_03.png.
+chara_serif_113401_04.png,113401,04,Hatsune (Summer),ハツネ（サマー）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_113401_04.png.
+chara_serif_113501.png,113501,base,Misato (Summer),ミサト（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113501.png. Suspected two-line original held for review.
+chara_serif_113501_02.png,113501,02,Misato (Summer),ミサト（サマー）,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_113501_02.png. Suspected two-line original held for review.
+chara_serif_113501_03.png,113501,03,Misato (Summer),ミサト（サマー）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_113501_03.png.
+chara_serif_113501_04.png,113501,04,Misato (Summer),ミサト（サマー）,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_113501_04.png. Suspected two-line original held for review.
+chara_serif_113601.png,113601,base,Jun (Summer),ジュン（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113601.png. Suspected two-line original held for review.
+chara_serif_113601_03.png,113601,03,Jun (Summer),ジュン（サマー）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_113601_03.png.
+chara_serif_113601_04.png,113601,04,Jun (Summer),ジュン（サマー）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113601_04.png. Suspected two-line original held for review.
+chara_serif_113701.png,113701,base,Akari (Angel),アカリ（エンジェル）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_113701.png.
+chara_serif_113701_03.png,113701,03,Akari (Angel),アカリ（エンジェル）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113701_03.png. Suspected two-line original held for review.
+chara_serif_113701_04.png,113701,04,Akari (Angel),アカリ（エンジェル）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113701_04.png. Suspected two-line original held for review.
+chara_serif_113801.png,113801,base,Yori (Angel),ヨリ（エンジェル）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_113801.png.
+chara_serif_113801_03.png,113801,03,Yori (Angel),ヨリ（エンジェル）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_113801_03.png.
+chara_serif_113801_04.png,113801,04,Yori (Angel),ヨリ（エンジェル）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113801_04.png. Suspected two-line original held for review.
+chara_serif_113901.png,113901,base,Tsumugi (Halloween),ツムギ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113901.png. Suspected two-line original held for review.
+chara_serif_113901_03.png,113901,03,Tsumugi (Halloween),ツムギ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_113901_03.png. Suspected two-line original held for review.
+chara_serif_114001.png,114001,base,Rei (Halloween),レイ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_114001.png. Suspected two-line original held for review.
+chara_serif_114001_03.png,114001,03,Rei (Halloween),レイ（ハロウィン）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_114001_03.png.
+chara_serif_114001_04.png,114001,04,Rei (Halloween),レイ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_114001_04.png. Suspected two-line original held for review.
+chara_serif_114101.png,114101,base,Matsuri (Halloween),マツリ（ハロウィン）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_114101.png.
+chara_serif_114101_01.png,114101,01,Matsuri (Halloween),マツリ（ハロウィン）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_114101_01.png.
+chara_serif_114101_02.png,114101,02,Matsuri (Halloween),マツリ（ハロウィン）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_114101_02.png.
+chara_serif_114101_03.png,114101,03,Matsuri (Halloween),マツリ（ハロウィン）,IMAGE_ONLY,1024x64,SQUEEZE from chara_serif_114101_03.png.
+chara_serif_114101_04.png,114101,04,Matsuri (Halloween),マツリ（ハロウィン）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_114101_04.png. Suspected two-line original held for review.
+chara_serif_114201.png,114201,base,Monika (Magical Girl),モニカ（マジカル）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_114201.png. Suspected two-line original held for review.
+chara_serif_114201_03.png,114201,03,Monika (Magical Girl),モニカ（マジカル）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_114201_03.png. Suspected two-line original held for review.
+chara_serif_114201_04.png,114201,04,Monika (Magical Girl),モニカ（マジカル）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_114201_04.png. Suspected two-line original held for review.
+chara_serif_140901.png,140901,base,Aglaia,アグライア,INSUFFICIENT_MARGIN,1024x64,INSUFFICIENT_MARGIN from chara_serif_140901.png.
+chara_serif_140901_03.png,140901,03,Aglaia,アグライア,INSUFFICIENT_MARGIN,1024x64,INSUFFICIENT_MARGIN from chara_serif_140901_03.png.
+chara_serif_140901_04.png,140901,04,Aglaia,アグライア,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_140901_04.png.
+chara_serif_141001_02.png,141001,02,Gold Ship,ゴールドシップ,INSUFFICIENT_MARGIN,512x64,INSUFFICIENT_MARGIN from chara_serif_141001_02.png.
+chara_serif_141001_03.png,141001,03,Gold Ship,ゴールドシップ,INSUFFICIENT_MARGIN,1024x64,INSUFFICIENT_MARGIN from chara_serif_141001_03.png.
+chara_serif_141101.png,141101,base,Almond Eye,アーモンドアイ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_141101.png.
+chara_serif_141101_03.png,141101,03,Almond Eye,アーモンドアイ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_141101_03.png.
+chara_serif_141101_04.png,141101,04,Almond Eye,アーモンドアイ,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_141101_04.png.
+chara_serif_141201.png,141201,base,Lucky Lilac,ラッキーライラック,INSUFFICIENT_MARGIN,1024x64,INSUFFICIENT_MARGIN from chara_serif_141201.png.
+chara_serif_141201_03.png,141201,03,Lucky Lilac,ラッキーライラック,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_141201_03.png.
+chara_serif_141201_04.png,141201,04,Lucky Lilac,ラッキーライラック,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_141201_04.png.
+chara_serif_141301.png,141301,base,Daring Tact,デアリングタクト,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_141301.png.
+chara_serif_141301_04.png,141301,04,Daring Tact,デアリングタクト,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_141301_04.png.
+chara_serif_180201.png,180201,base,Yui (Princess),ユイ（プリンセス）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_180201.png.
+chara_serif_180201_03.png,180201,03,Yui (Princess),ユイ（プリンセス）,TWO_LINE,1024x64,INSUFFICIENT_MARGIN from chara_serif_180201_03.png. Suspected two-line original held for review.
+chara_serif_180201_04.png,180201,04,Yui (Princess),ユイ（プリンセス）,DIMENSION_MISMATCH,512x64,DIMENSION_MISMATCH from chara_serif_180201_04.png.
+chara_serif_180401.png,180401,base,Pecorine (Princess),ペコリーヌ（プリンセス）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_180401.png.
+chara_serif_180401_03.png,180401,03,Pecorine (Princess),ペコリーヌ（プリンセス）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_180401_03.png.
+chara_serif_180401_04.png,180401,04,Pecorine (Princess),ペコリーヌ（プリンセス）,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_180401_04.png. Suspected two-line original held for review.
+chara_serif_180501.png,180501,base,Kokkoro (Princess),コッコロ（プリンセス）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_180501.png.
+chara_serif_180501_03.png,180501,03,Kokkoro (Princess),コッコロ（プリンセス）,IMAGE_ONLY,512x64,SQUEEZE from chara_serif_180501_03.png.
+chara_serif_180501_04.png,180501,04,Kokkoro (Princess),コッコロ（プリンセス）,TWO_LINE,512x64,INSUFFICIENT_MARGIN from chara_serif_180501_04.png. Suspected two-line original held for review.
