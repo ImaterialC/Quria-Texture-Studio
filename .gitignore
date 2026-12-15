@@ -25,3 +25,4 @@ _work/venv_ocr/
 Thumbs.db
 .vscode/
 .idea/
+_work/**/reports/gallery.html
