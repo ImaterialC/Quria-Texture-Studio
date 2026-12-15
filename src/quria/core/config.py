@@ -50,9 +50,11 @@ class SourcesConfig:
     unit_names_fallback: SourceSpec = field(default_factory=SourceSpec)
     name_overrides: str = "name_overrides.json"
     font_path: str = ""
+    serif_font_path: str = ""
     serif_dictionary: SourceSpec = field(default_factory=SourceSpec)
     character_text_dir: SourceSpec = field(default_factory=SourceSpec)
     serif_overrides: str = "serif_overrides.json"
+    serif_qc_samples: str = ""
 
 
 @dataclass
@@ -224,6 +226,15 @@ class QuriaConfig:
     def font_file_path(self) -> Optional[Path]:
         return self.resolve_path(self.sources.font_path)
 
+    @property
+    def serif_font_file_path(self) -> Optional[Path]:
+        explicit = self.resolve_path(self.sources.serif_font_path)
+        return explicit if explicit is not None else self.font_file_path
+
+    @property
+    def serif_qc_samples_path(self) -> Optional[Path]:
+        return self.resolve_path(self.sources.serif_qc_samples)
+
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         payload.pop("config_path", None)
@@ -302,9 +313,11 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
         unit_names_fallback=_parse_source_spec(src_raw.get("unit_names_fallback")),
         name_overrides=str(src_raw.get("name_overrides", "name_overrides.json") or ""),
         font_path=str(src_raw.get("font_path", "") or ""),
+        serif_font_path=str(src_raw.get("serif_font_path", "") or ""),
         serif_dictionary=_parse_source_spec(src_raw.get("serif_dictionary")),
         character_text_dir=_parse_source_spec(src_raw.get("character_text_dir")),
         serif_overrides=str(src_raw.get("serif_overrides", "serif_overrides.json") or ""),
+        serif_qc_samples=str(src_raw.get("serif_qc_samples", "") or ""),
     )
 
     outputs = OutputsConfig(
@@ -599,6 +612,20 @@ def run_preflight(config: QuriaConfig, *, module_id: Optional[str] = None) -> Pr
             items.append(PreflightItem("font_path", "Draft Font Override", "OK", f"Font ready ({font.name})", str(font), required=False))
         else:
             items.append(PreflightItem("font_path", "Draft Font Override", "WARNING", f"Configured font missing: {font}", str(font), required=False))
+
+    if module == "serif":
+        s_font = config.resolve_path(config.sources.serif_font_path)
+        if s_font is not None:
+            if s_font.is_file():
+                items.append(PreflightItem("serif_font_path", "Serif Font Override", "OK", f"Serif font ready ({s_font.name})", str(s_font), required=False))
+            else:
+                items.append(PreflightItem("serif_font_path", "Serif Font Override", "WARNING", f"Configured Serif font missing: {s_font}", str(s_font), required=False))
+        qc_samples = config.serif_qc_samples_path
+        if qc_samples is not None:
+            if qc_samples.is_file():
+                items.append(PreflightItem("serif_qc_samples", "Serif QC Samples", "OK", f"Loaded ({qc_samples.name})", str(qc_samples), required=False))
+            else:
+                items.append(PreflightItem("serif_qc_samples", "Serif QC Samples", "WARNING", f"File not found: {qc_samples}", str(qc_samples), required=False))
 
     en_dir = config.active_en_path_for(module)
     if en_dir is None:

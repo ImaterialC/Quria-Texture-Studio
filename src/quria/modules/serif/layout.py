@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from quria.core.typography import (
     PIL_AVAILABLE,
+    FontSpec,
     _make_vertical_gradient_rgb,
+    render_text_mask_with_fallback,
     resolve_draft_font,
 )
 from quria.modules.serif.dimensions import fit_ink_to_canvas
 
 if PIL_AVAILABLE:
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image
 
 
 SERIF_PINK_FILL_STOPS: list[tuple[float, tuple[int, int, int]]] = [
@@ -63,7 +65,13 @@ def wrap_serif_lines(text: str, max_lines: int = 1) -> list[str]:
 
 
 def render_serif_png(
-    text: str, width: int, height: int, font_path: Path, dst_path: Path,
+    text: str,
+    width: int,
+    height: int,
+    font_path: Path,
+    dst_path: Path,
+    *,
+    fallback_fonts: Optional[Sequence[FontSpec]] = None,
 ) -> dict[str, Any]:
     """Render a visible proposal even beyond the automatic 10%/50% fit limits."""
     lines = wrap_serif_lines(text)
@@ -72,10 +80,12 @@ def render_serif_png(
         raise ValueError("Cannot render empty Serif text.")
     floor = 16 if height <= 32 else 20
     size = max(floor, round(height * 0.94))
-    font = ImageFont.truetype(str(font_path), size * 2)
-    left, top, right, bottom = font.getbbox(line)
-    mask = Image.new("L", (max(1, right - left + 16), max(1, bottom - top + 16)))
-    ImageDraw.Draw(mask).text((8 - left, 8 - top), line, font=font, fill=255)
+    mask, fallback_used, fallback_glyphs, missing_glyphs = render_text_mask_with_fallback(
+        line,
+        font_path,
+        size * 2,
+        fallback_fonts=fallback_fonts,
+    )
     mask = mask.resize(((mask.width + 1) // 2, (mask.height + 1) // 2), Image.Resampling.LANCZOS)
     bounds = mask.getbbox()
     if bounds is None:
@@ -104,4 +114,7 @@ def render_serif_png(
         "problem": "OVER_LIMIT_PROPOSAL" if limit_exceeded else "",
         "scale_warning": metrics["scale_x"] < 0.70 or height_ratio < 1.00,
         "size": (width, height),
+        "fallback_fonts": fallback_used,
+        "fallback_glyphs": fallback_glyphs,
+        "missing_glyphs": missing_glyphs,
     }

@@ -8,9 +8,12 @@ import subprocess
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import TYPE_CHECKING, Iterable, Optional, Sequence
 
 from PIL import Image
+
+if TYPE_CHECKING:
+    from quria.core.typography import FontSpec
 
 from quria.core.config import discover_jp_textures
 from quria.core.guards import ProtectedFolderGuard, sha256_file
@@ -482,7 +485,14 @@ def validate_name_run(
     )
 
 
-def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int], source_roots: tuple[Path, ...] = ()) -> None:
+def verify_serif_output(
+    row: dict[str, str],
+    work: Path,
+    target: tuple[int, int],
+    source_roots: tuple[Path, ...] = (),
+    *,
+    fallback_fonts: Optional[Sequence["FontSpec"]] = None,
+) -> None:
     """Recheck lossless provenance and reproduce every deterministic Serif proposal."""
     import math
     import tempfile
@@ -554,14 +564,29 @@ def verify_serif_output(row: dict[str, str], work: Path, target: tuple[int, int]
                 or "\\n" in text or not font_floor <= font_size <= font_ceiling
                 or box[3] - box[1] > target[1]):
             raise RuntimeError(f"Invalid single-line Serif draft: {name}")
+        if (row.get("missing_glyphs") or "").strip():
+            raise RuntimeError(
+                f"Missing glyph (tofu) recorded in Serif draft {name}: {row.get('missing_glyphs')}"
+            )
         font_value = str(row.get("font_path") or "")
         font_path = Path(font_value) if font_value else resolve_serif_font()
         if font_path is None or not font_path.is_file():
             raise RuntimeError(f"Missing Serif draft font for deterministic validation: {name}")
         with tempfile.TemporaryDirectory(prefix="quria-serif-qa-") as temp:
             expected_path = Path(temp) / name
-            meta = render_serif_png(text, target[0], target[1], font_path, expected_path)
+            meta = render_serif_png(
+                text,
+                target[0],
+                target[1],
+                font_path,
+                expected_path,
+                fallback_fonts=fallback_fonts,
+            )
             expected = read_rgba(expected_path)
+        if meta.get("missing_glyphs"):
+            raise RuntimeError(
+                f"Missing glyph (tofu) detected in Serif draft {name}: {''.join(meta['missing_glyphs'])}"
+            )
         if (expected.tobytes() != result.tobytes()
                 or meta["font_size"] != font_size
                 or not math.isclose(meta["scale_x"], scale, rel_tol=0, abs_tol=1e-9)
