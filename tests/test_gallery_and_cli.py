@@ -9,12 +9,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fixtures import populate_sample_workspace
-from quria.cli.main import main as cli_main
+from quria.cli.main import build_cli_command, main as cli_main
 from quria.core.config import save_config
 from quria.core.recolor import PIL_AVAILABLE
 
@@ -26,6 +27,71 @@ class TestGalleryAndCLI(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
+
+    def test_build_cli_command_serif_qc_flags_and_independent_font(self) -> None:
+        cfg = populate_sample_workspace(self.root)
+        cfg.active_module = "serif"
+        cfg.config_path = self.root / "config.json"
+        cfg.sources.serif_font_path = str(self.root / "serif-bold.ttf")
+        cfg.sources.serif_qc_samples = str(self.root / "serif-samples.json")
+        save_config(cfg, cfg.config_path)
+
+        cmd = build_cli_command(
+            cfg, subcommand="qc", qc_ids="114301,114301_04",
+            qc_samples=str(self.root / "override-samples.json"), embed_images=True,
+        )
+        for flag in (
+            "quria qc", "--module serif", "--ids 114301,114301_04", "--serif-font",
+            "--qc-samples", "--embed-images",
+        ):
+            self.assertIn(flag, cmd)
+        self.assertIn(str(self.root / "serif-bold.ttf"), cmd)
+        self.assertIn(str(self.root / "override-samples.json"), cmd)
+        relative = build_cli_command(cfg, subcommand="qc", qc_ids="114301", embed_images=False)
+        self.assertIn("--no-embed-images", relative)
+        self.assertNotIn("--embed-images", relative)
+
+    def test_cli_run_and_qc_survive_strict_cp932_streams(self) -> None:
+        class StrictCp932:
+            encoding = "cp932"
+
+            def __init__(self) -> None:
+                self.parts: list[str] = []
+
+            def write(self, value: str) -> int:
+                value.encode(self.encoding, errors="strict")
+                self.parts.append(value)
+                return len(value)
+
+            def flush(self) -> None:
+                return None
+
+        cfg = populate_sample_workspace(self.root)
+        cfg.active_module = "serif"
+        cfg.sources.jp_textures.local_path = str(self.root / "jp_datamine")
+        serif_jp = Path(cfg.sources.jp_textures.local_path) / "chara_serif_114301.png"
+        from fixtures import write_solid_rgba_png
+        write_solid_rgba_png(serif_jp, 512, 64, (255, 100, 150, 255))
+        from quria.modules.serif.layout import resolve_serif_font
+        font = resolve_serif_font()
+        if font is None:
+            self.skipTest("No compatible Serif font installed")
+        cfg.sources.serif_font_path = str(font)
+        dictionary = self.root / "serif-dictionary.json"
+        dictionary.write_text('{"114301":{"en":"A short test phrase","jp":"試験"}}', encoding="utf-8")
+        cfg.sources.serif_dictionary.local_path = str(dictionary)
+        config_path = self.root / "日本語-config.json"
+        save_config(cfg, config_path)
+
+        for args in (
+            ["run", "--config", str(config_path), "--module", "serif", "--render-drafts", "--offline"],
+            ["qc", "--config", str(config_path), "--module", "serif", "--ids", "sample_512_short", "--offline"],
+        ):
+            stdout, stderr = StrictCp932(), StrictCp932()
+            with patch("sys.stdout", stdout), patch("sys.stderr", stderr):
+                code = cli_main(args)
+            self.assertIn(code, (0, 2), "CLI returned an unexpected failure")
+            self.assertNotIn("UnicodeEncodeError", "".join(stdout.parts + stderr.parts))
 
     def test_cli_init_config_and_preflight_missing_folder(self) -> None:
         cfg_file = self.root / "starter/config.json"

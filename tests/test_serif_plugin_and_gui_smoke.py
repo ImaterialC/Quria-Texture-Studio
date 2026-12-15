@@ -123,6 +123,44 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             self.assertEqual(window.row_en_dir.local_value(), str(repo_root))
             self.assertIn(str(alpha / "Serif"), window.resolved_paths_lbl.text())
             self.assertIn(str(cdn_root / "a/unit/serif"), window.resolved_paths_lbl.text())
+            self.assertFalse(window.row_serif_font.isHidden())
+            self.assertFalse(window.row_serif_qc_samples.isHidden())
+            self.assertEqual(window.btn_qc_open_sheets.text(), "Open Contact Sheets")
+            self.assertEqual(window.qc_preview_layout.count(), 3)
+            window.name_tabs.setCurrentIndex(1)
+            window.qc_id_filter.setText("sample_512_short")
+            window._refresh_cli_strip()
+            self.assertIn("quria qc", window.cli_strip.text())
+            self.assertIn("--module serif", window.cli_strip.text())
+            self.assertIn("--ids sample_512_short", window.cli_strip.text())
+            from unittest.mock import patch
+            with patch.object(window, "_start_worker") as start:
+                window._generate_qc_async()
+                self.assertEqual(start.call_args.args[0], "serif_qc")
+            window.qc_id_filter.clear()
+
+            # The Serif QC success dispatch fills all three preview strips and hides
+            # Official EN when the selected row is a synthetic calibration probe.
+            from quria.modules.serif.layout import resolve_serif_font
+            from quria.modules.serif.qc import build_serif_qc
+            window.config.sources.serif_font_path = str(resolve_serif_font())
+            qc_result = build_serif_qc(
+                window.config,
+                {"jp_dir": Path(cfg.sources.jp_textures.local_path), "master_db": None},
+                qc_ids=["sample_512_short"],
+                generate_contact_sheets=True,
+            )
+            with patch.object(window, "_show_report_dialog"):
+                window._on_worker_success("serif_qc", qc_result)
+            self.assertIn("serif", window._qc_cache)
+            self.assertEqual(window.qc_rows[0]["entry_kind"], "SYNTHETIC_PROBE")
+            self.assertEqual(window.qc_preview_layout.direction().name, "TopToBottom")
+            self.assertFalse(window.qc_jp_slot.isVisible())
+            self.assertFalse(window.qc_official_slot.isVisible())
+            self.assertTrue(window.qc_candidate_slot.isVisible())
+            self.assertTrue(window.btn_qc_open_sheets.isEnabled())
+            window.qc_rows = []
+            window.qc_table.setRowCount(0)
 
             # Execute synchronous Serif run and populate GUI table + preview
             serif_mod = window.registry.get("serif")
@@ -131,8 +169,7 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             window._update_badges_and_table()
             self.assertEqual(window.table.rowCount(), 1)
             self.assertEqual(window.table.horizontalHeaderItem(5).text(), "EN Size")
-            self.assertFalse(window.name_tabs.isTabVisible(1))
-            self.assertTrue(window.badge_buttons["TWO_LINE"].isVisible())
+            self.assertTrue(window.name_tabs.isTabVisible(1))
             window.table.selectRow(0)
             app.processEvents()
             self.assertTrue(window.btn_add_override.isEnabled())
@@ -156,6 +193,8 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
                     bucket="SPECIAL_STYLE_REVIEW",
                     active_en_path=None,
                     scale_x=0.25,
+                    padded=False,
+                    target_style="PINK",
                     unit_id=105801,
                     texture_id=1058,
                     variant="base",

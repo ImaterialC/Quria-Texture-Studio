@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "description": "Curated Serif QC calibration probes covering 512x64 vs 1024x64 fit limits and expressive symbols.",
+  "synthetic_probes": [
+    {
+      "sample_id": "sample_512_short",
+      "character": "Calibration Probe (512x64 Short)",
+      "width": 512,
+      "height": 64,
+      "category": "fit_512_short",
+      "en_text": "All right! Now it's Hiyori time!"
+    },
+    {
+      "sample_id": "sample_512_medium",
+      "character": "Calibration Probe (512x64 Medium)",
+      "width": 512,
+      "height": 64,
+      "category": "fit_512_medium",
+      "en_text": "My magic will protect everyone here today!"
+    },
+    {
+      "sample_id": "sample_512_long_squash",
+      "character": "Calibration Probe (512x64 Heavy Squash)",
+      "width": 512,
+      "height": 64,
+      "category": "fit_512_long_squash",
+      "en_text": "No matter how far apart we are, our hearts will always stay connected as one!"
+    },
+    {
+      "sample_id": "sample_1024_short",
+      "character": "Calibration Probe (1024x64 Short)",
+      "width": 1024,
+      "height": 64,
+      "category": "fit_1024_short",
+      "en_text": "Leave the vanguard to me!"
+    },
+    {
+      "sample_id": "sample_1024_medium",
+      "character": "Calibration Probe (1024x64 Medium)",
+      "width": 1024,
+      "height": 64,
+      "category": "fit_1024_medium",
+      "en_text": "Together with you, there's no quest we can't conquer!"
+    },
+    {
+      "sample_id": "sample_1024_long",
+      "character": "Calibration Probe (1024x64 Long)",
+      "width": 1024,
+      "height": 64,
+      "category": "fit_1024_long",
+      "en_text": "Even if the night grows dark and endless, the morning sun will shine upon our guild once more!"
+    },
+    {
+      "sample_id": "sample_sym_star_512",
+      "character": "Symbol Probe (Tomo Star 512x64)",
+      "width": 512,
+      "height": 64,
+      "category": "symbol_star",
+      "en_text": "Magical swordswoman Shiny★Tomo, at your service!"
+    },
+    {
+      "sample_id": "sample_sym_star_1024",
+      "character": "Symbol Probe (Tomo Star 1024x64)",
+      "width": 1024,
+      "height": 64,
+      "category": "symbol_star",
+      "en_text": "With love and hope in my heart... Shiny★Tomo, here I come!"
+    },
+    {
+      "sample_id": "sample_sym_hollow_star",
+      "character": "Symbol Probe (Hollow Star)",
+      "width": 512,
+      "height": 64,
+      "category": "symbol_hollow_star",
+      "en_text": "Make a wish upon a shooting star☆ Just for you!"
+    },
+    {
+      "sample_id": "sample_sym_note_tilde",
+      "character": "Symbol Probe (Music Note & Tilde)",
+      "width": 1024,
+      "height": 64,
+      "category": "symbol_note_tilde",
+      "en_text": "Let's sing a cheerful melody together♪ La-la-la~♪"
+    },
+    {
+      "sample_id": "sample_sym_hearts",
+      "character": "Symbol Probe (Hearts)",
+      "width": 512,
+      "height": 64,
+      "category": "symbol_hearts",
+      "en_text": "Signed with all my love♡ and affection♥"
+    },
+    {
+      "sample_id": "sample_sym_emdash_tilde",
+      "character": "Symbol Probe (Em-Dash & Tilde)",
+      "width": 1024,
+      "height": 64,
+      "category": "symbol_emdash_tilde",
+      "en_text": "Wait for me—I'll be right there~!"
+    },
+    {
+      "sample_id": "sample_sym_all_1024",
+      "character": "Symbol Stress Suite (1024x64)",
+      "width": 1024,
+      "height": 64,
+      "category": "symbol_all",
+      "en_text": "★☆♪♡♥—~ Shiny★Stage Encore! ♪♡"
+    },
+    {
+      "sample_id": "sample_sym_all_512",
+      "character": "Symbol Stress Suite (512x64)",
+      "width": 512,
+      "height": 64,
+      "category": "symbol_all",
+      "en_text": "★☆♪♡♥—~ Encore! ♪"
+    }
+  ],
+  "real_references": {}
+}

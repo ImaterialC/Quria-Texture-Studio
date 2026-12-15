@@ -85,6 +85,8 @@ class TriageDecision:
     font_path: str = ""
     suspected_two_line: bool = False
     font_size: int = 0
+    fallback_fonts: str = ""
+    missing_glyphs: str = ""
 
 
 @dataclass

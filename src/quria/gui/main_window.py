@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 from copy import deepcopy
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
@@ -62,6 +62,7 @@ from quria.gui.widgets import CheckerboardImageWidget, SourcePickerRow, SummaryB
 from quria.gui.workers import TaskWorker
 from quria.modules import NameTextureModule, SerifTextureModule, create_default_registry
 from quria.modules.name.qc import build_name_qc, render_qc_html, set_qc_selection
+from quria.modules.serif.qc import build_serif_qc, parse_serif_qc_filters, set_serif_qc_selection
 from quria.modules.serif.text_resolver import add_serif_override
 
 
@@ -122,6 +123,11 @@ class QuriaMainWindow(QMainWindow):
         self._syncing_fields: bool = False
         self.qc_rows: list[dict[str, str]] = []
         self.qc_gallery_path: Optional[Path] = None
+        self.qc_sheets_dir: Optional[Path] = None
+        self._qc_cache: dict[str, dict[str, Any]] = {
+            "name": {"rows": [], "gallery": None, "sheets_dir": None},
+            "serif": {"rows": [], "gallery": None, "sheets_dir": None},
+        }
         self.name_gallery_path: Optional[Path] = None
         self._drawer_width = 350
 
@@ -244,6 +250,16 @@ class QuriaMainWindow(QMainWindow):
         )
         self.row_char_text_dir = SourcePickerRow("Text/Character/ Dir (Optional)", is_dir=True, show_cdn=False)
         self.row_font = SourcePickerRow("Draft Font Override (.ttf/.otf)", show_cdn=False, file_filter="Fonts (*.ttf *.otf);;All (*.*)")
+        self.row_serif_font = SourcePickerRow(
+            "Serif Font Override (.ttf/.otf/.ttc)",
+            show_cdn=False,
+            file_filter="Fonts (*.ttf *.otf *.ttc);;All (*.*)",
+        )
+        self.row_serif_qc_samples = SourcePickerRow(
+            "Serif QC Samples (.csv/.json)",
+            show_cdn=False,
+            file_filter="QC Samples (*.csv *.tsv *.json);;All (*.*)",
+        )
 
         for row in (
             self.row_master_db,
@@ -257,6 +273,8 @@ class QuriaMainWindow(QMainWindow):
             self.row_serif_overrides,
             self.row_char_text_dir,
             self.row_font,
+            self.row_serif_font,
+            self.row_serif_qc_samples,
         ):
             row.changed.connect(self._on_config_edited)
             src_l.addWidget(row)
@@ -306,10 +324,11 @@ class QuriaMainWindow(QMainWindow):
         left_scroll.setWidget(left_container)
         splitter.addWidget(left_scroll)
 
-        # The pipeline tab is shared. QC is specific to Name.
+        # Shared Pipeline + QC workspace tabs
         self.name_tabs = QTabWidget()
         self.name_tabs.addTab(self._build_pipeline_workspace(), "Name Pipeline")
         self.name_tabs.addTab(self._build_qc_workspace(), "Quality Control (QC)")
+        self.name_tabs.currentChanged.connect(lambda _idx: self._refresh_cli_strip())
         splitter.addWidget(self.name_tabs)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
@@ -559,22 +578,23 @@ class QuriaMainWindow(QMainWindow):
         return panel
 
     def _build_qc_workspace(self) -> QWidget:
-        """Independent official-vs-Quria Name/VA comparison, never a promotion."""
+        """Independent official-vs-Quria Name/VA or Serif calibration comparison, never a promotion."""
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(12, 10, 12, 10)
-        notice = QLabel(
+        self.qc_notice_lbl = QLabel(
             "RENDERER BENCHMARK: independently generate Name + VA for the same original Global IDs "
             "and compare at identical dimensions. No exact-copy or recolor, no pipeline required. "
             "Repeat after renderer changes; each completed run is saved for comparison. "
             "Repository Global is used only as a labelled fallback. No active assets are modified."
         )
-        notice.setWordWrap(True)
-        layout.addWidget(notice)
+        self.qc_notice_lbl.setWordWrap(True)
+        layout.addWidget(self.qc_notice_lbl)
 
         controls = QHBoxLayout()
         self.qc_id_filter = QLineEdit()
         self.qc_id_filter.setPlaceholderText("Optional IDs, e.g. 1070,1182; blank = all official")
+        self.qc_id_filter.textChanged.connect(self._refresh_cli_strip)
         self.btn_qc_generate = QPushButton("Generate / Regenerate QC + HTML")
         self.btn_qc_generate.setObjectName("PrimaryBtn")
         self.btn_qc_generate.clicked.connect(self._generate_qc_async)
@@ -584,6 +604,11 @@ class QuriaMainWindow(QMainWindow):
         self.btn_qc_open_html.setEnabled(False)
         self.btn_qc_open_html.clicked.connect(self._open_qc_html)
         controls.addWidget(self.btn_qc_open_html)
+        self.btn_qc_open_sheets = QPushButton("Open Contact Sheets")
+        self.btn_qc_open_sheets.setEnabled(False)
+        self.btn_qc_open_sheets.setVisible(False)
+        self.btn_qc_open_sheets.clicked.connect(self._open_qc_sheets)
+        controls.addWidget(self.btn_qc_open_sheets)
         self.btn_qc_history = QPushButton("QC History")
         self.btn_qc_history.clicked.connect(self._open_qc_history)
         controls.addWidget(self.btn_qc_history)
@@ -600,21 +625,39 @@ class QuriaMainWindow(QMainWindow):
 
         split = QSplitter(Qt.Orientation.Vertical)
         split.addWidget(self.qc_table)
-        previews = QGroupBox("Same-ID comparison (transparent checkerboard)")
-        preview_layout = QVBoxLayout(previews)
-        pics = QHBoxLayout()
-        left = QVBoxLayout()
+        self.qc_previews_group = QGroupBox("Same-ID comparison (transparent checkerboard)")
+        preview_layout = QVBoxLayout(self.qc_previews_group)
+        self.qc_preview_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+
+        self.qc_jp_slot = QWidget()
+        jp_l = QVBoxLayout(self.qc_jp_slot)
+        jp_l.setContentsMargins(0, 0, 0, 0)
+        self.qc_jp_label = QLabel("JP Datamine")
+        jp_l.addWidget(self.qc_jp_label)
+        self.qc_jp_preview = CheckerboardImageWidget("No JP Datamine")
+        jp_l.addWidget(self.qc_jp_preview, 1)
+        self.qc_jp_slot.hide()
+
+        self.qc_official_slot = QWidget()
+        left = QVBoxLayout(self.qc_official_slot)
+        left.setContentsMargins(0, 0, 0, 0)
         self.qc_reference_label = QLabel("Original Global / labelled fallback")
         left.addWidget(self.qc_reference_label)
         self.qc_official_preview = CheckerboardImageWidget("Select a QC row")
         left.addWidget(self.qc_official_preview, 1)
-        right = QVBoxLayout()
-        right.addWidget(QLabel("Quria freshly rendered candidate"))
+
+        self.qc_candidate_slot = QWidget()
+        right = QVBoxLayout(self.qc_candidate_slot)
+        right.setContentsMargins(0, 0, 0, 0)
+        self.qc_candidate_label = QLabel("Quria freshly rendered candidate")
+        right.addWidget(self.qc_candidate_label)
         self.qc_candidate_preview = CheckerboardImageWidget("Generate QC first")
         right.addWidget(self.qc_candidate_preview, 1)
-        pics.addLayout(left, 1)
-        pics.addLayout(right, 1)
-        preview_layout.addLayout(pics, 1)
+
+        self.qc_preview_layout.addWidget(self.qc_jp_slot, 1)
+        self.qc_preview_layout.addWidget(self.qc_official_slot, 1)
+        self.qc_preview_layout.addWidget(self.qc_candidate_slot, 1)
+        preview_layout.addLayout(self.qc_preview_layout, 1)
 
         actions = QHBoxLayout()
         self.btn_qc_keep = QPushButton("Keep Official")
@@ -630,7 +673,7 @@ class QuriaMainWindow(QMainWindow):
         preview_layout.addLayout(actions)
         self.qc_status_lbl = QLabel("QC has not been generated.")
         preview_layout.addWidget(self.qc_status_lbl)
-        split.addWidget(previews)
+        split.addWidget(self.qc_previews_group)
         split.setSizes([300, 300])
         layout.addWidget(split, 1)
         return panel
@@ -641,15 +684,46 @@ class QuriaMainWindow(QMainWindow):
         self._generate_qc_async()
 
     def _open_qc_history(self) -> None:
-        root = self.config.work_path_for("name") / "reports" / "QC" / "runs"
+        root = self.config.work_path_for(self.active_module_id) / "reports" / "QC" / "runs"
         if not root.is_dir():
             QMessageBox.information(self, "QC History", "Generate a QC run first.")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(root.resolve())))
 
+    def _open_qc_sheets(self) -> None:
+        if self.qc_sheets_dir is None or not self.qc_sheets_dir.is_dir():
+            QMessageBox.information(self, "Contact Sheets", "Generate Serif QC first.")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.qc_sheets_dir.resolve())))
+
     def _generate_qc_async(self) -> None:
         self._sync_config_from_fields()
         raw = self.qc_id_filter.text().strip()
+        cfg = deepcopy(self.config)
+        embed_images = self.chk_embed_html.isChecked()
+        self.btn_qc_keep.setEnabled(False)
+        self.btn_qc_propose.setEnabled(False)
+
+        if self.active_module_id == "serif":
+            tokens = parse_serif_qc_filters(raw)
+            module = self.registry.get("serif")
+            assert isinstance(module, SerifTextureModule)
+            self._start_worker(
+                "serif_qc",
+                lambda: build_serif_qc(
+                    cfg,
+                    module._resolve_inputs(
+                        cfg,
+                        allow_network=True,
+                        require_jp=False,
+                        require_db=False,
+                    ),
+                    qc_ids=tokens or None,
+                    embed_images=embed_images,
+                ),
+            )
+            return
+
         ids = None
         if raw:
             try:
@@ -659,12 +733,8 @@ class QuriaMainWindow(QMainWindow):
             except ValueError:
                 QMessageBox.warning(self, "QC ID filter", "Enter comma-separated positive numeric IDs.")
                 return
-        cfg = deepcopy(self.config)
-        embed_images = self.chk_embed_html.isChecked()
         module = self.registry.get("name")
         assert isinstance(module, NameTextureModule)
-        self.btn_qc_keep.setEnabled(False)
-        self.btn_qc_propose.setEnabled(False)
         self._start_worker(
             "name_qc",
             lambda: build_name_qc(
@@ -699,33 +769,106 @@ class QuriaMainWindow(QMainWindow):
         self._open_report(self.qc_gallery_path)
 
     def _fill_qc_table(self) -> None:
+        is_serif = self.active_module_id == "serif"
         self.qc_table.setRowCount(len(self.qc_rows))
-        for i, record in enumerate(self.qc_rows):
-            for j, value in enumerate((
-                record["texture_id"], record["display_name"], record["voice_en"],
-                record["target_style"], record["status"], record["selection"],
-                record.get("alpha_iou_pct", ""), record.get("pixel_mae_pct", ""),
-            )):
-                self.qc_table.setItem(i, j, QTableWidgetItem(value))
-        self.qc_status_lbl.setText(f"{len(self.qc_rows)} reference IDs; metrics describe differences, not visual approval.")
+        if is_serif:
+            for i, record in enumerate(self.qc_rows):
+                squash_disp = f"{float(record['scale_x']) * 100:.1f}%" if record.get("scale_x") else ""
+                height_disp = f"{float(record['height_ratio']) * 100:.1f}%" if record.get("height_ratio") else ""
+                glyph_disp = (
+                    f"MISSING:{record['missing_glyphs']}"
+                    if record.get("missing_glyphs")
+                    else (f"FB:{record['fallback_fonts']}" if record.get("fallback_fonts") else "OK")
+                )
+                iou_mae = (
+                    f"{record['alpha_iou_pct']}% / {record['pixel_mae_pct']}%"
+                    if record.get("alpha_iou_pct")
+                    else (record.get("metrics_note") or "")
+                )
+                for j, value in enumerate((
+                    record.get("qc_key", ""),
+                    record.get("entry_kind", ""),
+                    record.get("character", ""),
+                    record.get("dimensions", ""),
+                    record.get("text_source", ""),
+                    squash_disp,
+                    height_disp,
+                    glyph_disp,
+                    record.get("status", ""),
+                    record.get("selection", ""),
+                    iou_mae,
+                )):
+                    self.qc_table.setItem(i, j, QTableWidgetItem(value))
+            self.qc_status_lbl.setText(
+                f"{len(self.qc_rows)} Serif QC item(s); inspect stacked native strips & contact sheets."
+            )
+        else:
+            for i, record in enumerate(self.qc_rows):
+                for j, value in enumerate((
+                    record["texture_id"], record["display_name"], record["voice_en"],
+                    record["target_style"], record["status"], record["selection"],
+                    record.get("alpha_iou_pct", ""), record.get("pixel_mae_pct", ""),
+                )):
+                    self.qc_table.setItem(i, j, QTableWidgetItem(value))
+            self.qc_status_lbl.setText(f"{len(self.qc_rows)} reference IDs; metrics describe differences, not visual approval.")
         if self.qc_rows:
             self.qc_table.selectRow(0)
             self._on_qc_row_selected()
+        else:
+            self._on_qc_row_selected()
 
     def _on_qc_row_selected(self) -> None:
+        is_serif = self.active_module_id == "serif"
         row = self.qc_table.currentRow()
         if not (0 <= row < len(self.qc_rows)):
+            self.qc_jp_preview.set_image_path(None)
+            self.qc_jp_slot.hide()
             self.qc_official_preview.set_image_path(None)
             self.qc_candidate_preview.set_image_path(None)
+            self.qc_official_slot.setVisible(not is_serif)
             self.btn_qc_keep.setEnabled(False)
             self.btn_qc_propose.setEnabled(False)
             return
         record = self.qc_rows[row]
+        candidate = Path(record["candidate_path"]) if record.get("candidate_path") else None
+        if is_serif:
+            jp_snap = Path(record["jp_snapshot"]) if record.get("jp_snapshot") else None
+            if jp_snap is not None and jp_snap.is_file():
+                self.qc_jp_label.setText(f"JP Datamine ({record.get('dimensions', '')})")
+                self.qc_jp_preview.set_image_path(jp_snap)
+                self.qc_jp_slot.show()
+            else:
+                self.qc_jp_preview.set_image_path(None)
+                self.qc_jp_slot.hide()
+
+            ref_snap = Path(record["reference_snapshot"]) if record.get("reference_snapshot") else None
+            if record.get("entry_kind") == "PAIRED_OFFICIAL" and ref_snap is not None and ref_snap.is_file():
+                self.qc_reference_label.setText(
+                    f"Official EN ({record.get('reference_origin', '')}) — {record.get('reference_dimensions', '')}"
+                )
+                self.qc_official_preview.set_image_path(ref_snap)
+                self.qc_official_slot.show()
+            else:
+                self.qc_official_preview.set_image_path(None)
+                self.qc_official_slot.hide()
+
+            self.qc_candidate_label.setText(
+                f"Quria Synthetic Candidate ({record.get('dimensions', '')}) • "
+                f"Ink {record.get('ink_fill_pct', '-')}% • {record.get('en_text', '')[:70]}"
+            )
+            self.qc_candidate_preview.set_image_path(candidate)
+            self.btn_qc_keep.setEnabled(True)
+            self.btn_qc_propose.setEnabled(bool(candidate and candidate.is_file()))
+            return
+
+        self.qc_jp_preview.set_image_path(None)
+        self.qc_jp_slot.hide()
+        self.qc_official_slot.show()
         reference = Path(record.get("reference_snapshot") or record["reference_path"])
         self.qc_reference_label.setText("Original Global datamine" if record.get("reference_origin") == "EXTERNAL_GLOBAL"
                                         else "Repository Global fallback (may be edited)")
-        candidate = Path(record["candidate_path"]) if record["candidate_path"] else None
         self.qc_official_preview.set_image_path(reference)
+        self.qc_candidate_label.setText("Quria freshly rendered candidate")
         self.qc_candidate_preview.set_image_path(candidate)
         self.btn_qc_keep.setEnabled(True)
         self.btn_qc_propose.setEnabled(record["status"] == "RENDERED")
@@ -737,6 +880,23 @@ class QuriaMainWindow(QMainWindow):
         if not (0 <= row < len(self.qc_rows)):
             return
         record = self.qc_rows[row]
+        if self.active_module_id == "serif":
+            qc_key = record["qc_key"]
+            try:
+                path = set_serif_qc_selection(
+                    self.config,
+                    qc_key,
+                    choice,
+                    embed_images=self.chk_embed_html.isChecked(),
+                )
+            except Exception as err:
+                QMessageBox.critical(self, "QC decision failed", str(err))
+                return
+            record["selection"] = choice
+            self.qc_table.item(row, 9).setText(choice)
+            self._log(f"Serif QC {qc_key}: {choice} recorded at {path} (no active files touched).")
+            return
+
         try:
             path = set_qc_selection(self.config, int(record["texture_id"]), choice)
         except Exception as err:
@@ -763,6 +923,8 @@ class QuriaMainWindow(QMainWindow):
         self.row_serif_dict.setVisible(is_serif)
         self.row_serif_overrides.setVisible(is_serif)
         self.row_char_text_dir.setVisible(is_serif)
+        self.row_serif_font.setVisible(is_serif)
+        self.row_serif_qc_samples.setVisible(is_serif)
 
         # Show module-relevant pipeline options
         self.chk_apply_stage.setVisible(is_name)
@@ -775,8 +937,54 @@ class QuriaMainWindow(QMainWindow):
 
         self.name_tabs.setCurrentIndex(0)
         self.name_tabs.setTabText(0, "Serif Pipeline" if is_serif else "Name Pipeline")
-        self.name_tabs.setTabVisible(1, is_name)
-        self.btn_run_quality_control.setVisible(is_name)
+        self.name_tabs.setTabVisible(1, True)
+        self.btn_run_quality_control.setVisible(True)
+        self.btn_run_quality_control.setToolTip(
+            "Render paired official EN and synthetic Serif QC probes + 1:1 stacked contact sheets."
+            if is_serif
+            else "Render every original Global Name + VA from scratch and generate comparison HTML."
+        )
+        self.qc_notice_lbl.setText(
+            "SERIF CALIBRATION BENCHMARK: compare JP Datamine, Official Crunchyroll/Global EN (when paired), "
+            "and Quria synthetic Serif renders at 1:1 native width with ink density & symbol fallback telemetry. "
+            "No active assets are modified."
+            if is_serif
+            else "RENDERER BENCHMARK: independently generate Name + VA for the same original Global IDs "
+            "and compare at identical dimensions. No exact-copy or recolor, no pipeline required. "
+            "Repeat after renderer changes; each completed run is saved for comparison. "
+            "Repository Global is used only as a labelled fallback. No active assets are modified."
+        )
+        self.qc_id_filter.setPlaceholderText(
+            "Optional IDs/keys, e.g. 114301,114301_04,111801_03,sample_512_short; blank = paired + probes"
+            if is_serif
+            else "Optional IDs, e.g. 1070,1182; blank = all official"
+        )
+        self.btn_qc_open_sheets.setVisible(is_serif)
+        self.qc_preview_layout.setDirection(
+            QBoxLayout.Direction.TopToBottom if is_serif else QBoxLayout.Direction.LeftToRight
+        )
+        self.qc_previews_group.setTitle(
+            "Stacked Serif QC Comparison (JP Datamine -> Official EN -> Quria Candidate)"
+            if is_serif
+            else "Same-ID comparison (transparent checkerboard)"
+        )
+        self.qc_jp_preview.setMinimumSize(220, 48 if is_serif else 128)
+        self.qc_official_preview.setMinimumSize(220, 48 if is_serif else 128)
+        self.qc_candidate_preview.setMinimumSize(220, 48 if is_serif else 128)
+        self.qc_table.setColumnCount(11 if is_serif else 8)
+        self.qc_table.setHorizontalHeaderLabels(
+            ["Key", "Kind", "Character", "Size", "Source", "Squash", "Height", "Glyphs", "Status", "Decision", "IoU / MAE"]
+            if is_serif
+            else ["ID", "Name", "VA", "Style", "Status", "Decision", "Alpha IoU %", "Pixel MAE %"]
+        )
+        qc_state = self._qc_cache["serif" if is_serif else "name"]
+        self.qc_rows = list(qc_state["rows"])
+        self.qc_gallery_path = qc_state["gallery"]
+        self.qc_sheets_dir = qc_state["sheets_dir"]
+        self.btn_qc_open_html.setEnabled(bool(self.qc_gallery_path and self.qc_gallery_path.is_file()))
+        self.btn_qc_open_sheets.setEnabled(bool(self.qc_sheets_dir and self.qc_sheets_dir.is_dir()))
+        self._fill_qc_table()
+
         self.name_gallery_path = self.config.work_path / "reports/gallery.html"
         self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
         self.table.setColumnCount(19 if is_serif else 9)
@@ -882,6 +1090,8 @@ class QuriaMainWindow(QMainWindow):
         self.row_serif_overrides.set_values(s.serif_overrides)
         self.row_char_text_dir.set_values(s.character_text_dir.local_path)
         self.row_font.set_values(s.font_path)
+        self.row_serif_font.set_values(s.serif_font_path)
+        self.row_serif_qc_samples.set_values(s.serif_qc_samples)
         self.row_en_dir.set_values(o.active_en_dir)
         self.row_work_dir.set_values(o.work_dir)
         self.chk_pad.setChecked(opt.pad_canvas)
@@ -909,6 +1119,8 @@ class QuriaMainWindow(QMainWindow):
         s.serif_overrides = self.row_serif_overrides.local_value()
         s.character_text_dir.local_path = self.row_char_text_dir.local_value()
         s.font_path = self.row_font.local_value()
+        s.serif_font_path = self.row_serif_font.local_value()
+        s.serif_qc_samples = self.row_serif_qc_samples.local_value()
 
         self.config.outputs.active_en_dir = self.row_en_dir.local_value()
         self.config.outputs.work_dir = self.row_work_dir.local_value() or "_work/quria_name"
@@ -948,6 +1160,8 @@ class QuriaMainWindow(QMainWindow):
             "serif_overrides": self.row_serif_overrides,
             "character_text_dir": self.row_char_text_dir,
             "font_path": self.row_font,
+            "serif_font_path": self.row_serif_font,
+            "serif_qc_samples": self.row_serif_qc_samples,
             "active_en_dir": self.row_en_dir,
             "work_dir": self.row_work_dir,
         }
@@ -1001,14 +1215,22 @@ class QuriaMainWindow(QMainWindow):
 
     def _refresh_cli_strip(self) -> None:
         self._sync_config_from_fields()
-        cmd = build_cli_command(
-            self.config,
-            subcommand="run",
-            apply_stage=self.chk_apply_stage.isChecked(),
-            recolor=self.chk_recolor.isChecked(),
-            render_drafts=self.chk_drafts.isChecked(),
-            embed_images=self.chk_embed_html.isChecked(),
-        )
+        if self.name_tabs.currentIndex() == 1:
+            cmd = build_cli_command(
+                self.config,
+                subcommand="qc",
+                embed_images=self.chk_embed_html.isChecked(),
+                qc_ids=self.qc_id_filter.text().strip(),
+            )
+        else:
+            cmd = build_cli_command(
+                self.config,
+                subcommand="run",
+                apply_stage=self.chk_apply_stage.isChecked(),
+                recolor=self.chk_recolor.isChecked(),
+                render_drafts=self.chk_drafts.isChecked(),
+                embed_images=self.chk_embed_html.isChecked(),
+            )
         self.cli_strip.setText(cmd)
 
     def _copy_cli_to_clipboard(self) -> None:
@@ -1167,19 +1389,34 @@ class QuriaMainWindow(QMainWindow):
         self.progress_bar.setFormat(f"Completed: {task_name}")
         self._set_action_buttons_enabled(True)
 
-        if task_name == "name_qc" and isinstance(result, dict):
+        if task_name in {"name_qc", "serif_qc"} and isinstance(result, dict):
+            mod_key = "serif" if task_name == "serif_qc" else "name"
             self.qc_rows = result["rows"]
             self.qc_gallery_path = Path(result["gallery"])
+            self.qc_sheets_dir = Path(result["sheets_dir"]) if result.get("sheets_dir") else None
+            self._qc_cache[mod_key] = {
+                "rows": list(self.qc_rows),
+                "gallery": self.qc_gallery_path,
+                "sheets_dir": self.qc_sheets_dir,
+            }
             self.btn_qc_open_html.setEnabled(self.qc_gallery_path.is_file())
+            self.btn_qc_open_sheets.setEnabled(bool(self.qc_sheets_dir and self.qc_sheets_dir.is_dir()))
             self._fill_qc_table()
+            label = "Serif QC" if mod_key == "serif" else "Name QC"
             self._log(
-                f"Name QC generated: {result['rendered']}/{result['total']} candidate(s), "
+                f"{label} generated: {result['rendered']}/{result['total']} candidate(s), "
                 f"HTML: {result['gallery']}"
             )
+            extra = (
+                f" Missing-glyph items: {result.get('missing_glyph_items', 0)}. "
+                f"Contact sheets: {len(result.get('sheets') or [])}."
+                if mod_key == "serif"
+                else ""
+            )
             self._show_report_dialog(
-                "QC ready", self.qc_gallery_path,
-                f"Rendered {result['rendered']} of {result['total']} reference assets. "
-                f"Archived run: {result['run_id']}. Original files unchanged.",
+                f"{label} ready", self.qc_gallery_path,
+                f"Rendered {result['rendered']} of {result['total']} QC items. "
+                f"Archived run: {result['run_id']}.{extra} Original files unchanged.",
             )
         elif task_name == "run" and isinstance(result, RunResult):
             self.decisions = result.decisions

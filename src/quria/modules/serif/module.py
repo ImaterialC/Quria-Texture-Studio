@@ -191,7 +191,8 @@ def _write_serif_reports(
         "en_dimensions", "dimension_action",
         "padded", "padding_offset", "ink_bbox", "suspected_two_line", "scale_x", "scale_x_percent",
         "resize_scale", "resize_percent", "height_ratio", "height_ratio_percent", "limit_exceeded",
-        "scale_warning", "font_size", "font_path", "output_sha256", "visible_ink_bbox",
+        "scale_warning", "font_size", "font_path", "fallback_fonts", "missing_glyphs",
+        "output_sha256", "visible_ink_bbox",
         "en_source_label", "problem", "proposal", "source_sha256",
         "jp_local_path", "source_en_local_path", "output_local_path",
         "jp_repo_url", "source_en_repo_url", "output_repo_url",
@@ -532,6 +533,9 @@ class SerifTextureModule(TextureModule):
         self,
         config: QuriaConfig,
         allow_network: bool = True,
+        *,
+        require_jp: bool = True,
+        require_db: bool = True,
     ) -> dict[str, Optional[Path]]:
         work_dir = config.work_path_for("serif")
         active = config.active_en_path_for("serif")
@@ -545,12 +549,18 @@ class SerifTextureModule(TextureModule):
         fetcher = AssetFetcher(cache_dir=work_dir / "cache")
         base_dir = config.base_dir
 
+        db_spec = config.sources.master_db
+        has_db_cfg = bool((db_spec.local_path or "").strip() or (db_spec.cdn_url or "").strip())
         db_res = fetcher.resolve_file(
-            config.sources.master_db, base_dir, "master.db", required=True, allow_network=allow_network
-        )
+            db_spec, base_dir, "master.db", required=require_db, allow_network=allow_network
+        ) if (require_db or has_db_cfg) else None
+
+        jp_spec = config.jp_source_for("serif")
+        has_jp_cfg = bool((jp_spec.local_path or "").strip() or (jp_spec.cdn_url or "").strip())
         jp_res = fetcher.resolve_directory(
-            config.jp_source_for("serif"), base_dir, "jp_serif_textures", required=True, allow_network=allow_network
-        )
+            jp_spec, base_dir, "jp_serif_textures", required=require_jp, allow_network=allow_network
+        ) if (require_jp or has_jp_cfg) else None
+
         names_res = fetcher.resolve_file(
             config.sources.name_dictionary, base_dir, "1_Names.txt", required=False, allow_network=allow_network
         )
@@ -563,11 +573,14 @@ class SerifTextureModule(TextureModule):
         serif_dict_res = fetcher.resolve_file(
             config.sources.serif_dictionary, base_dir, "serif_dictionary.csv", required=False, allow_network=allow_network
         )
-        assert db_res is not None and jp_res is not None
+        if require_db:
+            assert db_res is not None
+        if require_jp:
+            assert jp_res is not None
         name_dict_path = names_res.path if names_res else None
         return {
-            "master_db": db_res.path,
-            "jp_dir": jp_res.path,
+            "master_db": db_res.path if db_res else None,
+            "jp_dir": jp_res.path if jp_res else None,
             "name_dict": name_dict_path,
             "va_dict": va_res.path if va_res else None,
             "unit_names": unit_fb_res.path if unit_fb_res else None,
@@ -625,7 +638,7 @@ class SerifTextureModule(TextureModule):
         if effective_render_drafts:
             if not PIL_AVAILABLE:
                 raise RuntimeError("--render-drafts requires Pillow. Install with: pip install Pillow")
-            resolved_font = resolve_serif_font(config.font_file_path)
+            resolved_font = resolve_serif_font(config.serif_font_file_path)
             if resolved_font is None:
                 raise FileNotFoundError(
                     "Could not locate Georgia Bold, DejaVuSerif-Bold, LiberationSerif-Bold, or fallback Bold font. "
@@ -936,6 +949,8 @@ class SerifTextureModule(TextureModule):
                 dec.dimension_action = meta["action"]
                 dec.font_size = meta["font_size"]
                 dec.font_path = str(resolved_font)
+                dec.fallback_fonts = ", ".join(meta.get("fallback_fonts") or [])
+                dec.missing_glyphs = "".join(meta.get("missing_glyphs") or [])
                 dec.output_path = draft_path
                 dec.draft_rendered = True
                 dec.problem = "OVER_LIMIT_PROPOSAL" if meta["limit_exceeded"] else dec.problem

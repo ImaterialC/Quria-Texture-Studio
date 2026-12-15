@@ -2,22 +2,46 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Optional
+import struct
+import sys
+from typing import Any, Optional, Sequence
+import unicodedata
 
 from quria.core.database import STYLE_PINK
 from quria.core.name_resolver import PAREN_SUFFIX_RE
 
 try:
-    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
     PIL_AVAILABLE = True
 except ImportError:
     Image = None  # type: ignore[assignment]
+    ImageChops = None  # type: ignore[assignment]
     ImageDraw = None  # type: ignore[assignment]
     ImageFilter = None  # type: ignore[assignment]
     ImageFont = None  # type: ignore[assignment]
     PIL_AVAILABLE = False
+
+
+ORNAMENTAL_FALLBACK_SYMBOLS: frozenset[str] = frozenset("★☆♡♥♪♫✦✧♦♣♠")
+
+
+@dataclass(frozen=True)
+class FontSpec:
+    """Font file, TTC face index, and optional synthetic stroke thickening."""
+
+    path: Path
+    index: int = 0
+    synthetic_bold: bool = False
+
+    @property
+    def label(self) -> str:
+        if self.index:
+            return f"{self.path.name}#{self.index}"
+        return self.path.name
 
 
 # Empirically sampled official Crunchyroll GOLDEN & PINK vertical gradient stops
@@ -97,6 +121,448 @@ def resolve_draft_font(font_path: Optional[Path] = None) -> Optional[Path]:
                     return found
 
     return None
+
+
+@lru_cache(maxsize=64)
+def _load_font_cmap_codepoints(font_path: Path, face_index: int = 0) -> frozenset[int]:
+    """Read supported Unicode codepoints directly from SFNT/TTC `cmap` without fontTools."""
+    try:
+        data = font_path.read_bytes()
+    except OSError:
+        return frozenset()
+    if len(data) < 12:
+        return frozenset()
+    try:
+        offset = 0
+        if data[:4] == b"ttcf":
+            num_fonts = struct.unpack_from(">I", data, 8)[0]
+            if face_index < 0 or face_index >= num_fonts:
+                return frozenset()
+            offset = struct.unpack_from(">I", data, 12 + 4 * face_index)[0]
+        num_tables = struct.unpack_from(">H", data, offset + 4)[0]
+        cmap_off: Optional[int] = None
+        for idx in range(num_tables):
+            t_off = offset + 12 + 16 * idx
+            if t_off + 16 > len(data):
+                break
+            if data[t_off : t_off + 4] == b"cmap":
+                cmap_off = struct.unpack_from(">I", data, t_off + 8)[0]
+                break
+        if cmap_off is None or cmap_off + 4 > len(data):
+            return frozenset()
+
+        num_sub = struct.unpack_from(">H", data, cmap_off + 2)[0]
+        priority = {(3, 10): 0, (0, 4): 1, (0, 3): 2, (3, 1): 3}
+        subtables: list[tuple[int, int]] = []
+        for idx in range(num_sub):
+            rec_off = cmap_off + 4 + 8 * idx
+            if rec_off + 8 > len(data):
+                break
+            p_id, e_id, s_off = struct.unpack_from(">HHI", data, rec_off)
+            if (p_id, e_id) in priority:
+                subtables.append((priority[(p_id, e_id)], cmap_off + s_off))
+        subtables.sort(key=lambda item: item[0])
+
+        for _, sub_off in subtables:
+            if sub_off + 2 > len(data):
+                continue
+            fmt = struct.unpack_from(">H", data, sub_off)[0]
+            if fmt == 12 and sub_off + 16 <= len(data):
+                n_groups = struct.unpack_from(">I", data, sub_off + 12)[0]
+                cps: set[int] = set()
+                for grp in range(n_groups):
+                    g_off = sub_off + 16 + 12 * grp
+                    if g_off + 12 > len(data):
+                        break
+                    start, end, start_gid = struct.unpack_from(">III", data, g_off)
+                    if end < start or start > 0x10FFFF:
+                        continue
+                    clamped_end = min(end, 0x10FFFF)
+                    first_cp = start + 1 if start_gid == 0 else start
+                    if first_cp <= clamped_end:
+                        cps.update(range(first_cp, clamped_end + 1))
+                return frozenset(cps)
+            if fmt == 4 and sub_off + 14 <= len(data):
+                seg_x2 = struct.unpack_from(">H", data, sub_off + 6)[0]
+                seg_count = seg_x2 // 2
+                end_codes = sub_off + 14
+                start_codes = end_codes + seg_x2 + 2
+                id_deltas = start_codes + seg_x2
+                id_ranges = id_deltas + seg_x2
+                if id_ranges + seg_x2 > len(data):
+                    continue
+                cps = set()
+                for seg in range(seg_count):
+                    ec = struct.unpack_from(">H", data, end_codes + 2 * seg)[0]
+                    sc = struct.unpack_from(">H", data, start_codes + 2 * seg)[0]
+                    delta = struct.unpack_from(">h", data, id_deltas + 2 * seg)[0]
+                    ro = struct.unpack_from(">H", data, id_ranges + 2 * seg)[0]
+                    if sc == 0xFFFF and ec == 0xFFFF:
+                        continue
+                    if ro == 0:
+                        for cp in range(sc, ec + 1):
+                            if ((cp + delta) & 0xFFFF) != 0:
+                                cps.add(cp)
+                    else:
+                        for cp in range(sc, ec + 1):
+                            addr = id_ranges + 2 * seg + ro + 2 * (cp - sc)
+                            if addr + 2 > len(data):
+                                break
+                            gid = struct.unpack_from(">H", data, addr)[0]
+                            if gid != 0 and ((gid + delta) & 0xFFFF) != 0:
+                                cps.add(cp)
+                return frozenset(cps)
+    except (struct.error, ValueError):
+        return frozenset()
+    return frozenset()
+
+
+def _pil_probe_has_glyph(font_spec: FontSpec, char: str) -> bool:
+    """Fallback glyph probe using Pillow `.notdef` comparison when SFNT cmap is unavailable."""
+    if not PIL_AVAILABLE:
+        return False
+    try:
+        pil_font = ImageFont.truetype(str(font_spec.path), 40, index=font_spec.index)
+        bbox = pil_font.getbbox(char)
+        if bbox is None:
+            return False
+        mask_char = bytes(pil_font.getmask(char))
+        mask_todef = bytes(pil_font.getmask("\u0378"))
+        return bool(mask_char) and mask_char != mask_todef
+    except OSError:
+        return False
+
+
+def font_has_glyph(font_spec: FontSpec, char: str) -> bool:
+    """Return True if `font_spec` contains a non-.notdef glyph for `char`."""
+    if not char or char.isspace():
+        return True
+    cps = _load_font_cmap_codepoints(font_spec.path.resolve(), font_spec.index)
+    if cps:
+        return ord(char) in cps
+    return _pil_probe_has_glyph(font_spec, char)
+
+
+def resolve_symbol_fallback_fonts(primary_font: Optional[Path] = None) -> list[FontSpec]:
+    """Return ordered monochrome outline fallback fonts (excluding color emoji fonts)."""
+    primary_resolved = primary_font.resolve() if primary_font is not None else None
+    candidates: list[tuple[Path, int, bool]] = []
+    if sys.platform.startswith("win"):
+        win_fonts = Path("C:/Windows/Fonts")
+        candidates.extend([
+            (win_fonts / "meiryob.ttc", 0, False),
+            (win_fonts / "YuGothB.ttc", 0, False),
+            (win_fonts / "seguisym.ttf", 0, True),
+            (win_fonts / "arialbd.ttf", 0, False),
+            (win_fonts / "ARIALBD.TTF", 0, False),
+            (win_fonts / "msgothic.ttc", 0, False),
+        ])
+    elif sys.platform == "darwin":
+        candidates.extend([
+            (Path("/System/Library/Fonts/Hiragino Sans GB.ttc"), 0, False),
+            (Path("/Library/Fonts/Arial Unicode.ttf"), 0, False),
+            (Path("/System/Library/Fonts/Supplemental/Apple Symbols.ttf"), 0, True),
+        ])
+    candidates.extend([
+        (Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"), 0, False),
+        (Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"), 0, False),
+        (Path("/usr/share/fonts/truetype/noto/NotoSansSymbols-Bold.ttf"), 0, False),
+        (Path("/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf"), 0, True),
+        (Path("/usr/share/fonts/truetype/freefont/FreeSansBold.ttf"), 0, False),
+        (Path("/usr/share/fonts/truetype/freefont/FreeSerifBold.ttf"), 0, False),
+        (Path("/usr/share/fonts/truetype/ancient-scripts/Symbola.ttf"), 0, True),
+    ])
+
+    resolved: list[FontSpec] = []
+    seen: set[tuple[Path, int]] = set()
+    for path, index, syn_bold in candidates:
+        if not path.is_file():
+            continue
+        norm = path.resolve()
+        if primary_resolved is not None and norm == primary_resolved and index == 0:
+            continue
+        if (norm, index) not in seen:
+            seen.add((norm, index))
+            resolved.append(FontSpec(norm, index=index, synthetic_bold=syn_bold))
+
+    linux_fonts = Path("/usr/share/fonts")
+    if linux_fonts.is_dir():
+        for name, syn_bold in (
+            ("DejaVuSans-Bold.ttf", False),
+            ("DejaVuSerif-Bold.ttf", False),
+            ("NotoSansSymbols-Bold.ttf", False),
+            ("NotoSansSymbols2-Regular.ttf", True),
+            ("FreeSansBold.ttf", False),
+            ("Symbola.ttf", True),
+        ):
+            for found in sorted(linux_fonts.rglob(name)):
+                if not found.is_file():
+                    continue
+                norm = found.resolve()
+                if primary_resolved is not None and norm == primary_resolved:
+                    continue
+                if (norm, 0) not in seen:
+                    seen.add((norm, 0))
+                    resolved.append(FontSpec(norm, index=0, synthetic_bold=syn_bold))
+                    break
+
+    return resolved
+
+
+def _is_visible_glyph_char(char: str) -> bool:
+    if not char or char.isspace():
+        return False
+    return unicodedata.category(char) != "Cc"
+
+
+def find_missing_glyphs(
+    text: str,
+    primary_font: Path,
+    fallback_fonts: Optional[Sequence[FontSpec]] = None,
+) -> list[str]:
+    """Return ordered unique printable characters lacking coverage in primary + fallbacks."""
+    primary_spec = FontSpec(primary_font)
+    chain = (
+        resolve_symbol_fallback_fonts(primary_font)
+        if fallback_fonts is None
+        else list(fallback_fonts)
+    )
+    missing: list[str] = []
+    seen: set[str] = set()
+    for ch in text or "":
+        if not _is_visible_glyph_char(ch) or ch in seen:
+            continue
+        if font_has_glyph(primary_spec, ch) or any(font_has_glyph(fb, ch) for fb in chain):
+            continue
+        seen.add(ch)
+        missing.append(ch)
+    return missing
+
+
+def _solve_fallback_font_size(
+    probe_draw: Any,
+    spec: FontSpec,
+    target_cap_h: float,
+    default_size: int,
+) -> int:
+    try:
+        probe = ImageFont.truetype(str(spec.path), 100, index=spec.index)
+        b_cap = probe_draw.textbbox((0, 0), "H", font=probe, stroke_width=0, anchor="ls")
+        cap_h = b_cap[3] - b_cap[1]
+        if cap_h >= 25:
+            return max(8, int(round(target_cap_h / (cap_h / 100.0))))
+    except OSError:
+        pass
+    return default_size
+
+
+def render_text_mask_with_fallback(
+    text: str,
+    primary_font: Path,
+    size_2x: int,
+    *,
+    fallback_fonts: Optional[Sequence[FontSpec]] = None,
+) -> tuple[Any, list[str], list[str], list[str]]:
+    """Render a monochrome 2x text mask with per-glyph monochrome fallback and optical centering.
+
+    Contract:
+    - `fallback_fonts is None`: auto-resolves OS monochrome symbol fallback chain.
+    - `fallback_fonts == ()`: disables fallback explicitly so missing glyphs are reported cleanly.
+    """
+    if not PIL_AVAILABLE:
+        raise RuntimeError("Pillow is required for glyph rendering.")
+    primary_spec = FontSpec(primary_font)
+    chain = (
+        resolve_symbol_fallback_fonts(primary_font)
+        if fallback_fonts is None
+        else list(fallback_fonts)
+    )
+
+    # Segment text into runs of (kind, text_or_char, FontSpec), keeping primary fast-path intact.
+    items: list[tuple[str, str, FontSpec]] = []
+    fallback_fonts_used: list[str] = []
+    fallback_glyphs_used: list[str] = []
+    missing_glyphs: list[str] = []
+    seen_fb_fonts: set[str] = set()
+    seen_fb_glyphs: set[str] = set()
+    seen_missing: set[str] = set()
+
+    for ch in text or "":
+        if not _is_visible_glyph_char(ch):
+            if items and items[-1][0] == "text":
+                kind, prev_txt, prev_spec = items[-1]
+                items[-1] = (kind, prev_txt + ch, prev_spec)
+            else:
+                items.append(("text", ch, primary_spec))
+            continue
+
+        if font_has_glyph(primary_spec, ch):
+            chosen = primary_spec
+            is_fb = False
+        else:
+            chosen_fb = next((fb for fb in chain if font_has_glyph(fb, ch)), None)
+            if chosen_fb is not None:
+                chosen = chosen_fb
+                is_fb = True
+                if chosen.label not in seen_fb_fonts:
+                    seen_fb_fonts.add(chosen.label)
+                    fallback_fonts_used.append(chosen.label)
+                if ch not in seen_fb_glyphs:
+                    seen_fb_glyphs.add(ch)
+                    fallback_glyphs_used.append(ch)
+            else:
+                chosen = primary_spec
+                is_fb = False
+                if ch not in seen_missing:
+                    seen_missing.add(ch)
+                    missing_glyphs.append(ch)
+
+        if is_fb and ch in ORNAMENTAL_FALLBACK_SYMBOLS:
+            items.append(("ornamental", ch, chosen))
+        elif items and items[-1][0] == "text" and items[-1][2] == chosen:
+            kind, prev_txt, prev_spec = items[-1]
+            items[-1] = (kind, prev_txt + ch, prev_spec)
+        else:
+            items.append(("text", ch, chosen))
+
+    # Single-run primary fast path: bit-exact compatibility with legacy single-call rendering.
+    if not fallback_glyphs_used:
+        font = ImageFont.truetype(str(primary_font), size_2x)
+        left, top, right, bottom = font.getbbox(text) or (0, 0, 0, 0)
+        mask = Image.new("L", (max(1, right - left + 16), max(1, bottom - top + 16)), 0)
+        ImageDraw.Draw(mask).text((8 - left, 8 - top), text, font=font, fill=255)
+        return mask, fallback_fonts_used, fallback_glyphs_used, missing_glyphs
+
+    probe_img = Image.new("L", (4, 4), 0)
+    probe_draw = ImageDraw.Draw(probe_img)
+    pil_primary = ImageFont.truetype(str(primary_font), size_2x)
+    b_cap = probe_draw.textbbox((0, 0), "H", font=pil_primary, stroke_width=0, anchor="ls")
+    primary_cap_h = max(8, b_cap[3] - b_cap[1])
+    ornamental_target_h = max(4, round(primary_cap_h * 0.80))
+    ornamental_pad = max(2, round(size_2x * 0.04))
+
+    font_cache: dict[tuple[FontSpec, int], Any] = {(primary_spec, size_2x): pil_primary}
+
+    def _get_pil(spec: FontSpec, sz: int) -> Any:
+        key = (spec, sz)
+        if key not in font_cache:
+            font_cache[key] = ImageFont.truetype(str(spec.path), sz, index=spec.index)
+        return font_cache[key]
+
+    positioned: list[dict[str, Any]] = []
+    cursor_x = 0.0
+    min_x = 0.0
+    max_x = 0.0
+    min_y = 0.0
+    max_y = 0.0
+    has_bounds = False
+
+    def _expand_bounds(x0: float, y0: float, x1: float, y1: float) -> None:
+        nonlocal min_x, max_x, min_y, max_y, has_bounds
+        if not has_bounds:
+            min_x, min_y, max_x, max_y = x0, y0, x1, y1
+            has_bounds = True
+        else:
+            min_x = min(min_x, x0)
+            min_y = min(min_y, y0)
+            max_x = max(max_x, x1)
+            max_y = max(max_y, y1)
+
+    for idx, (kind, content, spec) in enumerate(items):
+        if kind == "text":
+            if spec == primary_spec:
+                sz = size_2x
+                stroke_w = 0
+            else:
+                sz = _solve_fallback_font_size(probe_draw, spec, primary_cap_h, size_2x)
+                stroke_w = max(1, round(sz * 0.025)) if spec.synthetic_bold else 0
+            pil_f = _get_pil(spec, sz)
+            adv = float(probe_draw.textlength(content, font=pil_f))
+            bbox = probe_draw.textbbox((0, 0), content, font=pil_f, stroke_width=stroke_w, anchor="ls")
+            if bbox[2] > bbox[0] and bbox[3] > bbox[1]:
+                _expand_bounds(cursor_x + bbox[0], bbox[1], cursor_x + bbox[2], bbox[3])
+            positioned.append({
+                "kind": "text",
+                "text": content,
+                "pil_font": pil_f,
+                "stroke_w": stroke_w,
+                "x": cursor_x,
+            })
+            cursor_x += adv
+            continue
+
+        # Ornamental symbol: tight ink crop + proportional scale to ~0.80 * primary_cap_h + center at mid cap-height.
+        render_sz = max(24, size_2x * 2)
+        pil_f = _get_pil(spec, render_sz)
+        stroke_w = max(1, round(render_sz * 0.025)) if spec.synthetic_bold else 0
+        raw_box = probe_draw.textbbox((0, 0), content, font=pil_f, stroke_width=stroke_w, anchor="ls")
+        tmp_w = max(8, raw_box[2] - raw_box[0] + 16)
+        tmp_h = max(8, raw_box[3] - raw_box[1] + 16)
+        tmp = Image.new("L", (tmp_w, tmp_h), 0)
+        ImageDraw.Draw(tmp).text(
+            (8 - raw_box[0], 8 - raw_box[1]),
+            content,
+            font=pil_f,
+            fill=255,
+            stroke_width=stroke_w,
+            stroke_fill=255 if stroke_w else None,
+            anchor="ls",
+        )
+        crop_box = tmp.getbbox()
+        if crop_box is None:
+            continue
+        cropped = tmp.crop(crop_box)
+        scale_factor = ornamental_target_h / max(1, cropped.height)
+        target_w = max(1, round(cropped.width * scale_factor))
+        glyph_img = cropped.resize((target_w, ornamental_target_h), Image.Resampling.LANCZOS)
+
+        prev_ends_space = idx > 0 and items[idx - 1][1][-1:].isspace()
+        next_starts_space = idx + 1 < len(items) and items[idx + 1][1][:1].isspace()
+        pad_left = 0 if prev_ends_space else ornamental_pad
+        pad_right = 0 if next_starts_space else ornamental_pad
+
+        gx = cursor_x + pad_left
+        gy = (-primary_cap_h * 0.50) - (glyph_img.height / 2.0)
+        _expand_bounds(gx, gy, gx + glyph_img.width, gy + glyph_img.height)
+        positioned.append({
+            "kind": "glyph",
+            "image": glyph_img,
+            "x": gx,
+            "y": gy,
+        })
+        cursor_x = gx + glyph_img.width + pad_right
+
+    if not has_bounds:
+        return Image.new("L", (16, 16), 0), fallback_fonts_used, fallback_glyphs_used, missing_glyphs
+
+    canvas_w = max(1, int(round(max_x - min_x)) + 16)
+    canvas_h = max(1, int(round(max_y - min_y)) + 16)
+    origin_x = 8.0 - min_x
+    baseline_y = 8.0 - min_y
+    mask = Image.new("L", (canvas_w, canvas_h), 0)
+    draw = ImageDraw.Draw(mask)
+
+    for entry in positioned:
+        if entry["kind"] == "text":
+            stroke_w = entry["stroke_w"]
+            draw.text(
+                (origin_x + entry["x"], baseline_y),
+                entry["text"],
+                font=entry["pil_font"],
+                fill=255,
+                stroke_width=stroke_w,
+                stroke_fill=255 if stroke_w else None,
+                anchor="ls",
+            )
+        else:
+            glyph_img = entry["image"]
+            px = int(round(origin_x + entry["x"]))
+            py = int(round(baseline_y + entry["y"]))
+            patch = Image.new("L", (canvas_w, canvas_h), 0)
+            patch.paste(glyph_img, (px, py))
+            mask = ImageChops.lighter(mask, patch)
+
+    return mask, fallback_fonts_used, fallback_glyphs_used, missing_glyphs
 
 
 def _apply_edge_feather(alpha_img: Any, margin_px: int = 4, ramp_px: int = 10) -> Any:

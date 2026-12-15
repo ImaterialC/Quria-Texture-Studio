@@ -76,6 +76,10 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
         config.sources.serif_overrides = str(args.serif_overrides)
     if getattr(args, "font", None):
         config.sources.font_path = str(args.font)
+    if getattr(args, "serif_font", None):
+        config.sources.serif_font_path = str(args.serif_font)
+    if getattr(args, "qc_samples", None):
+        config.sources.serif_qc_samples = str(args.qc_samples)
     if getattr(args, "active_en_dir", None):
         config.outputs.active_en_dir = str(args.active_en_dir)
     if getattr(args, "work_dir", None):
@@ -106,6 +110,33 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
     return config
 
 
+def _configure_safe_stdio() -> None:
+    """Ensure stdout/stderr never crash on non-UTF-8 Windows codepages (e.g., cp932)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(errors="replace")
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
+def _safe_print(
+    *values: object,
+    file: Optional[object] = None,
+    sep: str = " ",
+    end: str = "\n",
+) -> None:
+    target = sys.stdout if file is None else file
+    text = sep.join(str(v) for v in values)
+    try:
+        print(text, file=target, end=end)
+    except UnicodeEncodeError:
+        encoding = getattr(target, "encoding", None) or "ascii"
+        sanitized = text.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        print(sanitized, file=target, end=end)
+
+
 def build_cli_command(
     config: QuriaConfig,
     *,
@@ -114,6 +145,11 @@ def build_cli_command(
     recolor: bool = False,
     render_drafts: Optional[bool] = None,
     embed_images: Optional[bool] = None,
+    qc_ids: str = "",
+    qc_samples: Optional[str] = None,
+    include_builtin_samples: bool = True,
+    include_unpaired: bool = False,
+    contact_sheets: bool = True,
 ) -> str:
     """Build an equivalent reproducible `quria` CLI command string (shared with GUI)."""
     parts = ["quria", subcommand]
@@ -139,6 +175,11 @@ def build_cli_command(
         if work_val:
             parts.extend(["--work-dir", work_val])
 
+    if is_serif and config.sources.serif_font_path:
+        parts.extend(["--serif-font", config.sources.serif_font_path])
+    elif config.config_path is None and config.sources.font_path:
+        parts.extend(["--font", config.sources.font_path])
+
     if config.sources.global_datamine_root:
         parts.extend(["--global-datamine-root", config.sources.global_datamine_root])
     if subcommand == "run":
@@ -163,6 +204,26 @@ def build_cli_command(
     elif subcommand == "promote":
         if apply_stage:
             parts.append("--apply")
+    elif subcommand == "qc":
+        cleaned_ids = (qc_ids or "").strip()
+        if cleaned_ids:
+            parts.extend(["--ids", cleaned_ids])
+        if is_serif:
+            samples_val = (qc_samples or config.sources.serif_qc_samples or "").strip()
+            if samples_val:
+                parts.extend(["--qc-samples", samples_val])
+            if not include_builtin_samples:
+                parts.append("--no-builtin-samples")
+            if include_unpaired:
+                parts.append("--include-unpaired")
+            if not contact_sheets:
+                parts.append("--no-contact-sheets")
+            effective_embed = False if embed_images is None else bool(embed_images)
+            parts.append("--embed-images" if effective_embed else "--no-embed-images")
+        else:
+            effective_embed = True if embed_images is None else bool(embed_images)
+            if not effective_embed:
+                parts.append("--no-embed-images")
 
     return " ".join(shlex.quote(p) for p in parts)
 
@@ -184,6 +245,7 @@ def _add_common_source_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--serif-overrides", type=str, default=None, help="Override serif_overrides.json path.")
     parser.add_argument("--char-text-dir", type=str, default=None, help="Override Text/Character/ directory path for Serif JP->EN lookup.")
     parser.add_argument("--font", type=str, default=None, help="Override TrueType/OpenType font path for draft rendering.")
+    parser.add_argument("--serif-font", type=str, default=None, help="Override TrueType/OpenType font path specifically for Serif rendering.")
     parser.add_argument("--global-subdir", type=str, default=None, help="Override Global subdir name (default: Global).")
     parser.add_argument("--recolor-subdir", type=str, default=None, help="Override Re_Color subdir name (default: Re_Color).")
     parser.add_argument("--reimage-subdir", type=str, default=None, help="Override Re_Image subdir name (default: Re_Image).")
@@ -257,15 +319,51 @@ def build_parser() -> argparse.ArgumentParser:
     promo_p.add_argument("--no-fan-out", action="store_true", help="Do not clone promoted masters to matching alts.")
     promo_p.add_argument("--move", action="store_true", help="Move approved files out of staging instead of copying.")
 
-    # qc: explicitly render existing official assets for same-ID visual tempering
+    # qc: explicitly render existing official assets or synthetic probes for visual calibration
     qc_p = sub.add_parser(
-        "qc", help="Generate independent official-vs-Quria Name/VA candidates and portable QC HTML."
+        "qc", help="Generate independent official-vs-Quria Name/VA or Serif QC comparisons and HTML."
     )
     _add_common_source_flags(qc_p)
-    qc_p.add_argument("--ids", type=str, default="", help="Optional comma-separated texture IDs (blank = all).")
     qc_p.add_argument(
-        "--no-embed-images", action="store_true",
-        help="Use relative PNG paths in QC HTML instead of portable Base64 images.",
+        "--ids",
+        type=str,
+        default="",
+        help="Optional comma-separated IDs (Name: texture IDs; Serif: unit IDs, variant keys, or sample IDs).",
+    )
+    qc_p.add_argument(
+        "--qc-samples",
+        type=Path,
+        default=None,
+        help="Optional CSV/TSV/JSON Serif QC sample & reference-pairing file.",
+    )
+    qc_p.add_argument(
+        "--no-builtin-samples",
+        action="store_true",
+        help="Disable built-in curated Serif QC calibration probes.",
+    )
+    qc_p.add_argument(
+        "--include-unpaired",
+        action="store_true",
+        help="Include unpaired official Serif PNGs as UNMAPPED_TEXT rows in QC.",
+    )
+    qc_p.add_argument(
+        "--no-contact-sheets",
+        action="store_true",
+        help="Skip generating 1:1 stacked checkerboard PNG contact sheets for Serif QC.",
+    )
+    qc_embed = qc_p.add_mutually_exclusive_group()
+    qc_embed.add_argument(
+        "--embed-images",
+        dest="embed_images",
+        action="store_true",
+        default=None,
+        help="Embed Base64 PNGs inside QC HTML (default ON for Name QC, OFF for Serif QC).",
+    )
+    qc_embed.add_argument(
+        "--no-embed-images",
+        dest="embed_images",
+        action="store_false",
+        help="Use relative PNG paths in QC HTML instead of Base64 images.",
     )
 
     # gui
@@ -276,6 +374,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    _configure_safe_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -287,10 +386,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                 force=args.force,
             )
         except FileExistsError as err:
-            print(f"[quria] {err}", file=sys.stderr)
+            _safe_print(f"[quria] {err}", file=sys.stderr)
             return 2
-        print(f"[quria] Created config template : {cfg_path}")
-        print(f"[quria] Created name overrides  : {ovr_path}")
+        _safe_print(f"[quria] Created config template : {cfg_path}")
+        _safe_print(f"[quria] Created name overrides  : {ovr_path}")
         return 0
 
     if args.command == "gui":
@@ -303,43 +402,81 @@ def main(argv: Optional[list[str]] = None) -> int:
         config = _load_and_override_config(args)
         module = registry.get(config.active_module)
     except Exception as err:
-        print(f"[quria] Configuration error: {err}", file=sys.stderr)
+        _safe_print(f"[quria] Configuration error: {err}", file=sys.stderr)
         return 2
 
     allow_network = not getattr(args, "offline", False)
 
     if args.command == "qc":
-        if module.module_id != "name":
-            print("[quria] QC is currently available for the Name module only.", file=sys.stderr)
-            return 2
-        try:
-            from quria.modules.name.qc import build_name_qc
+        if module.module_id == "name":
+            try:
+                from quria.modules.name.qc import build_name_qc
 
-            raw_ids = (args.ids or "").strip()
-            ids = {int(part.strip()) for part in raw_ids.split(",")} if raw_ids else None
-            if ids is not None and (not ids or any(item <= 0 for item in ids)):
-                raise ValueError("--ids must contain positive numeric texture IDs")
-            res = build_name_qc(
-                config,
-                module._resolve_inputs(config, allow_network=allow_network, require_jp=False),
-                texture_ids=ids,
-                embed_images=not args.no_embed_images,
+                raw_ids = (args.ids or "").strip()
+                ids = {int(part.strip()) for part in raw_ids.split(",")} if raw_ids else None
+                if ids is not None and (not ids or any(item <= 0 for item in ids)):
+                    raise ValueError("--ids must contain positive numeric texture IDs")
+                effective_embed = True if args.embed_images is None else bool(args.embed_images)
+                res = build_name_qc(
+                    config,
+                    module._resolve_inputs(config, allow_network=allow_network, require_jp=False),
+                    texture_ids=ids,
+                    embed_images=effective_embed,
+                )
+            except (ValueError, FileNotFoundError, RuntimeError) as err:
+                _safe_print(f"[quria] Name QC failed: {err}", file=sys.stderr)
+                return 2
+            _safe_print(f"[quria] Name QC: {res['rendered']}/{res['total']} candidates rendered")
+            _safe_print(f"[quria] QC HTML: {res['gallery']}")
+            _safe_print(f"[quria] QC manifest: {res['manifest']}")
+            _safe_print("[quria] Active official assets unchanged; choices are proposals only.")
+            return 0
+
+        if module.module_id == "serif":
+            try:
+                from quria.modules.serif.qc import build_serif_qc, parse_serif_qc_filters
+
+                tokens = parse_serif_qc_filters(args.ids)
+                effective_embed = False if args.embed_images is None else bool(args.embed_images)
+                res = build_serif_qc(
+                    config,
+                    module._resolve_inputs(
+                        config,
+                        allow_network=allow_network,
+                        require_jp=False,
+                        require_db=False,
+                    ),
+                    qc_ids=tokens or None,
+                    qc_samples_path=args.qc_samples,
+                    include_builtin_samples=not args.no_builtin_samples,
+                    include_unpaired=args.include_unpaired,
+                    generate_contact_sheets=not args.no_contact_sheets,
+                    embed_images=effective_embed,
+                )
+            except (ValueError, FileNotFoundError, RuntimeError) as err:
+                _safe_print(f"[quria] Serif QC failed: {err}", file=sys.stderr)
+                return 2
+            _safe_print(f"[quria] Serif QC: {res['rendered']}/{res['total']} candidates rendered")
+            _safe_print(f"[quria] Missing-glyph items : {res['missing_glyph_items']}")
+            _safe_print(f"[quria] QC HTML             : {res['gallery']}")
+            _safe_print(f"[quria] QC manifest         : {res['manifest']}")
+            _safe_print(f"[quria] Contact sheets ({len(res['sheets'])}) : {res['sheets_dir']}")
+            _safe_print(
+                f"[quria] Unpaired template   : {res['template']} "
+                f"({res['unpaired_official_count']} unpaired official PNGs)"
             )
-        except (ValueError, FileNotFoundError, RuntimeError) as err:
-            print(f"[quria] Name QC failed: {err}", file=sys.stderr)
-            return 2
-        print(f"[quria] Name QC: {res['rendered']}/{res['total']} candidates rendered")
-        print(f"[quria] QC HTML: {res['gallery']}")
-        print(f"[quria] QC manifest: {res['manifest']}")
-        print("[quria] Active official assets unchanged; choices are proposals only.")
-        return 0
+            _safe_print("[quria] Active official assets unchanged; choices are proposals only.")
+            return 0
+
+        _safe_print(f"[quria] QC is not available for module '{module.module_id}'.", file=sys.stderr)
+        return 2
 
     if args.command == "run":
         report = module.preflight(config)
         if not report.ok:
-            print(f"[quria] Preflight check failed for module '{module.module_id}':", file=sys.stderr)
+            _safe_print(f"[quria] Preflight check failed for module '{module.module_id}':", file=sys.stderr)
             for line in report.summary_lines():
-                print(f"  {line}", file=sys.stderr)
+                _safe_print(f"  {line}", file=sys.stderr)
             return 2
 
         if args.no_render_drafts:
@@ -359,16 +496,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                 allow_network=allow_network,
             )
         except NotImplementedError as err:
-            print(f"[quria] {err}", file=sys.stderr)
+            _safe_print(f"[quria] {err}", file=sys.stderr)
             return 3
 
         counts = Counter(d.bucket for d in res.decisions)
         mode = "SERIF-RUN" if module.module_id == "serif" else ("STAGE-EXACT" if args.apply else "DRY-RUN")
-        print(f"[quria] {APP_BRANDING} — {module.display_name} ({mode})")
-        print(f"  - DB Schema Detected   : {res.schema_kind}")
-        print(f"  - Total JP Textures    : {len(res.decisions)}")
+        _safe_print(f"[quria] {APP_BRANDING} -- {module.display_name} ({mode})")
+        _safe_print(f"  - DB Schema Detected   : {res.schema_kind}")
+        _safe_print(f"  - Total JP Textures    : {len(res.decisions)}")
         if len(res.decisions) == 0 and res.calibration_summary:
-            print(f"  ! {res.calibration_summary}")
+            _safe_print(f"  ! {res.calibration_summary}")
         buckets_to_show = (
             (BUCKET_EXISTING, BUCKET_EXACT_MATCH, BUCKET_MISSING_MASTER, BUCKET_UNMAPPED_TEXT, BUCKET_SPECIAL_STYLE)
             if module.module_id == "serif"
@@ -381,23 +518,23 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
         )
         for bucket in buckets_to_show:
-            print(f"  - {bucket:22s}: {counts[bucket]}")
+            _safe_print(f"  - {bucket:22s}: {counts[bucket]}")
         if module.module_id == "serif":
-            print(f"  - Dimension Audit      : {res.reports['dimension_audit']}")
-            print(f"  - {res.calibration_summary}")
+            _safe_print(f"  - Dimension Audit      : {res.reports['dimension_audit']}")
+            _safe_print(f"  - {res.calibration_summary}")
         if res.unmapped_count > 0:
             if module.module_id == "serif":
-                print(
-                    f"  ! WARNING: {res.unmapped_count} unmapped Serif line(s) detected — "
+                _safe_print(
+                    f"  ! WARNING: {res.unmapped_count} unmapped Serif line(s) detected -- "
                     f"fill {res.reports.get('unmapped_serifs')} or serif_overrides.json"
                 )
             else:
-                print(
-                    f"  ! WARNING: {res.unmapped_count} unmapped JP character name(s) detected — "
+                _safe_print(
+                    f"  ! WARNING: {res.unmapped_count} unmapped JP character name(s) detected -- "
                     f"see {res.reports.get('unmapped_names')}"
                 )
-        print(f"  - Coverage Report      : {res.reports['coverage_report']}")
-        print(f"  - Visual Gallery       : {res.reports['gallery']}")
+        _safe_print(f"  - Coverage Report      : {res.reports['coverage_report']}")
+        _safe_print(f"  - Visual Gallery       : {res.reports['gallery']}")
         return 0
 
     if args.command == "preview":
@@ -409,12 +546,12 @@ def main(argv: Optional[list[str]] = None) -> int:
                 allow_network=allow_network,
             )
         except NotImplementedError as err:
-            print(f"[quria] {err}", file=sys.stderr)
+            _safe_print(f"[quria] {err}", file=sys.stderr)
             return 3
         mode = "Base64 self-contained" if res["embed_images"] else f"Relative links ({res['jp_ref_copied']} jp_ref)"
         total_sheets = sum(len(v) for v in res.get("sheets", {}).values())
-        print(f"[quria] Built gallery ({mode}): {res['gallery']}")
-        print(f"[quria] Generated {total_sheets} PNG contact sheet(s).")
+        _safe_print(f"[quria] Built gallery ({mode}): {res['gallery']}")
+        _safe_print(f"[quria] Generated {total_sheets} PNG contact sheet(s).")
         return 0
 
     if args.command == "validate":
@@ -425,16 +562,16 @@ def main(argv: Optional[list[str]] = None) -> int:
                 allow_network=allow_network,
             )
         except NotImplementedError as err:
-            print(f"[quria] {err}", file=sys.stderr)
+            _safe_print(f"[quria] {err}", file=sys.stderr)
             return 3
-        print("[quria] QA validation passed:")
-        print(f"  - Unique active filenames : {summary.unique_active_filenames}")
-        print(f"  - VA-parity pairs checked : {summary.va_parity_checked}")
-        print(f"  - Staged exact clones     : {summary.staged_exact_count} ({summary.staged_exact_padded} padded)")
-        print(f"  - Staged recolors         : {summary.staged_recolor_count} ({summary.staged_recolor_padded} padded)")
-        print(f"  - Missing-master copies   : {summary.missing_master_count}")
-        print(f"  - Draft-rendered PNGs     : {summary.draft_rendered_count}")
-        print(f"  - Unmapped JP guardrail   : {summary.unmapped_jp_count}")
+        _safe_print("[quria] QA validation passed:")
+        _safe_print(f"  - Unique active filenames : {summary.unique_active_filenames}")
+        _safe_print(f"  - VA-parity pairs checked : {summary.va_parity_checked}")
+        _safe_print(f"  - Staged exact clones     : {summary.staged_exact_count} ({summary.staged_exact_padded} padded)")
+        _safe_print(f"  - Staged recolors         : {summary.staged_recolor_count} ({summary.staged_recolor_padded} padded)")
+        _safe_print(f"  - Missing-master copies   : {summary.missing_master_count}")
+        _safe_print(f"  - Draft-rendered PNGs     : {summary.draft_rendered_count}")
+        _safe_print(f"  - Unmapped JP guardrail   : {summary.unmapped_jp_count}")
         return 0
 
     if args.command == "promote":
@@ -450,15 +587,15 @@ def main(argv: Optional[list[str]] = None) -> int:
                 allow_network=allow_network,
             )
         except NotImplementedError as err:
-            print(f"[quria] {err}", file=sys.stderr)
+            _safe_print(f"[quria] {err}", file=sys.stderr)
             return 3
         mode = "APPLY" if args.apply else "DRY-RUN"
-        print(f"[quria] Promote ({mode}):")
-        print(f"  - Global/ (add-only)   : {len(res.promoted_global)}")
-        print(f"  - Re_Color/            : {len(res.promoted_recolor)}")
-        print(f"  - Re_Image/            : {len(res.promoted_reimage)}")
-        print(f"  - Alt fan-out          : {len(res.fanned_out)}")
-        print(f"  - Skipped              : {len(res.skipped)}")
+        _safe_print(f"[quria] Promote ({mode}):")
+        _safe_print(f"  - Global/ (add-only)   : {len(res.promoted_global)}")
+        _safe_print(f"  - Re_Color/            : {len(res.promoted_recolor)}")
+        _safe_print(f"  - Re_Image/            : {len(res.promoted_reimage)}")
+        _safe_print(f"  - Alt fan-out          : {len(res.fanned_out)}")
+        _safe_print(f"  - Skipped              : {len(res.skipped)}")
         return 0
 
     return 1
