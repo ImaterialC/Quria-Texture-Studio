@@ -143,6 +143,11 @@ def render_gallery_html(
     counts = Counter(str(item.get("bucket", "")) for item in items)
     padded_total = sum(1 for item in items if is_truthy(item.get("padded")))
     draft_total = sum(1 for item in items if is_truthy(item.get("draft_rendered")))
+    existing_total = sum(
+        1
+        for item in items
+        if str(item.get("bucket", "")) == "EXISTING" or bool(str(item.get("active_en_path") or "").strip())
+    )
     unmapped_total = sum(
         1
         for item in items
@@ -178,6 +183,7 @@ def render_gallery_html(
         padded = is_truthy(item.get("padded"))
         pad_offset = str(item.get("padding_offset", ""))
         draft_rendered = is_truthy(item.get("draft_rendered"))
+        has_existing = bucket == "EXISTING" or bool(str(item.get("active_en_path") or "").strip())
         reason = str(item.get("reason", ""))
         resize_scale = float(item.get("resize_scale") or 1.0)
         height_ratio = float(item.get("height_ratio") or 1.0)
@@ -273,71 +279,138 @@ def render_gallery_html(
             if limit_exceeded:
                 variant_pill += ' <span class="badge OVER_LIMIT_PROPOSAL">OVER_LIMIT_PROPOSAL</span>'
 
-            output_exists = bool(out_path and out_path.is_file())
-            ref_candidates = [src_en_path]
-            for field in ("reference_path", "active_en_path"):
-                raw = item.get(field)
-                if raw:
-                    ref_candidates.append(Path(raw))
-            reference_path = next(
-                (
-                    candidate for candidate in ref_candidates
-                    if candidate is not None and candidate.is_file()
-                    and (not output_exists or candidate.resolve() != out_path.resolve())
-                ),
-                None,
-            )
+            def _image_src(path: Optional[Path]) -> str:
+                if path is None or not path.is_file():
+                    return ""
+                return encode_png_data_uri(path) if embed_images else _rel_url(path, reports_dir)
 
-            reference_html = ""
-            if reference_path is not None:
-                reference_src = (
-                    encode_png_data_uri(reference_path)
-                    if embed_images else _rel_url(reference_path, reports_dir)
+            def _serif_figure(actions_html: str, caption_text: str, path: Optional[Path], alt: str) -> str:
+                src = _image_src(path)
+                if not src:
+                    return ""
+                return (
+                    f'<figure><figcaption>{actions_html}<span>{caption_text}</span></figcaption>'
+                    f'<div class="checker serif-checker"><img loading="lazy" src="{html.escape(src)}" alt="{html.escape(alt)}"></div></figure>'
                 )
-                if reference_src:
-                    reference_label = html.escape(str(item.get("en_source_label") or "EN Reference"))
-                    reference_dims = html.escape(str(item.get("en_dimensions") or "—"))
-                    reference_actions = caption_actions(
-                        item.get("source_en_local_path") or src_en_path,
-                        item.get("source_en_repo_url"),
-                    )
-                    reference_html = (
-                        f'<figure><figcaption>{reference_actions}<span>EN Reference — {reference_label} ({reference_dims})</span></figcaption>'
-                        f'<div class="checker serif-checker"><img loading="lazy" src="{html.escape(reference_src)}" alt="EN reference"></div></figure>'
-                    )
+
+            output_exists = bool(out_path and out_path.is_file())
+            out_resolved = out_path.resolve() if output_exists and out_path is not None else None
+            ref_raw = item.get("reference_path")
+            ref_path = Path(ref_raw) if ref_raw else None
+            ref_exists = bool(ref_path and ref_path.is_file())
+            active_raw = item.get("active_en_path")
+            active_path = Path(active_raw) if active_raw else None
+            active_exists = bool(active_path and active_path.is_file())
+            src_exists = bool(src_en_path and src_en_path.is_file())
+
+            seen_resolved: set[Path] = set()
+            if jp_path and jp_path.is_file():
+                seen_resolved.add(jp_path.resolve())
+            if out_resolved is not None:
+                seen_resolved.add(out_resolved)
+
+            global_datamine_html = ""
+            if (
+                ref_exists
+                and ref_path is not None
+                and ref_path.resolve() not in seen_resolved
+                and (not active_exists or active_path is None or ref_path.resolve() != active_path.resolve())
+            ):
+                ref_resolved = ref_path.resolve()
+                same_as_src = bool(src_exists and src_en_path is not None and src_en_path.resolve() == ref_resolved)
+                ref_label = html.escape(str(item.get("reference_label") or item.get("en_source_label") or "Original"))
+                ref_dims = html.escape(str(item.get("reference_dimensions") or (item.get("en_dimensions") if same_as_src else "") or "—"))
+                ref_local = item.get("reference_local_path") or (item.get("source_en_local_path") if same_as_src else "") or ref_path
+                ref_repo = item.get("reference_repo_url") or (item.get("source_en_repo_url") if same_as_src else "")
+                global_datamine_html = _serif_figure(
+                    caption_actions(ref_local, ref_repo),
+                    f"Global Datamine — {ref_label} ({ref_dims})",
+                    ref_path,
+                    "Global Datamine",
+                )
+                if global_datamine_html:
+                    seen_resolved.add(ref_resolved)
+
+            extra_source_html = ""
+            if (
+                src_exists
+                and src_en_path is not None
+                and src_en_path.resolve() not in seen_resolved
+                and (not active_exists or active_path is None or src_en_path.resolve() != active_path.resolve())
+            ):
+                src_resolved = src_en_path.resolve()
+                src_label = html.escape(str(item.get("en_source_label") or "EN Reference"))
+                src_dims = html.escape(str(item.get("en_dimensions") or "—"))
+                extra_source_html = _serif_figure(
+                    caption_actions(item.get("source_en_local_path") or src_en_path, item.get("source_en_repo_url")),
+                    f"EN Reference — {src_label} ({src_dims})",
+                    src_en_path,
+                    "EN reference",
+                )
+                if extra_source_html:
+                    seen_resolved.add(src_resolved)
+
+            existing_html = ""
+            if active_exists and active_path is not None and active_path.resolve() not in seen_resolved:
+                act_resolved = active_path.resolve()
+                same_as_src = bool(src_exists and src_en_path is not None and src_en_path.resolve() == act_resolved)
+                same_as_ref = bool(ref_exists and ref_path is not None and ref_path.resolve() == act_resolved)
+                act_label = html.escape(str(
+                    item.get("active_en_label")
+                    or (item.get("en_source_label") if same_as_src else "")
+                    or (item.get("reference_label") if same_as_ref else "")
+                    or "Installed"
+                ))
+                act_dims = html.escape(str(
+                    item.get("active_en_dimensions")
+                    or (item.get("en_dimensions") if same_as_src else "")
+                    or (item.get("reference_dimensions") if same_as_ref else "")
+                    or "—"
+                ))
+                act_local = (
+                    item.get("active_en_local_path")
+                    or (item.get("source_en_local_path") if same_as_src else "")
+                    or (item.get("reference_local_path") if same_as_ref else "")
+                    or active_path
+                )
+                act_repo = (
+                    item.get("active_en_repo_url")
+                    or (item.get("source_en_repo_url") if same_as_src else "")
+                    or (item.get("reference_repo_url") if same_as_ref else "")
+                )
+                existing_html = _serif_figure(
+                    caption_actions(act_local, act_repo),
+                    f"Existing — {act_label} ({act_dims})",
+                    active_path,
+                    "Existing EN",
+                )
+                if existing_html:
+                    seen_resolved.add(act_resolved)
 
             staged_html = ""
-            if output_exists:
-                output_src = (
-                    encode_png_data_uri(out_path)
-                    if embed_images else _rel_url(out_path, reports_dir)
+            if output_exists and out_path is not None:
+                metrics_suffix = f" · Squash {squash_percent} · Resize {resize_percent}"
+                output_actions = caption_actions(
+                    item.get("output_local_path") or out_path,
+                    item.get("output_repo_url"),
                 )
-                if output_src:
-                    metrics_suffix = f" · Squash {squash_percent} · Resize {resize_percent}"
-                    output_actions = caption_actions(
-                        item.get("output_local_path") or out_path,
-                        item.get("output_repo_url"),
-                    )
-                    if draft_rendered:
-                        staged_caption = f"Draft Rendered ({html.escape(jp_dims)}){metrics_suffix}"
-                    else:
-                        action_label = {
-                            "TWO_LINE_UNWRAPPED": "Unwrapped 1-Line",
-                            "WIDTH_SQUEEZE": "Squeezed",
-                            "SQUEEZE": "Squeezed",
-                            "EDGE_CLEANED": "Edge Cleaned",
-                            "ENLARGED": "Enlarged",
-                            "RESIZED": "Resized",
-                            "OVER_LIMIT_PROPOSAL": "Over-limit Proposal",
-                            "PAD": "Lossless Pad",
-                            "REFRAME": "Lossless Reframe",
-                            "EXACT": "Exact",
-                        }.get(action, "Staged")
-                        staged_caption = f"Staged Output — {action_label} ({html.escape(jp_dims)}){metrics_suffix}"
-                    staged_html = (
-                        f'<figure><figcaption>{output_actions}<span>{staged_caption}</span></figcaption>'
-                        f'<div class="checker serif-checker"><img loading="lazy" src="{html.escape(output_src)}" alt="Staged output"></div></figure>'
-                    )
+                if draft_rendered:
+                    staged_caption = f"Product — Draft Rendered ({html.escape(jp_dims)}){metrics_suffix}"
+                else:
+                    action_label = {
+                        "TWO_LINE_UNWRAPPED": "Unwrapped 1-Line",
+                        "WIDTH_SQUEEZE": "Squeezed",
+                        "SQUEEZE": "Squeezed",
+                        "EDGE_CLEANED": "Edge Cleaned",
+                        "ENLARGED": "Enlarged",
+                        "RESIZED": "Resized",
+                        "OVER_LIMIT_PROPOSAL": "Over-limit Proposal",
+                        "PAD": "Lossless Pad",
+                        "REFRAME": "Lossless Reframe",
+                        "EXACT": "Exact",
+                    }.get(action, "Staged")
+                    staged_caption = f"Product — Staged Output — {action_label} ({html.escape(jp_dims)}){metrics_suffix}"
+                staged_html = _serif_figure(output_actions, staged_caption, out_path, "Product output")
 
             jp_actions = caption_actions(
                 item.get("jp_local_path") or jp_path,
@@ -347,7 +420,7 @@ def render_gallery_html(
             compare_images_html = (
                 f'<figure><figcaption>{jp_actions}<span>{jp_caption}</span></figcaption>'
                 f'<div class="{checker_cls}">{jp_img_html}</div></figure>'
-                + reference_html + staged_html
+                + global_datamine_html + extra_source_html + existing_html + staged_html
             )
 
             diagnosis = "" if bucket == "EXISTING" else str(item.get("problem") or mapping_status or "")
@@ -435,7 +508,7 @@ def render_gallery_html(
 
         cards_html.append(
             f"""
-            <article class="card" data-two="{int(two)}" data-mismatch="{int(mismatch)}" data-squeezed="{int(scale < 1)}" data-limit="{'1' if limit_exceeded else '0'}" data-bucket="{html.escape(bucket)}" data-padded="{'1' if padded else '0'}" data-draft="{'1' if draft_rendered else '0'}" data-unmapped="{'1' if is_unmapped else '0'}" data-search="{html.escape(search_text)}">
+            <article class="card" data-two="{int(two)}" data-mismatch="{int(mismatch)}" data-squeezed="{int(scale < 1)}" data-limit="{'1' if limit_exceeded else '0'}" data-bucket="{html.escape(bucket)}" data-existing="{'1' if has_existing else '0'}" data-padded="{'1' if padded else '0'}" data-draft="{'1' if draft_rendered else '0'}" data-unmapped="{'1' if is_unmapped else '0'}" data-search="{html.escape(search_text)}">
               <header>
                 <span class="badge {html.escape(bucket)}">{html.escape("NONE" if not is_serif and bucket == "SPECIAL_STYLE_REVIEW" else bucket)}</span>
                 {variant_pill}
@@ -543,7 +616,7 @@ def render_gallery_html(
     <button data-filter="MISSING_MASTER">Missing Master ({counts['MISSING_MASTER']})</button>
     <button data-filter="UNMAPPED_JP">{'Unmapped Text' if is_serif else 'Unmapped JP'} ({unmapped_total})</button>
     <button data-filter="SPECIAL_STYLE_REVIEW">{"Special Review" if is_serif else "None / skipped"} ({counts['SPECIAL_STYLE_REVIEW']})</button>
-    <button data-filter="EXISTING">Existing ({counts['EXISTING']})</button>
+    <button data-filter="EXISTING">Existing ({existing_total})</button>
     <input id="search" type="search" placeholder="{'Filter by unit ID, variant, character, or JP/EN serif text...' if is_serif else 'Filter by ID, EN/JP name, VA, or folder...'}">
     <button id="serif-export" type="button" {'hidden' if not is_serif else ''}>Download Serif Translations CSV</button>
   </div>
@@ -602,6 +675,7 @@ document.getElementById('serif-export').addEventListener('click', () => {{
     const q = searchInput.value.trim().toLowerCase();
     cards.forEach(card => {{
       let matchBucket = activeFilter === 'ALL' || card.dataset.bucket === activeFilter;
+      if (activeFilter === 'EXISTING') matchBucket = card.dataset.existing === '1' || card.dataset.bucket === 'EXISTING';
       if (activeFilter === 'TWO_LINE') matchBucket = card.dataset.two === '1';
       if (activeFilter === 'DIMENSION_MISMATCH') matchBucket = card.dataset.mismatch === '1';
       if (activeFilter === 'SQUEEZE') matchBucket = card.dataset.squeezed === '1';

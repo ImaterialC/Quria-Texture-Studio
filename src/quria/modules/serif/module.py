@@ -98,6 +98,20 @@ def github_raw_url(path: Optional[Path]) -> str:
 
 
 
+_SERIF_PROVENANCE_LABELS: dict[str, str] = {
+    "External": "External Global Datamine",
+    "Crunchyroll": "Patch — Crunchyroll/ (Legacy Fallback)",
+    "Global": "Patch — Global/ (Installed)",
+    "Root": "Patch — Root Manual (Alpha/Serif/)",
+}
+
+
+def _serif_source_label(kind: str) -> str:
+    if not kind:
+        return ""
+    return _SERIF_PROVENANCE_LABELS.get(kind, f"Patch — {kind}/ (Installed)")
+
+
 def _clean_directory(path: Path) -> None:
     if path.exists():
         shutil.rmtree(path)
@@ -125,6 +139,7 @@ def _write_serif_reports(
     embed_images: bool,
     audit_summary: str,
     serif_font_used: Optional[Path] = None,
+    reference_audit: bool = False,
 ) -> dict[str, Path]:
     """Write Serif manifest.csv, missing_masters.csv, unmapped_serifs.csv, special_style_review.csv, report MD, gallery.html."""
     reports_dir = work_dir / "reports"
@@ -169,7 +184,11 @@ def _write_serif_reports(
         "reason",
     ]
     manifest_fields.extend([
-        "active_en_path", "reference_path", "reference_origin", "en_dimensions", "dimension_action",
+        "active_en_path", "active_en_label", "active_en_dimensions",
+        "active_en_local_path", "active_en_repo_url",
+        "reference_path", "reference_origin", "reference_label", "reference_dimensions",
+        "reference_local_path", "reference_repo_url",
+        "en_dimensions", "dimension_action",
         "padded", "padding_offset", "ink_bbox", "suspected_two_line", "scale_x", "scale_x_percent",
         "resize_scale", "resize_percent", "height_ratio", "height_ratio_percent", "limit_exceeded",
         "scale_warning", "font_size", "font_path", "output_sha256", "visible_ink_bbox",
@@ -194,9 +213,13 @@ def _write_serif_reports(
                 output_sha256=sha256_file(dec.output_path) if dec.output_path else "",
                 jp_local_path=str(dec.jp_path.resolve()) if dec.jp_path else "",
                 source_en_local_path=str(dec.source_en_path.resolve()) if dec.source_en_path else "",
+                active_en_local_path=str(dec.active_en_path.resolve()) if dec.active_en_path else "",
+                reference_local_path=str(dec.reference_path.resolve()) if dec.reference_path else "",
                 output_local_path=str(dec.output_path.resolve()) if dec.output_path else "",
                 jp_repo_url=github_raw_url(dec.jp_path),
                 source_en_repo_url=github_raw_url(dec.source_en_path),
+                active_en_repo_url=github_raw_url(dec.active_en_path),
+                reference_repo_url=github_raw_url(dec.reference_path),
                 output_repo_url=github_raw_url(dec.output_path),
             )
             writer.writerow(row)
@@ -310,13 +333,18 @@ def _write_serif_reports(
     draft_count = sum(1 for d in decisions if d.draft_rendered)
     timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
+    installed_count = sum(1 for d in decisions if d.active_en_path is not None)
+    origins = ", ".join(sorted({d.reference_origin for d in decisions if d.reference_origin})) or "none"
     lines = [
         f"# {APP_BRANDING} — Serif Coverage Report",
         "",
         f"- Generated: `{timestamp}`",
         f"- Detected DB Schema: `{schema_info.schema_kind}`",
+        f"- Audit mode: `{'reference_audit' if reference_audit else 'incremental'}`",
         f"- Pillow available: `{PIL_AVAILABLE}`",
         f"- Total JP datamined Serif textures scanned: **{len(decisions)}**",
+        f"- Active EN already installed: **{installed_count}**",
+        f"- Reference provenance: **{origins}**",
         (
             f"- Serif draft renderer: **{draft_count}** rendered into `reports/Draft_Rendered/` "
             f"(font: `{serif_font_used.name if serif_font_used else 'none'}`)"
@@ -655,6 +683,7 @@ class SerifTextureModule(TextureModule):
                 jp_files.append((uid, format_variant_key(var_int), path))
         jp_files.sort(key=lambda item: (item[0], 0 if item[1] == "base" else 1, item[1]))
 
+        is_reference_audit = config.reference_audit_for("serif")
         decisions: list[TriageDecision] = []
 
         for unit_id, var_key, jp_path in jp_files:
@@ -695,7 +724,8 @@ class SerifTextureModule(TextureModule):
             jp_dims = f"{jp_w}x{jp_h}"
             jp_sha = sha256_file(jp_path)
             target = (jp_w, jp_h)
-            candidates = [(a.provenance, a.path) for a in active_by_key.get(ident, [])]
+            active_assets = active_by_key.get(ident, [])
+            candidates = [(a.provenance, a.path) for a in active_assets]
             candidates.extend(("External", path) for path in external.get(ident, []))
             paths = {}
             fits = {}
@@ -717,13 +747,19 @@ class SerifTextureModule(TextureModule):
                     limit_exceeded=transform.limit_exceeded if transform and transform.image is not None else False,
                     visible_ink_bbox=str(visible_box(image)),
                 ))
-            active = next((path for kind, path in candidates if kind in ORGANIZED), None)
-            ref = paths.get("External") or paths.get("Global") or paths.get("Crunchyroll")
-            origin = ("EXTERNAL_GLOBAL" if paths.get("External") else "REPO_GLOBAL_FALLBACK") if ref else ""
+            active_asset = next((a for a in active_assets if a.provenance in ORGANIZED), None)
+            active = active_asset.path if active_asset else None
+            active_label = _serif_source_label(active_asset.provenance) if active_asset else ""
+            active_dims = f"{active_asset.width}x{active_asset.height}" if active_asset else ""
+            ref_kind = next((k for k in ("External", "Crunchyroll", "Global") if k in paths), "")
+            ref = paths.get(ref_kind) if ref_kind else None
+            ref_label = _serif_source_label(ref_kind) if ref_kind else ""
+            ref_dims = f"{fits[ref].size[0]}x{fits[ref].size[1]}" if ref is not None else ""
+            origin = ("EXTERNAL_GLOBAL" if ref_kind == "External" else "REPO_GLOBAL_FALLBACK") if ref else ""
             record = db_records.get(tex_id)
 
             source = paths.get("Root") or ref
-            if active and not config.reference_audit:
+            if active and not is_reference_audit:
                 source = active
             if record is None and source is None:
                 decisions.append(
@@ -771,7 +807,8 @@ class SerifTextureModule(TextureModule):
                 voice_en=voice_en, in_excluded_dir=in_excl, name_source=record.name_source if record else "",
                 source_text_jp=text_res.jp_text, target_text_en=text_res.en_text,
                 text_source=text_res.source if text_res.resolved else "",
-                active_en_path=active, reference_path=ref, reference_origin=origin,
+                active_en_path=active, active_en_label=active_label, active_en_dimensions=active_dims,
+                reference_path=ref, reference_origin=origin, reference_label=ref_label, reference_dimensions=ref_dims,
                 mapping_status="MAPPED" if text_res.resolved else "UNMAPPED_TEXT",
                 bucket=BUCKET_MISSING_MASTER if text_res.resolved else BUCKET_UNMAPPED_TEXT,
                 reason=text_res.reason,
@@ -782,7 +819,7 @@ class SerifTextureModule(TextureModule):
             if source:
                 fit = fits[source]
                 kind = next(kind for kind, path in candidates if path == source)
-                dec.en_source_label = {"External": "External Global Datamine", "Crunchyroll": "Patch — Crunchyroll/ (Legacy Fallback)", "Global": "Patch — Global/ (Installed)", "Root": "Patch — Root Manual (Alpha/Serif/)"}.get(kind, f"Patch — {kind}/ (Installed)")
+                dec.en_source_label = _serif_source_label(kind)
                 dec.source_sha256 = sha256_file(source)
                 dec.visible_ink_bbox = str(visible_box(read_rgba(source)))
                 dec.source_en_path = source
@@ -845,7 +882,7 @@ class SerifTextureModule(TextureModule):
                     dec.mapping_status = "NO_METADATA"
                     dec.reason += " Unit missing from master.db."
                     continue
-                elif fit.action == "EXACT" and source == active and not config.reference_audit:
+                elif fit.action == "EXACT" and source == active and not is_reference_audit:
                     dec.bucket = BUCKET_EXISTING
                     continue
                 elif fit.action in {"PAD", "REFRAME"} and not config.options.pad_canvas:
@@ -938,6 +975,7 @@ class SerifTextureModule(TextureModule):
             schema_info=schema_info,
             embed_images=effective_embed,
             serif_font_used=resolved_font,
+            reference_audit=is_reference_audit,
         )
         unmapped_count = sum(1 for d in decisions if d.bucket == BUCKET_UNMAPPED_TEXT)
         cal_summary = (

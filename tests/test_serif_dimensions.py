@@ -132,10 +132,84 @@ class TestSerifDimensions(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.mod.approve_single(self.cfg, data[self.legacy.name])
                 staged.write_bytes(saved)
+        # Incremental mode short-circuits matching installed assets to EXISTING and validates them.
+        self.cfg.options.reference_mode = "incremental"
+        self.run_offline()
         banner(self.en / "Manual/chara_serif_140901.png", (512, 32), (10, 5, 460, 28))
         with self.assertRaisesRegex(RuntimeError, "EXISTING"):
             self.validate()
+        self.cfg.options.reference_mode = "auto"
         self.assertNotEqual(self.run_offline()["chara_serif_140901.png"].bucket, "EXISTING")
+
+    def test_crunchyroll_priority_over_promoted_global_and_reimage_reproduction(self):
+        from quria.core.guards import sha256_file
+        from quria.core.plugin import BUCKET_EXACT_MATCH, BUCKET_MISSING_MASTER
+
+        for use_name_only_root in (False, True):
+            with TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cfg = _build_serif_workspace(root)
+                en = cfg.active_en_path_for("serif")
+                legacy = en / "Crunchyroll/chara_serif_105801.png"
+
+                crunchy = banner(legacy, (256, 64), (5, 5, 250, 60))
+                installed_global = banner(en / "Global/Pecorine/chara_serif_105801.png", (512, 64), (10, 5, 502, 60))
+                installed_reimage = banner(en / "Re_Image/Pecorine/chara_serif_105801_03.png", (1024, 32), (10, 4, 900, 28))
+                global_root = ""
+                if use_name_only_root:
+                    name_only_root = root / "en_texture/unit"
+                    (name_only_root / "name").mkdir(parents=True)
+                    banner(name_only_root / "name/chara_name_1058.png", (256, 128), (0, 0, 256, 128))
+                    global_root = str(name_only_root)
+
+                with self.subTest(global_datamine_root=global_root):
+                    cfg.sources.global_datamine_root = global_root
+                    cfg.options.reference_mode = "auto"
+                    self.assertTrue(cfg.reference_audit_for("serif"))
+
+                    global_sha = sha256_file(installed_global)
+                    reimage_sha = sha256_file(installed_reimage)
+                    crunchy_sha = sha256_file(crunchy)
+
+                    result = self.mod.run(cfg, allow_network=False)
+                    data = {d.filename: d for d in result.decisions}
+                    padded = data[legacy.name]
+                    self.assertEqual(padded.bucket, BUCKET_EXACT_MATCH)
+                    self.assertEqual(padded.dimension_action, "PAD")
+                    self.assertTrue(padded.padded)
+                    self.assertEqual(padded.reference_path, crunchy)
+                    self.assertEqual(padded.source_en_path, crunchy)
+                    self.assertEqual(padded.active_en_path, installed_global)
+                    self.assertEqual(padded.active_en_dimensions, "512x64")
+                    self.assertEqual(padded.reference_dimensions, "256x64")
+                    self.assertTrue(padded.output_path and padded.output_path.is_file())
+                    self.assertIn("Staged_Exact_Match", padded.output_path.parts)
+
+                    draft = data["chara_serif_105801_03.png"]
+                    self.assertEqual(draft.bucket, BUCKET_MISSING_MASTER)
+                    self.assertTrue(draft.draft_rendered)
+                    self.assertEqual(draft.active_en_path, installed_reimage)
+                    self.assertTrue(draft.output_path and draft.output_path.is_file())
+                    self.assertIn("Draft_Rendered", draft.output_path.parts)
+
+                    self.mod.validate(cfg, check_git_clean=False, allow_network=False)
+                    promo = self.mod.promote(cfg, apply_changes=True, allow_network=False)
+                    self.assertNotIn(legacy.name, [d.name for _, d in promo.promoted_global])
+                    self.assertNotIn("chara_serif_105801_03.png", [d.name for _, d in promo.promoted_reimage])
+                    with self.assertRaises(ValueError):
+                        self.mod.approve_single(cfg, padded)
+                    with self.assertRaises(ValueError):
+                        self.mod.approve_single(cfg, draft)
+
+                    self.assertEqual(sha256_file(installed_global), global_sha)
+                    self.assertEqual(sha256_file(installed_reimage), reimage_sha)
+                    self.assertEqual(sha256_file(crunchy), crunchy_sha)
+
+                    gallery = result.reports["gallery"].read_text(encoding="utf-8")
+                    self.assertIn("Existing (3)", gallery)
+                    self.assertIn("Global Datamine — Patch — Crunchyroll/ (Legacy Fallback) (256x64)", gallery)
+                    self.assertIn("Existing — Patch — Global/ (Installed) (512x64)", gallery)
+                    self.assertIn("Product — Staged Output — Lossless Pad (512x64)", gallery)
 
     def test_squeeze_and_overflow(self):
         for w, action in [(508, "REFRAME"), (509, "REFRAME"), (512, "REFRAME"),
