@@ -558,11 +558,79 @@ def render_text_mask_with_fallback(
             glyph_img = entry["image"]
             px = int(round(origin_x + entry["x"]))
             py = int(round(baseline_y + entry["y"]))
-            patch = Image.new("L", (canvas_w, canvas_h), 0)
-            patch.paste(glyph_img, (px, py))
-            mask = ImageChops.lighter(mask, patch)
+            cx0 = max(0, px)
+            cy0 = max(0, py)
+            cx1 = min(canvas_w, px + glyph_img.width)
+            cy1 = min(canvas_h, py + glyph_img.height)
+            if cx1 > cx0 and cy1 > cy0:
+                glyph_crop = glyph_img.crop((cx0 - px, cy0 - py, cx1 - px, cy1 - py))
+                region = mask.crop((cx0, cy0, cx1, cy1))
+                # Mutate mask in place so `draw` stays bound to the returned Image across runs.
+                mask.paste(ImageChops.lighter(region, glyph_crop), (cx0, cy0))
 
     return mask, fallback_fonts_used, fallback_glyphs_used, missing_glyphs
+
+
+def draw_ui_text_with_fallback(
+    image: Any,
+    draw: Any,
+    xy: tuple[int, int],
+    text: str,
+    font: Any,
+    fill: tuple[int, int, int] | tuple[int, int, int, int],
+    *,
+    max_width: Optional[int] = None,
+    fallback_fonts: Optional[Sequence[FontSpec]] = None,
+) -> None:
+    """Draw contact-sheet/UI text using per-glyph symbol fallback only when needed."""
+    if not text:
+        return
+    font_path_str = getattr(font, "path", None)
+    font_size = getattr(font, "size", None)
+    if not font_path_str or not font_size:
+        draw.text(xy, text, font=font, fill=fill)
+        return
+    font_path = Path(font_path_str)
+    if not font_path.is_file() or not find_missing_glyphs(text, font_path, fallback_fonts=()):
+        draw.text(xy, text, font=font, fill=fill)
+        return
+
+    mask, _, _, _ = render_text_mask_with_fallback(
+        text,
+        font_path,
+        max(8, int(font_size)) * 2,
+        fallback_fonts=fallback_fonts,
+    )
+    mask = mask.resize(((mask.width + 1) // 2, (mask.height + 1) // 2), Image.Resampling.LANCZOS)
+    bbox = mask.getbbox()
+    if bbox is None:
+        return
+    ink = mask.crop(bbox)
+    if max_width is not None and max_width > 0 and ink.width > max_width:
+        ink = ink.crop((0, 0, max_width, ink.height))
+
+    ref_box = draw.textbbox((0, 0), "Hg", font=font)
+    ref_mid = (ref_box[1] + ref_box[3]) / 2.0
+    px = int(xy[0])
+    py = int(round(xy[1] + ref_mid - (ink.height / 2.0)))
+    if py < 0:
+        if -py >= ink.height:
+            return
+        ink = ink.crop((0, -py, ink.width, ink.height))
+        py = 0
+    if px < 0:
+        if -px >= ink.width:
+            return
+        ink = ink.crop((-px, 0, ink.width, ink.height))
+        px = 0
+    if px >= image.width or py >= image.height:
+        return
+    if px + ink.width > image.width or py + ink.height > image.height:
+        ink = ink.crop((0, 0, min(ink.width, image.width - px), min(ink.height, image.height - py)))
+    if ink.width <= 0 or ink.height <= 0:
+        return
+    paste_fill = fill[:3] if image.mode == "RGB" else fill
+    image.paste(paste_fill, (px, py, px + ink.width, py + ink.height), ink)
 
 
 def _apply_edge_feather(alpha_img: Any, margin_px: int = 4, ramp_px: int = 10) -> Any:
