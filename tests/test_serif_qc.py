@@ -8,11 +8,13 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fixtures import populate_sample_workspace, write_solid_rgba_png
 from quria.core.config import read_packaged_default
 from quria.core.guards import snapshot_directory_hashes
 from quria.core.recolor import PIL_AVAILABLE
+from quria.core import typography
 from quria.core.typography import FontSpec, find_missing_glyphs, render_text_mask_with_fallback
 from quria.modules.serif.layout import render_serif_png, resolve_serif_font
 from quria.modules.serif.qc import (
@@ -20,13 +22,16 @@ from quria.modules.serif.qc import (
     ENTRY_SYNTHETIC,
     build_serif_qc,
     set_serif_qc_selection,
+    write_serif_qc_contact_sheets,
 )
 from quria.core.validator import verify_serif_output
 
 try:
-    from PIL import Image
+    from PIL import Image, ImageDraw, ImageFont
 except ImportError:  # pragma: no cover - guarded by skipUnless
     Image = None
+    ImageDraw = None
+    ImageFont = None
 
 
 SYMBOLS = "★☆♪♡♥—~"
@@ -106,6 +111,99 @@ class TestSerifQC(unittest.TestCase):
         }
         with self.assertRaisesRegex(RuntimeError, "Missing glyph"):
             verify_serif_output(row, self.config.work_path_for("serif"), (512, 64), fallback_fonts=())
+
+    def test_midstring_ornamental_fallback_preserves_following_text(self) -> None:
+        text = "Magical swordswoman Shiny\u2605Tomo, at your service!"
+        mask, _, glyphs, missing = render_text_mask_with_fallback(text, self.font, 120)
+        prefix_mask, _, _, prefix_missing = render_text_mask_with_fallback(
+            "Magical swordswoman Shiny\u2605", self.font, 120
+        )
+
+        self.assertEqual(missing, [])
+        self.assertEqual(prefix_missing, [])
+        self.assertIn("\u2605", glyphs)
+        text_bbox = mask.getbbox()
+        prefix_bbox = prefix_mask.getbbox()
+        self.assertIsNotNone(text_bbox)
+        self.assertIsNotNone(prefix_bbox)
+        self.assertGreater(text_bbox[2], prefix_bbox[2])
+        self.assertGreater(
+            sum(1 for x in range(prefix_bbox[2], mask.width) for y in range(mask.height) if mask.getpixel((x, y))),
+            0,
+            "expected ink from the trailing text strictly to the right of the prefix bounding box",
+        )
+
+    def test_mixed_fallback_symbols_keep_text_runs_on_both_sides(self) -> None:
+        symbols = "\u2605\u2606\u2661\u2665\u266a\u2014~"
+        cases = [
+            f"before {symbol} between {symbol} after"
+            for symbol in symbols
+        ] + [
+            *(f"{symbol} leading text after" for symbol in symbols),
+            *(f"before leading text {symbol}" for symbol in symbols),
+            "\u2605 start \u2606 middle \u2661 end \u2665",
+            "before \u2605 after \u2014 still after~",
+        ]
+        for text in cases:
+            with self.subTest(text=text):
+                mask, _, _, missing = render_text_mask_with_fallback(text, self.font, 120)
+                self.assertEqual(missing, [])
+                bbox = mask.getbbox()
+                self.assertIsNotNone(bbox)
+                self.assertGreater(bbox[2], bbox[0])
+                self.assertGreater(mask.getextrema()[1], 0)
+
+    def test_star_caption_fallback_runs_in_ui_and_serif_contact_sheet(self) -> None:
+        candidates = [
+            Path("C:/Windows/Fonts/arial.ttf"),
+            Path("C:/Windows/Fonts/arialbd.ttf"),
+            Path("C:/Windows/Fonts/times.ttf"),
+            Path("C:/Windows/Fonts/georgiab.ttf"),
+        ]
+        ui_font_path = next(
+            (p for p in candidates if p.is_file() and "\u2605" in find_missing_glyphs("\u2605", p, fallback_fonts=())),
+            None,
+        )
+        if ui_font_path is None:
+            self.skipTest("No installed UI font missing U+2605")
+
+        ui_font = ImageFont.truetype(str(ui_font_path), size=12)
+        if not any(typography.font_has_glyph(spec, "\u2605") for spec in typography.resolve_symbol_fallback_fonts(ui_font_path)):
+            self.skipTest("No installed fallback font supports U+2605")
+
+        image = Image.new("RGB", (240, 48), (20, 24, 32))
+        draw = ImageDraw.Draw(image)
+        rendered_masks = []
+
+        def capture_render(*args, **kwargs):
+            rendered = render_text_mask_with_fallback(*args, **kwargs)
+            rendered_masks.append(rendered)
+            return rendered
+
+        with patch.object(typography, "render_text_mask_with_fallback", side_effect=capture_render) as renderer:
+            typography.draw_ui_text_with_fallback(image, draw, (4, 4), "Caption \u2605", ui_font, (255, 255, 255))
+            self.assertEqual(renderer.call_count, 1)
+            self.assertEqual(renderer.call_args.args[0], "Caption \u2605")
+            self.assertEqual(renderer.call_args.args[1], ui_font_path)
+            self.assertEqual(rendered_masks[0][3], [])
+            self.assertNotEqual(image.tobytes(), bytes((20, 24, 32)) * image.width * image.height)
+
+        self.dictionary.write_text(
+            json.dumps({"114301": {"en": "Caption \u2605", "jp": "公式"}}), encoding="utf-8"
+        )
+        rows = self._build().get("rows", [])
+        row = next(r for r in rows if r.get("candidate_path"))
+        row["en_text"] = "Caption \u2605"
+        sheets_dir = self.root / "serif-qc-caption-sheets"
+        rendered_masks.clear()
+        with patch.object(typography, "render_text_mask_with_fallback", side_effect=capture_render) as renderer:
+            with patch("quria.modules.serif.qc._load_ui_font", return_value=ui_font):
+                sheets = write_serif_qc_contact_sheets([row], sheets_dir)
+        self.assertTrue(sheets)
+        self.assertTrue(sheets[0].is_file())
+        self.assertGreater(renderer.call_count, 0)
+        self.assertTrue(any(call.args[0] == "Caption \u2605" for call in renderer.call_args_list))
+        self.assertTrue(all(result[3] == [] for result in rendered_masks))
 
     def test_paired_and_dictionary_only_synthetic_entries_and_reference_dimension_mismatch(self) -> None:
         # A second official asset deliberately differs in size from its JP source.

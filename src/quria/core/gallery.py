@@ -15,6 +15,7 @@ from quria import APP_BRANDING, __version__
 from quria.core.config import discover_jp_textures
 from quria.core.name_paths import SERIF_RE
 from quria.core.name_paths import require_name_textures
+from quria.core.typography import draw_ui_text_with_fallback
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -749,10 +750,14 @@ def write_contact_sheets(
                 outline=(74, 86, 108),
                 width=1,
             )
-            draw.text((x + 12, y + 9), str(entry["title"])[:96], font=title_font, fill=(244, 200, 106))
+            draw_ui_text_with_fallback(
+                sheet, draw, (x + 12, y + 9), str(entry["title"])[:96], title_font, (244, 200, 106), max_width=card_width - 24
+            )
             detail = str(entry.get("detail", ""))
             if detail:
-                draw.text((x + 12, y + 31), detail[:128], font=detail_font, fill=(185, 197, 213))
+                draw_ui_text_with_fallback(
+                    sheet, draw, (x + 12, y + 31), detail[:128], detail_font, (185, 197, 213), max_width=card_width - 24
+                )
 
             image_entries = list(entry.get("images", []))
             if not image_entries:

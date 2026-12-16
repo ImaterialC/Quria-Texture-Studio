@@ -477,8 +477,12 @@ def write_serif_qc_contact_sheets(
                 f"Ink {row.get('ink_fill_pct', '-')}% | FB: {fb_text} | Missing: {miss_text}"
             )
             en_line = row.get("en_text") or ""
-            draw.text((outer + 12, cur_y + 10), title[:140], font=title_font, fill=(244, 200, 106))
-            draw.text((outer + 12, cur_y + 32), en_line[:145], font=detail_font, fill=(219, 228, 240))
+            typography.draw_ui_text_with_fallback(
+                sheet, draw, (outer + 12, cur_y + 10), title[:140], title_font, (244, 200, 106), max_width=slot_w
+            )
+            typography.draw_ui_text_with_fallback(
+                sheet, draw, (outer + 12, cur_y + 32), en_line[:145], detail_font, (219, 228, 240), max_width=slot_w
+            )
 
             strip_y = cur_y + 56
             for lbl, img in strips:
