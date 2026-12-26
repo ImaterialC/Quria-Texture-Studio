@@ -262,9 +262,12 @@ class TestSerifModule(unittest.TestCase):
         self.assertAlmostEqual(by_file["chara_serif_105801.png"].resize_scale, 64 / 22)
         self.assertAlmostEqual(by_file["chara_serif_105801.png"].scale_x, 512 / (492 * 64 / 22))
         self.assertIn("Squeezed_Review", by_file["chara_serif_105801.png"].output_path.parts)
-        self.assertEqual(by_file["chara_serif_140901.png"].bucket, BUCKET_UNMAPPED_TEXT)
+        # Manual/ matching JP dimensions is preserved as EXISTING; loose root PNG is blocked from Global/ and Re_Fit/.
+        self.assertEqual(by_file["chara_serif_140901.png"].bucket, BUCKET_EXISTING)
         self.assertEqual(by_file["chara_serif_140901.png"].active_en_path, manual_png)
-        self.assertEqual(by_file["chara_serif_140901_03.png"].bucket, "EXACT_MATCH")
+        self.assertEqual(by_file["chara_serif_140901_03.png"].bucket, BUCKET_SPECIAL_STYLE)
+        self.assertEqual(by_file["chara_serif_140901_03.png"].problem, "UNORGANIZED_ROOT_MANUAL")
+        self.assertIsNone(by_file["chara_serif_140901_03.png"].output_path)
         # Mapped via serif_overrides.json
         self.assertEqual(by_file["chara_serif_105801_03.png"].bucket, BUCKET_MISSING_MASTER)
         self.assertTrue(by_file["chara_serif_105801_03.png"].draft_rendered)
@@ -297,7 +300,15 @@ class TestSerifModule(unittest.TestCase):
         self.assertTrue(prev["sheets"]["draft"])
         summary = mod.validate(cfg, check_git_clean=False, allow_network=False)
         self.assertEqual(summary.draft_rendered_count, 2)
-        self.assertEqual(summary.unmapped_jp_count, 4)
+        self.assertEqual(summary.unmapped_jp_count, 3)
+
+        # Production validation must reject aliases that AlphaSwap maps to the same key.
+        hash_alias = en_root / "Re_Image/Pecorine/chara_serif_105801 [deadbeef].png"
+        write_solid_rgba_png(hash_alias, 512, 64, (255, 118, 134, 255))
+        with self.assertRaisesRegex(RuntimeError, "AlphaSwap exact ordinal scope") as collision:
+            mod.validate(cfg, check_git_clean=False, allow_network=False)
+        self.assertIn("chara_serif_105801", str(collision.exception))
+        hash_alias.unlink()
 
         # Incremental mode preserves short-circuiting installed assets into EXISTING
         cfg.options.reference_mode = "incremental"
@@ -328,16 +339,21 @@ class TestSerifModule(unittest.TestCase):
         self.assertEqual(by_file2["chara_serif_107501.png"].text_source, "serif_dictionary")
         self.assertTrue(by_file2["chara_serif_107501.png"].draft_rendered)
 
-        # Promote drafts -> Re_Image/<Character>/ with ZERO cross-alt fan-out; Crunchyroll/ & Manual/ untouched
+        # Promote transformed official artwork -> Re_Fit/ and synthetic drafts -> Re_Image/ with ZERO fan-out; Crunchyroll/ & Manual/ untouched
         promo = mod.promote(cfg, apply_changes=True, fan_out=True, allow_network=False)
-        self.assertEqual(len(promo.promoted_reimage), 4)
-        self.assertTrue(any(src.name == "chara_serif_105801.png" for src, _ in promo.promoted_reimage))
+        self.assertEqual(len(promo.promoted_refit), 1)
+        self.assertEqual(len(promo.promoted_reimage), 3)
+        self.assertTrue(any(src.name == "chara_serif_105801.png" for src, _ in promo.promoted_refit))
         self.assertEqual(len(promo.fanned_out), 0)
+        self.assertTrue((en_root / "Re_Fit/Pecorine/chara_serif_105801.png").is_file())
         self.assertTrue((en_root / "Re_Image/Pecorine/chara_serif_105801_03.png").is_file())
         self.assertTrue((en_root / "Re_Image/Pecorine/chara_serif_105801_04.png").is_file())
         self.assertTrue((en_root / "Re_Image/Pecorine/chara_serif_107501.png").is_file())
         self.assertEqual(sha256_file(crunchy_png), crunchy_sha_before)
         self.assertEqual(sha256_file(manual_png), manual_sha_before)
+        # Active duplicate between legacy Crunchyroll/ and promoted Re_Fit/ must fail AlphaSwap-scope validation
+        with self.assertRaisesRegex(RuntimeError, "Duplicate active texture filenames detected"):
+            mod.validate(cfg, check_git_clean=False, allow_network=False)
 
     @unittest.skipUnless(PIL_AVAILABLE, "Pillow is required for Serif CLI test")
     def test_serif_cli_round_trip_and_override_helper(self) -> None:
@@ -361,6 +377,121 @@ class TestSerifModule(unittest.TestCase):
         self.assertEqual(rc_prev, 0)
         rc_promo = cli_main(["promote", "--config", str(cfg_path), "--module", "serif", "--offline"])
         self.assertEqual(rc_promo, 0)
+
+    def test_zero_duplicate_validation_consistent_with_alphaswap_scope(self) -> None:
+        from quria.core.validator import (
+            verify_serif_alphaswap_scope,
+            verify_unique_active_filenames,
+        )
+
+        en_root = self.root / "Alpha/Serif"
+        pink = (255, 118, 134, 255)
+        write_solid_rgba_png(en_root / "Global/Pecorine/chara_serif_105801.png", 512, 64, pink)
+        write_solid_rgba_png(en_root / "Manual/chara_serif_140901.png", 512, 64, pink)
+        write_solid_rgba_png(en_root / "Re_Fit/Pecorine/chara_serif_105801_03.png", 512, 64, pink)
+        write_solid_rgba_png(en_root / "Re_Image/Pecorine/chara_serif_105801_04.png", 512, 64, pink)
+        self.assertEqual(verify_unique_active_filenames(en_root, excluded_dirs=(), serif=True), 4)
+
+        # Collisions across Manual/ vs Re_Fit/, root vs Global/, Crunchyroll/ vs Global/, [Dump]/, or hash-suffixed names must fail.
+        dup_cases = [
+            en_root / "Re_Fit/Eris/chara_serif_140901.png",
+            en_root / "chara_serif_105801.png",
+            en_root / "Crunchyroll/chara_serif_105801.png",
+            en_root / "[Dump]/chara_serif_105801_04.png",
+            en_root / "Re_Image/Pecorine/chara_serif_105801_03 [deadbeef].png",
+        ]
+        for dup_path in dup_cases:
+            with self.subTest(dup=str(dup_path)):
+                write_solid_rgba_png(dup_path, 512, 64, pink)
+                with self.assertRaisesRegex(RuntimeError, "Duplicate active texture filenames detected"):
+                    verify_serif_alphaswap_scope(en_root)
+                dup_path.unlink()
+
+    def test_serif_alphaswap_keys_match_ordinal_recursive_loader_scope(self) -> None:
+        from quria.core.validator import (
+            _alphaswap_collision_key,
+            verify_serif_alphaswap_scope,
+            verify_unique_active_filenames,
+        )
+
+        alpha_root = self.root / "Translation/en/Other/Alpha"
+        serif_root = alpha_root / "Serif"
+        plugin_root = self.root / "Game/BepInEx/plugins/AlphaSwap"
+        extra_root = self.root / "ConfiguredExtra"
+        pink = (255, 118, 134, 255)
+        write_solid_rgba_png(serif_root / "Global/Pecorine/chara_serif_105801.png", 512, 64, pink)
+        self.assertEqual(verify_serif_alphaswap_scope(serif_root), 1)
+
+        # AlphaSwap compares ordinal keys, while its suffix regex and Trim collapse this hash suffix.
+        upper_prefix = alpha_root / "Manual/CHARA_SERIF_105801.png"
+        write_solid_rgba_png(upper_prefix, 512, 64, pink)
+        self.assertNotEqual(
+            _alphaswap_collision_key(Path("chara_serif_ABC.png")),
+            _alphaswap_collision_key(Path("chara_serif_abc.png")),
+        )
+        self.assertEqual(verify_serif_alphaswap_scope(serif_root), 1)
+        upper_prefix.unlink()
+
+        duplicates = [
+            (alpha_root / "[Dump]/chara_serif_105801 [deadbeef].png", ()),
+            (alpha_root / "Template/chara_serif_105801_0123456789-abcdef0123.png", ()),
+            (plugin_root / "chara_serif_105801.png", (plugin_root,)),
+            (extra_root / "chara_serif_105801.png", ()),
+        ]
+        for duplicate, plugin_roots in duplicates:
+            with self.subTest(path=str(duplicate)):
+                write_solid_rgba_png(duplicate, 512, 64, pink)
+                extra_roots = (extra_root,) if duplicate.parent == extra_root else ()
+                with self.assertRaisesRegex(RuntimeError, "Duplicate active texture filenames detected"):
+                    verify_serif_alphaswap_scope(
+                        serif_root,
+                        plugin_roots=plugin_roots,
+                        extra_roots=extra_roots,
+                    )
+                duplicate.unlink()
+
+        # The existing case-insensitive scan remains the separate portability guard.
+        strict_case_variant = serif_root / "Manual/CHARA_SERIF_105801.png"
+        write_solid_rgba_png(strict_case_variant, 512, 64, pink)
+        with self.assertRaisesRegex(RuntimeError, "case-insensitive portability check"):
+            verify_unique_active_filenames(serif_root, excluded_dirs=(), serif=True)
+        strict_case_variant.unlink()
+
+    def test_independent_name_and_serif_reference_resolution(self) -> None:
+        from quria.core.config import config_from_dict
+
+        cfg = _build_serif_workspace(self.root)
+        # Relocate official Serif references outside active Alpha tree (reference/crunchyroll/serif/)
+        archive_root = self.root / "reference/crunchyroll"
+        archive_serif = archive_root / "serif"
+        archive_serif.mkdir(parents=True)
+        (self.root / "en_textures/Alpha/Serif/Crunchyroll/chara_serif_105801.png").replace(
+            archive_serif / "chara_serif_105801.png"
+        )
+        (self.root / "en_textures/Alpha/Serif/Crunchyroll").rmdir()
+
+        # Pointing global_datamine_root at a Serif-only archive must enable Serif reference audit without
+        # triggering Name reference_audit or misclassifying Serif PNGs as Name datamine.
+        cfg.sources.global_datamine_root = str(archive_root)
+        self.assertEqual(cfg.global_serif_reference_path, archive_serif)
+        self.assertIsNone(cfg.global_name_reference_path)
+        self.assertTrue(cfg.reference_audit_for("serif"))
+        self.assertFalse(cfg.reference_audit_for("name"))
+
+        # Explicit serif_reference_root resolves independently from Name's global_datamine_root.
+        name_ext = self.root / "external_name_only/name"
+        name_ext.mkdir(parents=True)
+        cfg.sources.global_datamine_root = str(name_ext.parent)
+        cfg.sources.serif_reference_root = str(archive_root)
+        self.assertEqual(cfg.global_name_reference_path, name_ext)
+        self.assertEqual(cfg.global_serif_reference_path, archive_serif)
+        self.assertTrue(cfg.reference_audit_for("name"))
+        self.assertTrue(cfg.reference_audit_for("serif"))
+
+        # Backward-compatible config loading without refit_subdir / serif_reference_root defaults cleanly.
+        legacy_cfg = config_from_dict({"outputs": {"active_en_dir": str(self.root)}})
+        self.assertEqual(legacy_cfg.outputs.refit_subdir, "Re_Fit")
+        self.assertEqual(legacy_cfg.sources.serif_reference_root, "")
 
 
 if __name__ == "__main__":

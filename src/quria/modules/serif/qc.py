@@ -365,6 +365,7 @@ def _collect_official_serif_references(
             global_subdir=config.outputs.global_subdir,
             manual_subdir=config.outputs.manual_subdir,
             recolor_subdir=config.outputs.recolor_subdir,
+            refit_subdir=config.outputs.refit_subdir,
             reimage_subdir=config.outputs.reimage_subdir,
             excluded_release_dirs=config.options.excluded_release_dirs,
             include_excluded=config.options.include_excluded_dirs,

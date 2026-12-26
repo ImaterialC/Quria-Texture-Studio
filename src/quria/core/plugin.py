@@ -107,6 +107,7 @@ class PromoteResult:
 
     promoted_global: list[tuple[Path, Path]] = field(default_factory=list)
     promoted_recolor: list[tuple[Path, Path]] = field(default_factory=list)
+    promoted_refit: list[tuple[Path, Path]] = field(default_factory=list)
     promoted_reimage: list[tuple[Path, Path]] = field(default_factory=list)
     fanned_out: list[tuple[Path, Path]] = field(default_factory=list)
     skipped: list[tuple[Path, str]] = field(default_factory=list)
@@ -149,6 +150,7 @@ class TextureModule(ABC):
         move_files: bool = False,
         from_exact_dir: Optional[Path] = None,
         from_recolor_dir: Optional[Path] = None,
+        from_refit_dir: Optional[Path] = None,
         from_draft_dir: Optional[Path] = None,
         allow_network: bool = True,
     ) -> PromoteResult:

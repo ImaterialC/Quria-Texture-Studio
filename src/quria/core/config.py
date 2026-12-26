@@ -45,6 +45,7 @@ class SourcesConfig:
     master_db: SourceSpec = field(default_factory=SourceSpec)
     jp_textures: SourceSpec = field(default_factory=SourceSpec)
     global_datamine_root: str = ""
+    serif_reference_root: str = ""
     name_dictionary: SourceSpec = field(default_factory=SourceSpec)
     va_dictionary: SourceSpec = field(default_factory=SourceSpec)
     unit_names_fallback: SourceSpec = field(default_factory=SourceSpec)
@@ -64,6 +65,7 @@ class OutputsConfig:
     active_en_dir: str = ""
     global_subdir: str = "Global"
     recolor_subdir: str = "Re_Color"
+    refit_subdir: str = "Re_Fit"
     reimage_subdir: str = "Re_Image"
     manual_subdir: str = "Manual"
     work_dir: str = "_work/quria_name"
@@ -141,11 +143,23 @@ class QuriaConfig:
             return root / "name"
         if (root / "a" / "unit").is_dir():
             return root / "a" / "unit" / "name"
+        # Do not treat a Serif-only reference archive (e.g. reference/crunchyroll/)
+        # as an external Name datamine root.
+        is_serif_only = (
+            root.name.casefold() == "serif"
+            or (root / "serif").is_dir()
+            or (
+                root.is_dir()
+                and any(p.is_file() and SERIF_RE.fullmatch(p.name) for p in root.iterdir())
+                and not any(p.is_file() and NAME_RE.fullmatch(p.name) for p in root.rglob("*"))
+            )
+        )
+        if is_serif_only:
+            return None
         return root
 
-    @property
-    def global_serif_reference_path(self) -> Optional[Path]:
-        root = self.resolve_path(self.sources.global_datamine_root)
+    @staticmethod
+    def _resolve_serif_reference_dir(root: Optional[Path]) -> Optional[Path]:
         if root is None:
             return None
         for sub in ("serif", "a/unit/serif"):
@@ -156,6 +170,13 @@ class QuriaConfig:
         ):
             return root
         return root / "serif"
+
+    @property
+    def global_serif_reference_path(self) -> Optional[Path]:
+        explicit = self.resolve_path(self.sources.serif_reference_root)
+        if explicit is not None:
+            return self._resolve_serif_reference_dir(explicit)
+        return self._resolve_serif_reference_dir(self.resolve_path(self.sources.global_datamine_root))
 
     @property
     def has_crunchyroll_serif_reference(self) -> bool:
@@ -184,11 +205,11 @@ class QuriaConfig:
                 and any(p.is_file() and SERIF_RE.fullmatch(p.name) for p in ext_root.rglob("*.png"))
             )
             return (
-                bool(self.sources.global_datamine_root.strip())
+                bool(self.sources.serif_reference_root.strip())
                 or has_ext_serif
                 or self.has_crunchyroll_serif_reference
             )
-        return bool(self.sources.global_datamine_root.strip())
+        return self.global_name_reference_path is not None
 
     @property
     def reference_audit(self) -> bool:
@@ -308,6 +329,7 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
         master_db=_parse_source_spec(src_raw.get("master_db")),
         jp_textures=_parse_source_spec(src_raw.get("jp_textures")),
         global_datamine_root=str(src_raw.get("global_datamine_root", "") or ""),
+        serif_reference_root=str(src_raw.get("serif_reference_root", "") or ""),
         name_dictionary=_parse_source_spec(src_raw.get("name_dictionary")),
         va_dictionary=_parse_source_spec(src_raw.get("va_dictionary")),
         unit_names_fallback=_parse_source_spec(src_raw.get("unit_names_fallback")),
@@ -324,6 +346,7 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
         active_en_dir=str(out_raw.get("active_en_dir", "") or ""),
         global_subdir=str(out_raw.get("global_subdir", "Global") or "Global"),
         recolor_subdir=str(out_raw.get("recolor_subdir", "Re_Color") or "Re_Color"),
+        refit_subdir=str(out_raw.get("refit_subdir", "Re_Fit") or "Re_Fit"),
         reimage_subdir=str(out_raw.get("reimage_subdir", "Re_Image") or "Re_Image"),
         manual_subdir=str(out_raw.get("manual_subdir", "Manual") or "Manual"),
         work_dir=str(out_raw.get("work_dir", "_work/quria_name") or "_work/quria_name"),
@@ -683,6 +706,28 @@ def run_preflight(config: QuriaConfig, *, module_id: Optional[str] = None) -> Pr
                 required=False,
             )
         )
+        if module == "serif":
+            root_pngs = sum(1 for p in en_dir.iterdir() if p.is_file() and SERIF_RE.fullmatch(p.name))
+            if crunchy_count > 0 or root_pngs > 0:
+                notes = []
+                if crunchy_count > 0:
+                    notes.append(f"{crunchy_count} PNG(s) in legacy Crunchyroll/")
+                if root_pngs > 0:
+                    notes.append(f"{root_pngs} loose PNG(s) in Serif root")
+                items.append(
+                    PreflightItem(
+                        "serif_legacy_layout",
+                        "Serif Legacy / Duplicate Risk",
+                        "WARNING",
+                        (
+                            f"Found {', '.join(notes)} inside active Alpha/Serif/. "
+                            "Move fan-made root PNGs into Manual/ and relocate Crunchyroll/ outside src/ "
+                            "(e.g. reference/crunchyroll/serif/) to avoid AlphaSwap duplicate shadowing."
+                        ),
+                        str(en_dir),
+                        required=False,
+                    )
+                )
 
     items.append(
         PreflightItem(

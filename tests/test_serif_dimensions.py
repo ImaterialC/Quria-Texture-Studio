@@ -74,9 +74,17 @@ class TestSerifDimensions(unittest.TestCase):
         self.assertIsNone(data["chara_serif_140901.png"].reference_path)
         self.assertEqual(data[root.name].reference_path, ref)
         self.assertIsNone(data[root.name].active_en_path)
-        self.assertEqual(data[root.name].source_en_path, root)
-        self.assertEqual(data[root.name].en_source_label, "Patch — Root Manual (Alpha/Serif/)")
-        self.assertEqual(data[root.name].output_path.read_bytes(), root.read_bytes())
+        self.assertEqual(data[root.name].source_en_path, ref)
+        self.assertEqual(data[root.name].en_source_label, "External Global Datamine")
+        self.assertEqual(data[root.name].output_path.read_bytes(), ref.read_bytes())
+
+        # A loose root PNG without an external/official match is never promoted to Global/ or Re_Fit/.
+        jp_loose = banner(self.root / "CDN/a/unit/serif/chara_serif_141001.png", (512, 64), (10, 10, 200, 50))
+        loose_only = banner(self.en / "chara_serif_141001.png", (512, 64), (10, 10, 200, 50))
+        self.assertEqual(self.run_offline()[loose_only.name].problem, "UNORGANIZED_ROOT_MANUAL")
+        self.assertIsNone(self.run_offline()[loose_only.name].output_path)
+        loose_only.unlink()
+        jp_loose.unlink()
         with self.reports["dimension_audit"].open(encoding="utf-8-sig") as stream:
             rows = list(csv.DictReader(stream))
         self.assertEqual(sum(r["filename"] == self.variant for r in rows), 2)
@@ -89,8 +97,11 @@ class TestSerifDimensions(unittest.TestCase):
             self.run_offline()
 
     def test_pad_trim_exact_and_stale_outputs(self):
+        # Place official REFRAME reference in an external archive so active tree remains duplicate-free.
+        ext_serif = self.root / "ref_archive/serif"
+        src = banner(ext_serif / self.variant, (620, 64), (70, 2, 578, 62))
+        self.cfg.sources.serif_reference_root = str(ext_serif.parent)
         banner(self.legacy, (256, 64), (5, 5, 250, 60))
-        src = banner(self.en / self.variant, (620, 64), (70, 2, 578, 62))
         data = self.run_offline()
         trim = data[self.variant]
         self.assertEqual(trim.dimension_action, "REFRAME")
@@ -113,6 +124,10 @@ class TestSerifDimensions(unittest.TestCase):
         banner(trim.output_path, (512, 64), (5, 5, 490, 59))
         with self.assertRaisesRegex(RuntimeError, "Unreferenced"):
             self.validate()
+        # Recreate clean run without Manual/ override conflict
+        self.legacy.unlink()
+        self.run_offline()
+        self.validate()
 
     def test_dimension_and_pixel_validator(self):
         data = self.run_offline()
@@ -145,25 +160,26 @@ class TestSerifDimensions(unittest.TestCase):
         from quria.core.guards import sha256_file
         from quria.core.plugin import BUCKET_EXACT_MATCH, BUCKET_MISSING_MASTER
 
-        for use_name_only_root in (False, True):
+        for use_external_archive in (False, True):
             with TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 cfg = _build_serif_workspace(root)
                 en = cfg.active_en_path_for("serif")
                 legacy = en / "Crunchyroll/chara_serif_105801.png"
-
-                crunchy = banner(legacy, (256, 64), (5, 5, 250, 60))
                 installed_global = banner(en / "Global/Pecorine/chara_serif_105801.png", (512, 64), (10, 5, 502, 60))
                 installed_reimage = banner(en / "Re_Image/Pecorine/chara_serif_105801_03.png", (1024, 32), (10, 4, 900, 28))
-                global_root = ""
-                if use_name_only_root:
-                    name_only_root = root / "en_texture/unit"
-                    (name_only_root / "name").mkdir(parents=True)
-                    banner(name_only_root / "name/chara_name_1058.png", (256, 128), (0, 0, 256, 128))
-                    global_root = str(name_only_root)
 
-                with self.subTest(global_datamine_root=global_root):
-                    cfg.sources.global_datamine_root = global_root
+                if use_external_archive:
+                    legacy.unlink()
+                    ext_serif = root / "reference/crunchyroll/serif"
+                    crunchy = banner(ext_serif / "chara_serif_105801.png", (256, 64), (5, 5, 250, 60))
+                    cfg.sources.serif_reference_root = str(ext_serif.parent)
+                    expected_ref_label = "External Global Datamine"
+                else:
+                    crunchy = banner(legacy, (256, 64), (5, 5, 250, 60))
+                    expected_ref_label = "Patch — Crunchyroll/ (Legacy Fallback)"
+
+                with self.subTest(use_external_archive=use_external_archive):
                     cfg.options.reference_mode = "auto"
                     self.assertTrue(cfg.reference_audit_for("serif"))
 
@@ -173,7 +189,7 @@ class TestSerifDimensions(unittest.TestCase):
 
                     result = self.mod.run(cfg, allow_network=False)
                     data = {d.filename: d for d in result.decisions}
-                    padded = data[legacy.name]
+                    padded = data["chara_serif_105801.png"]
                     self.assertEqual(padded.bucket, BUCKET_EXACT_MATCH)
                     self.assertEqual(padded.dimension_action, "PAD")
                     self.assertTrue(padded.padded)
@@ -192,9 +208,14 @@ class TestSerifDimensions(unittest.TestCase):
                     self.assertTrue(draft.output_path and draft.output_path.is_file())
                     self.assertIn("Draft_Rendered", draft.output_path.parts)
 
-                    self.mod.validate(cfg, check_git_clean=False, allow_network=False)
+                    if use_external_archive:
+                        self.mod.validate(cfg, check_git_clean=False, allow_network=False)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "Duplicate active texture filenames detected"):
+                            self.mod.validate(cfg, check_git_clean=False, allow_network=False)
+
                     promo = self.mod.promote(cfg, apply_changes=True, allow_network=False)
-                    self.assertNotIn(legacy.name, [d.name for _, d in promo.promoted_global])
+                    self.assertNotIn("chara_serif_105801.png", [d.name for _, d in promo.promoted_global])
                     self.assertNotIn("chara_serif_105801_03.png", [d.name for _, d in promo.promoted_reimage])
                     with self.assertRaises(ValueError):
                         self.mod.approve_single(cfg, padded)
@@ -207,7 +228,7 @@ class TestSerifDimensions(unittest.TestCase):
 
                     gallery = result.reports["gallery"].read_text(encoding="utf-8")
                     self.assertIn("Existing (3)", gallery)
-                    self.assertIn("Global Datamine — Patch — Crunchyroll/ (Legacy Fallback) (256x64)", gallery)
+                    self.assertIn(f"Global Datamine — {expected_ref_label} (256x64)", gallery)
                     self.assertIn("Existing — Patch — Global/ (Installed) (512x64)", gallery)
                     self.assertIn("Product — Staged Output — Lossless Pad (512x64)", gallery)
 
@@ -218,19 +239,23 @@ class TestSerifDimensions(unittest.TestCase):
                 im = Image.new("RGBA", (w + 20, 64))
                 im.paste("white", (10, 4, w + 10, 60))
                 self.assertEqual(measure(im, (512, 64)).action, action)
-        banner(self.legacy, (1024, 32), (4, 3, 1020, 29))
+        # Relocate official reference outside active tree so post-promote validate() sees zero duplicates.
+        ext_serif = self.root / "ext_ref/serif"
+        self.legacy.unlink()
+        ext_legacy = banner(ext_serif / self.legacy.name, (1024, 32), (4, 3, 1020, 29))
         banner(self.en / self.variant, (512, 64), (10, 1, 450, 63))
-        overflow = self.en / "Crunchyroll/chara_serif_105801_03.png"
+        overflow = ext_serif / "chara_serif_105801_03.png"
         banner(overflow, (512, 64), (5, 4, 490, 59))
+        self.cfg.sources.serif_reference_root = str(ext_serif.parent)
         data = self.run_offline()
-        squeezed = data[self.legacy.name]
+        squeezed = data[ext_legacy.name]
         self.assertAlmostEqual(squeezed.scale_x, 512 / (1016 * 64 / 26), places=6)
         self.assertIn("Squeezed_Review", squeezed.output_path.parts)
         self.assertEqual(squeezed.resize_scale, 64 / 26)
         self.assertEqual(squeezed.height_ratio, 1.0)
         with Image.open(squeezed.output_path) as im:
             assert_nonempty_canvas_fit(im, (512, 64))
-        self.assertEqual(data[self.variant].dimension_action, "EXACT")
+        self.assertEqual(data[self.variant].problem, "UNORGANIZED_ROOT_MANUAL")
         self.assertEqual(data[overflow.name].mapping_status, "DIMENSION_MISMATCH")
         self.assertTrue(data[overflow.name].draft_rendered)
         self.assertIn(overflow.name, self.reports["unmapped_serifs"].read_text(encoding="utf8"))
@@ -239,8 +264,11 @@ class TestSerifDimensions(unittest.TestCase):
         self.assertIn("Resize ", self.reports["gallery"].read_text(encoding="utf8"))
         self.validate()
         result = self.mod.promote(self.cfg, apply_changes=True, allow_network=False)
-        self.assertIn(self.legacy.name, [dest.name for _, dest in result.promoted_reimage])
-        self.assertNotIn(self.legacy.name, [dest.name for _, dest in result.promoted_global])
+        self.assertIn(ext_legacy.name, [dest.name for _, dest in result.promoted_refit])
+        self.assertNotIn(ext_legacy.name, [dest.name for _, dest in result.promoted_reimage])
+        self.assertNotIn(ext_legacy.name, [dest.name for _, dest in result.promoted_global])
+        self.assertTrue((self.en / "Re_Fit/Pecorine" / ext_legacy.name).is_file())
+        self.assertIn(overflow.name, [dest.name for _, dest in result.promoted_reimage])
         self.validate()
 
     def test_two_line_hold_and_verified_replacement(self):

@@ -155,11 +155,13 @@ def test_existing_en_over_limit_proposal_is_reproduced_and_held_from_bulk_promot
             assert proposal.getchannel("A").getbbox() == (0, 16, 512, 48)
         mod.validate(cfg, check_git_clean=False, allow_network=False)
         bulk = mod.promote(cfg, apply_changes=True, allow_network=False)
+        assert source.name not in [dest.name for _, dest in bulk.promoted_refit]
         assert source.name not in [dest.name for _, dest in bulk.promoted_reimage]
         assert any(source.name in path.name and "OVER_LIMIT_PROPOSAL" in reason for path, reason in bulk.skipped)
         approved = mod.approve_single(cfg, decision)
-        assert approved.is_relative_to(en / "Re_Image")
+        assert approved.is_relative_to(en / "Re_Fit")
         assert not approved.is_relative_to(en / "Global")
+        assert not approved.is_relative_to(en / "Re_Image")
 
 
 def test_three_stage_waterfall_boundaries_and_over_limit_layout_proposal():

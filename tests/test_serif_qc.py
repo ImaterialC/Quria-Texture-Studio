@@ -262,7 +262,7 @@ class TestSerifQC(unittest.TestCase):
 
     def test_html_modes_selection_contact_sheet_and_protected_provenance(self) -> None:
         protected = {}
-        for folder in ("Global", "Crunchyroll", "Manual", "Re_Image"):
+        for folder in ("Global", "Crunchyroll", "Manual", "Re_Fit", "Re_Image"):
             path = self.serif_root / folder / "sentinel.bin"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes((folder + "-preserve").encode())
