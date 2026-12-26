@@ -78,14 +78,15 @@ def scan_en_serif_tree(
     global_subdir: str = "Global",
     manual_subdir: str = "Manual",
     recolor_subdir: str = "Re_Color",
+    refit_subdir: str = "Re_Fit",
     reimage_subdir: str = "Re_Image",
     excluded_release_dirs: Iterable[str] = ("New folder", "[Dump]", "Template"),
     include_excluded: bool = False,
 ) -> tuple[dict[tuple[int, str], list[SerifAssetInfo]], set[tuple[int, str]], dict[str, str]]:
     """Index existing active EN Serif assets strictly by `(unit_id, variant)`.
 
-    Supports `Global/`, read-only legacy Crunchyroll/,
-    `Manual/`, `Re_Color/`, `Re_Image/`, and root manual PNGs (`Root`).
+    Supports `Global/`, read-only legacy `Crunchyroll/`,
+    `Manual/`, `Re_Color/`, `Re_Fit/`, `Re_Image/`, and root manual PNGs (`Root`).
     """
     active_by_key: dict[tuple[int, str], list[SerifAssetInfo]] = defaultdict(list)
     excluded_keys: set[tuple[int, str]] = set()
@@ -98,9 +99,10 @@ def scan_en_serif_tree(
     global_lower = global_subdir.casefold()
     manual_lower = manual_subdir.casefold()
     recolor_lower = recolor_subdir.casefold()
+    refit_lower = refit_subdir.casefold()
     reimage_lower = reimage_subdir.casefold()
 
-    for ref_sub in (global_subdir, "Crunchyroll", reimage_subdir):
+    for ref_sub in (global_subdir, "Crunchyroll", refit_subdir, reimage_subdir):
         ref_dir = en_root / ref_sub
         if ref_dir.is_dir():
             for child in sorted(ref_dir.iterdir()):
@@ -134,6 +136,8 @@ def scan_en_serif_tree(
             provenance = "Manual"
         elif top_lower == recolor_lower:
             provenance = "Re_Color"
+        elif top_lower == refit_lower:
+            provenance = "Re_Fit"
         elif top_lower == reimage_lower:
             provenance = "Re_Image"
         elif in_excluded:
@@ -159,12 +163,14 @@ def scan_en_serif_tree(
 
     # Sort each key's list deterministically by provenance priority
     priority = {
-        "Global": 0,
-        "Manual": 1,
-        "Re_Image": 2,
-        "Re_Color": 3,
-        "Root": 4,
-        "ExcludedIncluded": 5,
+        "Manual": 0,
+        "Global": 1,
+        "Re_Fit": 2,
+        "Re_Image": 3,
+        "Re_Color": 4,
+        "Root": 5,
+        "Crunchyroll": 6,
+        "ExcludedIncluded": 7,
     }
     for ident in active_by_key:
         active_by_key[ident].sort(key=lambda a: (priority.get(a.provenance, 9), a.relative_path.casefold()))
@@ -172,7 +178,7 @@ def scan_en_serif_tree(
     return active_by_key, excluded_keys, preferred_folder_map
 
 
-ORGANIZED = {"Global", "Manual", "Re_Color", "Re_Image"}
+ORGANIZED = {"Global", "Manual", "Re_Color", "Re_Fit", "Re_Image"}
 
 
 def external_references(root: Optional[Path]) -> dict[tuple[int, str], list[Path]]:

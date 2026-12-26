@@ -42,12 +42,14 @@
     },
     "serif_overrides": "serif_overrides.json",
     "serif_qc_samples": "",
-    "global_datamine_root": ""
+    "global_datamine_root": "",
+    "serif_reference_root": ""
   },
   "outputs": {
     "active_en_dir": "",
     "global_subdir": "Global",
     "recolor_subdir": "Re_Color",
+    "refit_subdir": "Re_Fit",
     "reimage_subdir": "Re_Image",
     "manual_subdir": "Manual",
     "work_dir": "_work/quria_name"

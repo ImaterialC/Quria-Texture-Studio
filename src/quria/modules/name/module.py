@@ -1171,6 +1171,7 @@ class NameTextureModule(TextureModule):
         move_files: bool = False,
         from_exact_dir: Optional[Path] = None,
         from_recolor_dir: Optional[Path] = None,
+        from_refit_dir: Optional[Path] = None,
         from_draft_dir: Optional[Path] = None,
         allow_network: bool = True,
     ) -> PromoteResult:
@@ -1182,6 +1183,7 @@ class NameTextureModule(TextureModule):
           - reports/Draft_Rendered/ -> Re_Image/<Character>/ (+ alt fan-out to Re_Image/)
           - Manual/                 -> STRICTLY READ-ONLY across all operations.
         """
+        del from_refit_dir  # Name module does not use Re_Fit/.
         en_dir = config.active_en_path_for("name")
         if en_dir is None or not en_dir.is_dir():
             raise FileNotFoundError(f"Active EN directory not found: {en_dir}")

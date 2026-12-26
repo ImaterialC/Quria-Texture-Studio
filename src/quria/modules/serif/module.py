@@ -363,10 +363,10 @@ def _write_serif_reports(
         "| Bucket | Count | Action / Destination |",
         "|---|---:|---|",
         f"| EXISTING | {counts[BUCKET_EXISTING]} | Matching organized EN assets |",
-        f"| EXACT_MATCH | {counts[BUCKET_EXACT_MATCH]} | Lossless staging for Global/ |",
+        f"| EXACT_MATCH | {counts[BUCKET_EXACT_MATCH]} | Lossless staging (`Staged_Exact_Match/`) -> promote add-only to `Global/` |",
         f"| `{BUCKET_MISSING_MASTER}` | {counts[BUCKET_MISSING_MASTER]} | Verified EN serif mapped ({draft_count} rendered in `reports/Draft_Rendered/`) -> promote to `Re_Image/` (zero fan-out) |",
         f"| `{BUCKET_UNMAPPED_TEXT}` | {counts[BUCKET_UNMAPPED_TEXT]} | Guardrail blocked (never renders raw JP or `catch_copy`); JP ref in `reports/Missing_Masters/` & template in `unmapped_serifs.csv` |",
-        f"| `{BUCKET_SPECIAL_STYLE}` | {counts[BUCKET_SPECIAL_STYLE]} | Logged in `special_style_review.csv` |",
+        f"| `{BUCKET_SPECIAL_STYLE}` | {counts[BUCKET_SPECIAL_STYLE]} | Transformed official art (`Squeezed_Review/` / `Unwrapped_Review/`) -> `Re_Fit/`; manual/review items logged |",
         "",
         "## Variant Breakdown",
         "",
@@ -540,12 +540,16 @@ class SerifTextureModule(TextureModule):
         work_dir = config.work_path_for("serif")
         active = config.active_en_path_for("serif")
         external = config.global_serif_reference_path
+        serif_ref_raw = config.resolve_path(config.sources.serif_reference_root)
         jp = config.jp_source_for("serif").resolved_local_path(config.base_dir)
-        for root in (active, external, jp):
+        for root in (active, external, serif_ref_raw, jp):
             if root and (root == work_dir or root in work_dir.parents or work_dir in root.parents):
                 raise ProtectedPathError(f"Serif staging overlaps an input folder: {root}")
-        if active and external and (active == external or active in external.parents or external in active.parents):
-            raise ProtectedPathError("External Serif references must be separate from active EN.")
+        for ext_candidate in (external, serif_ref_raw):
+            if active and ext_candidate and (
+                active == ext_candidate or active in ext_candidate.parents or ext_candidate in active.parents
+            ):
+                raise ProtectedPathError("External Serif references must be separate from active EN.")
         fetcher = AssetFetcher(cache_dir=work_dir / "cache")
         base_dir = config.base_dir
 
@@ -609,7 +613,13 @@ class SerifTextureModule(TextureModule):
         out_cfg = config.outputs
         ensure_safe_subdirs(
             en_dir,
-            (out_cfg.global_subdir, out_cfg.manual_subdir, out_cfg.recolor_subdir, out_cfg.reimage_subdir),
+            (
+                out_cfg.global_subdir,
+                out_cfg.manual_subdir,
+                out_cfg.recolor_subdir,
+                out_cfg.refit_subdir,
+                out_cfg.reimage_subdir,
+            ),
         )
         guard = ProtectedFolderGuard(
             en_dir,
@@ -662,6 +672,7 @@ class SerifTextureModule(TextureModule):
             global_subdir=out_cfg.global_subdir,
             manual_subdir=out_cfg.manual_subdir,
             recolor_subdir=out_cfg.recolor_subdir,
+            refit_subdir=out_cfg.refit_subdir,
             reimage_subdir=out_cfg.reimage_subdir,
             excluded_release_dirs=config.options.excluded_release_dirs,
             include_excluded=config.options.include_excluded_dirs,
@@ -771,9 +782,16 @@ class SerifTextureModule(TextureModule):
             origin = ("EXTERNAL_GLOBAL" if ref_kind == "External" else "REPO_GLOBAL_FALLBACK") if ref else ""
             record = db_records.get(tex_id)
 
-            source = paths.get("Root") or ref
+            human_source = paths.get("Manual") or paths.get("Root")
             if active and not is_reference_audit:
                 source = active
+                source_kind = active_asset.provenance if active_asset else ""
+            elif ref is not None:
+                source = ref
+                source_kind = ref_kind
+            else:
+                source = human_source
+                source_kind = "Manual" if "Manual" in paths else ("Root" if "Root" in paths else "")
             if record is None and source is None:
                 decisions.append(
                     TriageDecision(
@@ -831,7 +849,8 @@ class SerifTextureModule(TextureModule):
             dec.proposal = "Supply verified EN Serif text and rerun to create a Re_Image draft."
             if source:
                 fit = fits[source]
-                kind = next(kind for kind, path in candidates if path == source)
+                kind = source_kind or next(k for k, path in candidates if path == source)
+                is_official_source = kind in {"External", "Crunchyroll", "Global"}
                 dec.en_source_label = _serif_source_label(kind)
                 dec.source_sha256 = sha256_file(source)
                 dec.visible_ink_bbox = str(visible_box(read_rgba(source)))
@@ -847,77 +866,113 @@ class SerifTextureModule(TextureModule):
                     "SQUEEZE": "WIDTH_SQUEEZE", "DIMENSION_MISMATCH": "DIMENSION_MISMATCH",
                 }.get(fit.action, fit.action)
                 override = text_res.source == "serif_override" and text_res.resolved
-                reviewed = review_transform_details(read_rgba(source), target)
-                if not fit.two_line and fit.action in {"EXACT", "PAD", "REFRAME"}:
-                    reviewed = None  # Lossless Global candidates always take priority over cleanup.
                 if override:
                     if fit.action == "DIMENSION_MISMATCH":
                         dec.mapping_status = fit.action
                     dec.bucket = BUCKET_SPECIAL_STYLE
                     dec.proposal = "Review the explicit correction as a Re_Image draft."
-                elif reviewed is not None and reviewed.image is not None:
-                    dec.bucket = BUCKET_SPECIAL_STYLE
-                    dec.dimension_action = reviewed.action
-                    dec.problem = "OVER_LIMIT_PROPOSAL" if reviewed.limit_exceeded else reviewed.action
-                    dec.scale_x = reviewed.scale_x
-                    dec.resize_scale = reviewed.resize_scale
-                    dec.height_ratio = reviewed.height_ratio
-                    dec.limit_exceeded = reviewed.limit_exceeded
-                    dec.proposal = (
-                        "Visual proposal is below the automatic fit floor; inspect manually. Bulk promotion is held."
-                        if reviewed.limit_exceeded else
-                        "Review transformed artwork for Re_Image promotion."
-                    )
-                    dec.reason = {
-                        "TWO_LINE_UNWRAPPED": "Separated two-line artwork staged as a single line for review.",
-                        "WIDTH_SQUEEZE": "Width-only squash staged for review.",
-                        "EDGE_CLEANED": "Isolated edge residue cleaned and staged for review.",
-                        "ENLARGED": "EN ink enlarged proportionally to the full JP canvas height.",
-                        "RESIZED": "EN ink resized proportionally to the full JP canvas height.",
-                        "OVER_LIMIT_PROPOSAL": "Fit exceeds the 10% width / 50% height floor; visual proposal retained for manual review.",
-                    }.get(reviewed.action, "Transformed EN artwork staged for review.")
-                    dest_root = unwrap_root if reviewed.action == "TWO_LINE_UNWRAPPED" else squeeze_root
-                    dest = dest_root / folder_name / jp_path.name
-                    guard.assert_run_writable(dest)
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    reviewed.image.save(dest)
-                    dec.output_path = dest
-                    continue
-                elif fit.two_line or fit.action in {"EMPTY", "DIMENSION_MISMATCH"}:
-                    dec.bucket = BUCKET_SPECIAL_STYLE
-                    dec.mapping_status = fit.action if not fit.two_line or fit.action == "DIMENSION_MISMATCH" else "TWO_LINE"
-                    dec.problem = "TWO_LINE_NEEDS_RERENDER" if fit.two_line else dec.problem
-                    dec.proposal = "Supply verified EN text to render a single-line Re_Image draft."
-                    if fit.two_line:
-                        dec.reason += " Suspected two-line original held for review."
-                elif not record:
-                    dec.bucket = BUCKET_SPECIAL_STYLE
-                    dec.mapping_status = "NO_METADATA"
-                    dec.reason += " Unit missing from master.db."
-                    continue
-                elif fit.action == "EXACT" and source == active and not is_reference_audit:
-                    dec.bucket = BUCKET_EXISTING
-                    continue
-                elif fit.action in {"PAD", "REFRAME"} and not config.options.pad_canvas:
-                    dec.bucket = BUCKET_SPECIAL_STYLE
-                    dec.reason += " Canvas padding disabled."
-                    continue
-                else:
-                    dec.bucket = BUCKET_EXACT_MATCH
-                    dest = exact_root / folder_name / jp_path.name
-                    guard.assert_run_writable(dest)
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    if fit.action == "EXACT":
-                        shutil.copyfile(source, dest)
+                elif not is_official_source:
+                    # Human-authored (Manual/, Root) or already-derived (Re_Fit/, Re_Image/, Re_Color/)
+                    # assets must NEVER enter Staged_Exact_Match/ (-> Global/) or Re_Fit/.
+                    if kind == "Root":
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.mapping_status = (
+                            "ROOT_MANUAL"
+                            if (fit.size == target and not fit.two_line)
+                            else (fit.action if not fit.two_line or fit.action == "DIMENSION_MISMATCH" else "TWO_LINE")
+                        )
+                        dec.problem = "UNORGANIZED_ROOT_MANUAL"
+                        dec.proposal = "Move loose fan-made PNG into Manual/ (never Global/ or Re_Fit/)."
+                        dec.reason = f"Loose root PNG ({source.name}) cannot enter Global/ or Re_Fit/; move to Manual/."
+                        continue
+                    if kind == "Manual":
+                        if fit.size == target and not fit.two_line:
+                            dec.bucket = BUCKET_EXISTING
+                            dec.problem = "EXISTING_MANUAL"
+                            dec.proposal = "Preserved in Manual/ (strictly read-only)."
+                            dec.reason = f"Existing human-authored asset in Manual/ ({source.name})."
+                            continue
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.mapping_status = fit.action if not fit.two_line or fit.action == "DIMENSION_MISMATCH" else "TWO_LINE"
+                        dec.problem = "TWO_LINE_NEEDS_RERENDER" if fit.two_line else "MANUAL_DIMENSION_MISMATCH"
+                        dec.proposal = "Manual/ asset is strictly read-only; inspect or supply serif_overrides.json for a Re_Image draft."
+                        if fit.two_line:
+                            dec.reason += " Suspected two-line Manual asset held for review."
+                    elif fit.action == "EXACT" and not fit.two_line and source == active and not is_reference_audit:
+                        dec.bucket = BUCKET_EXISTING
+                        continue
                     else:
-                        centered(read_rgba(source), fit, target).save(dest)
-                        dec.padded = True
-                        dec.padding_offset = str(fit.offset(target))
-                    dec.scale_x = 1.0
-                    dec.resize_scale = 1.0
-                    dec.height_ratio = 1.0
-                    dec.output_path = dest
-                    continue
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.mapping_status = fit.action if not fit.two_line or fit.action == "DIMENSION_MISMATCH" else "TWO_LINE"
+                        dec.problem = "TWO_LINE_NEEDS_RERENDER" if fit.two_line else dec.problem
+                        dec.proposal = "Installed derived asset does not match JP dimensions; inspect or re-render via serif_overrides.json."
+                else:
+                    reviewed = review_transform_details(read_rgba(source), target)
+                    if not fit.two_line and fit.action in {"EXACT", "PAD", "REFRAME"}:
+                        reviewed = None  # Lossless Global candidates always take priority over cleanup.
+                    if reviewed is not None and reviewed.image is not None:
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.dimension_action = reviewed.action
+                        dec.problem = "OVER_LIMIT_PROPOSAL" if reviewed.limit_exceeded else reviewed.action
+                        dec.scale_x = reviewed.scale_x
+                        dec.resize_scale = reviewed.resize_scale
+                        dec.height_ratio = reviewed.height_ratio
+                        dec.limit_exceeded = reviewed.limit_exceeded
+                        dec.proposal = (
+                            "Visual proposal is below the automatic fit floor; inspect manually. Bulk promotion is held."
+                            if reviewed.limit_exceeded else
+                            "Review transformed artwork for Re_Fit promotion."
+                        )
+                        dec.reason = {
+                            "TWO_LINE_UNWRAPPED": "Separated two-line artwork staged as a single line for Re_Fit review.",
+                            "WIDTH_SQUEEZE": "Width-only squash staged for Re_Fit review.",
+                            "EDGE_CLEANED": "Isolated edge residue cleaned and staged for Re_Fit review.",
+                            "ENLARGED": "EN ink enlarged proportionally to the full JP canvas height for Re_Fit review.",
+                            "RESIZED": "EN ink resized proportionally to the full JP canvas height for Re_Fit review.",
+                            "OVER_LIMIT_PROPOSAL": "Fit exceeds the 10% width / 50% height floor; visual proposal retained for manual Re_Fit review.",
+                        }.get(reviewed.action, "Transformed EN artwork staged for Re_Fit review.")
+                        dest_root = unwrap_root if reviewed.action == "TWO_LINE_UNWRAPPED" else squeeze_root
+                        dest = dest_root / folder_name / jp_path.name
+                        guard.assert_run_writable(dest)
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        reviewed.image.save(dest)
+                        dec.output_path = dest
+                        continue
+                    elif fit.two_line or fit.action in {"EMPTY", "DIMENSION_MISMATCH"}:
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.mapping_status = fit.action if not fit.two_line or fit.action == "DIMENSION_MISMATCH" else "TWO_LINE"
+                        dec.problem = "TWO_LINE_NEEDS_RERENDER" if fit.two_line else dec.problem
+                        dec.proposal = "Supply verified EN text to render a single-line Re_Image draft."
+                        if fit.two_line:
+                            dec.reason += " Suspected two-line original held for review."
+                    elif not record:
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.mapping_status = "NO_METADATA"
+                        dec.reason += " Unit missing from master.db."
+                        continue
+                    elif fit.action == "EXACT" and source == active and not is_reference_audit:
+                        dec.bucket = BUCKET_EXISTING
+                        continue
+                    elif fit.action in {"PAD", "REFRAME"} and not config.options.pad_canvas:
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.reason += " Canvas padding disabled."
+                        continue
+                    else:
+                        dec.bucket = BUCKET_EXACT_MATCH
+                        dest = exact_root / folder_name / jp_path.name
+                        guard.assert_run_writable(dest)
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        if fit.action == "EXACT":
+                            shutil.copyfile(source, dest)
+                        else:
+                            centered(read_rgba(source), fit, target).save(dest)
+                            dec.padded = True
+                            dec.padding_offset = str(fit.offset(target))
+                        dec.scale_x = 1.0
+                        dec.resize_scale = 1.0
+                        dec.height_ratio = 1.0
+                        dec.output_path = dest
+                        continue
             else:
                 missing_dest = missing_masters_root / folder_name / jp_path.name
                 guard.assert_run_writable(missing_dest)
@@ -1020,6 +1075,7 @@ class SerifTextureModule(TextureModule):
         move_files: bool = False,
         from_exact_dir: Optional[Path] = None,
         from_recolor_dir: Optional[Path] = None,
+        from_refit_dir: Optional[Path] = None,
         from_draft_dir: Optional[Path] = None,
         allow_network: bool = True,
         include_over_limit: bool = False,
@@ -1034,7 +1090,13 @@ class SerifTextureModule(TextureModule):
         out_cfg = config.outputs
         ensure_safe_subdirs(
             en_dir,
-            (out_cfg.global_subdir, out_cfg.manual_subdir, out_cfg.recolor_subdir, out_cfg.reimage_subdir),
+            (
+                out_cfg.global_subdir,
+                out_cfg.manual_subdir,
+                out_cfg.recolor_subdir,
+                out_cfg.refit_subdir,
+                out_cfg.reimage_subdir,
+            ),
         )
         guard = ProtectedFolderGuard(
             en_dir,
@@ -1051,8 +1113,12 @@ class SerifTextureModule(TextureModule):
         jp_paths = {p.name.casefold(): p for p in discover_jp_textures(jp_root, CHARA_SERIF_RE)}
         rows = read_manifest(work_dir / "reports/manifest.csv")
         active, excluded, _ = scan_en_serif_tree(
-            en_root=en_dir, global_subdir=out_cfg.global_subdir, manual_subdir=out_cfg.manual_subdir,
-            recolor_subdir=out_cfg.recolor_subdir, reimage_subdir=out_cfg.reimage_subdir,
+            en_root=en_dir,
+            global_subdir=out_cfg.global_subdir,
+            manual_subdir=out_cfg.manual_subdir,
+            recolor_subdir=out_cfg.recolor_subdir,
+            refit_subdir=out_cfg.refit_subdir,
+            reimage_subdir=out_cfg.reimage_subdir,
             excluded_release_dirs=config.options.excluded_release_dirs,
             include_excluded=config.options.include_excluded_dirs,
         )
@@ -1087,19 +1153,36 @@ class SerifTextureModule(TextureModule):
                 result.skipped.append((path, "Organized or excluded Serif variant already exists"))
                 continue
             exact = row["bucket"] == BUCKET_EXACT_MATCH
-            requested = from_exact_dir if exact else from_draft_dir
+            is_draft = row.get("draft_rendered", "").strip().lower() in {"true", "1", "yes"}
+            if exact:
+                requested = from_exact_dir
+                subdir = out_cfg.global_subdir
+                promoted = result.promoted_global
+            elif is_draft:
+                requested = from_draft_dir
+                subdir = out_cfg.reimage_subdir
+                promoted = result.promoted_reimage
+            else:
+                requested = from_refit_dir
+                subdir = out_cfg.refit_subdir
+                promoted = result.promoted_refit
             if requested and not path.resolve().is_relative_to(requested.resolve()):
                 continue
             jp = jp_paths[path.name.casefold()]
-            verify_serif_output(row, work_dir, read_png_dimensions(jp), tuple(p for p in (en_dir, config.global_serif_reference_path) if p))
-            subdir = out_cfg.global_subdir if exact else out_cfg.reimage_subdir
+            verify_serif_output(
+                row,
+                work_dir,
+                read_png_dimensions(jp),
+                tuple(p for p in (en_dir, config.global_serif_reference_path) if p),
+                active_en_dir=en_dir,
+                manual_subdir=out_cfg.manual_subdir,
+            )
             dest = en_dir / subdir / path.parent.name / path.name
             guard.assert_promote_writable(dest, allow_global_add_only=exact)
             if dest.exists():
                 result.skipped.append((path, "Destination already exists"))
                 continue
             claimed.add(key)
-            promoted = result.promoted_global if exact else result.promoted_reimage
             promoted.append((path, dest))
             pending.append((path, dest))
 
@@ -1132,7 +1215,7 @@ class SerifTextureModule(TextureModule):
             config, apply_changes=True, move_files=move_file,
             include_over_limit=True, _selected=decision.output_path,
         )
-        for _, dest in result.promoted_global + result.promoted_reimage:
+        for _, dest in result.promoted_global + result.promoted_refit + result.promoted_reimage:
             return dest
         raise ValueError(f"Stale, excluded or already installed Serif: {decision.filename}")
 

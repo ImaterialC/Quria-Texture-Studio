@@ -23,6 +23,9 @@ from quria.core.name_resolver import contains_japanese_script, normalize_voice_j
 
 DEFAULT_HARD_EXCLUDED_DRAFT_IDS: frozenset[int] = frozenset({1185})
 _SERIF_FILENAME_RE = re.compile(r"^chara_serif_(\d+)(?:_(\d+))?\.png$", re.IGNORECASE)
+_ALPHASWAP_HASH_SUFFIX_RE = re.compile(
+    r"(?:\s*\[[0-9A-Fa-f]{6,}(?:-[0-9A-Fa-f]{6,})?\]|_[0-9A-Fa-f]{10}-[0-9A-Fa-f]{10})$"
+)
 
 
 def _serif_jp_lookup(jp_dir: Path) -> dict[str, Path]:
@@ -158,20 +161,67 @@ def verify_protected_git_clean(
             raise RuntimeError(f"Protected folder has uncommitted git changes: {rel}\n{res.stdout}")
 
 
+def _alphaswap_collision_key(path: Path) -> str:
+    """Normalize a PNG filename the same way AlphaSwap's TextureNameFromFile keys textures."""
+    stem = _ALPHASWAP_HASH_SUFFIX_RE.sub("", path.stem).strip()
+    return stem
+
+
+def verify_serif_alphaswap_scope(
+    active_serif_dir: Path,
+    *,
+    plugin_roots: Iterable[Path] = (),
+    extra_roots: Iterable[Path] = (),
+) -> int:
+    """Check active Serif keys against every supplied AlphaSwap-visible root using ordinal semantics."""
+    active_root = active_serif_dir.resolve()
+    alpha_root = active_root.parent if active_root.name.casefold() == "serif" else active_root
+    roots = [
+        alpha_root,
+        *(Path(root).resolve() for root in plugin_roots),
+        *(Path(root).resolve() for root in extra_roots),
+    ]
+    roots = list(dict.fromkeys(root for root in roots if root.is_dir()))
+
+    active_paths = {
+        path.resolve()
+        for path in active_root.rglob("*.png")
+        if path.name.startswith("chara_serif_")
+    } if active_root.is_dir() else set()
+    keys: dict[str, list[str]] = {}
+    for path in sorted(active_paths):
+        keys.setdefault(_alphaswap_collision_key(path), []).append(str(path))
+
+    seen_paths = set(active_paths)
+    for root in roots:
+        for path in root.rglob("*.png"):
+            resolved = path.resolve()
+            if resolved in seen_paths or not path.name.startswith("chara_serif_"):
+                continue
+            seen_paths.add(resolved)
+            key = _alphaswap_collision_key(path)
+            if key in keys:
+                keys[key].append(str(resolved))
+
+    duplicates = {key: paths for key, paths in keys.items() if len(paths) > 1}
+    if duplicates:
+        details = "\n".join(f"  {key}: {', '.join(paths)}" for key, paths in sorted(duplicates.items()))
+        raise RuntimeError(f"Duplicate active texture filenames detected (AlphaSwap exact ordinal scope):\n{details}")
+    return len(keys)
+
+
 def verify_unique_active_filenames(
     en_root: Path,
     excluded_dirs: Iterable[str] = ("New folder", "[Dump]", "Template"),
     *, serif: bool = False,
 ) -> int:
-    """Check installed assets. Legacy Serif inputs remain in place after promotion."""
+    """Enforce zero duplicate PNG texture keys across active folders (matching AlphaSwap scope)."""
     excluded_lower = {d.casefold() for d in excluded_dirs}
     by_name: dict[str, list[str]] = {}
     if not en_root.is_dir():
         return 0
     for path in en_root.rglob("*.png"):
         relative = path.relative_to(en_root)
-        if serif and (len(relative.parts) == 1 or relative.parts[0].casefold() == "crunchyroll"):
-            continue
         if any(part.casefold() in excluded_lower for part in relative.parts[:-1]):
             continue
         key = path.name.casefold()
@@ -180,7 +230,8 @@ def verify_unique_active_filenames(
     duplicates = {name: paths for name, paths in by_name.items() if len(paths) > 1}
     if duplicates:
         details = "\n".join(f"  {name}: {', '.join(paths)}" for name, paths in sorted(duplicates.items()))
-        raise RuntimeError(f"Duplicate active texture filenames detected:\n{details}")
+        qualifier = " (case-insensitive portability check)" if serif else ""
+        raise RuntimeError(f"Duplicate active texture filenames detected{qualifier}:\n{details}")
     return len(by_name)
 
 
@@ -491,7 +542,9 @@ def verify_serif_output(
     target: tuple[int, int],
     source_roots: tuple[Path, ...] = (),
     *,
-    fallback_fonts: Optional[Sequence["FontSpec"]] = None,
+    fallback_fonts: Optional[Sequence[FontSpec]] = None,
+    active_en_dir: Optional[Path] = None,
+    manual_subdir: str = "Manual",
 ) -> None:
     """Recheck lossless provenance and reproduce every deterministic Serif proposal."""
     import math
@@ -552,6 +605,19 @@ def verify_serif_output(
             raise RuntimeError(f"Invalid or changed original Serif source: {name}")
     elif not draft:
         raise RuntimeError(f"Missing original Serif source: {name}")
+
+    if source is not None and not draft:
+        # Staged_Exact_Match (-> Global/) and Re_Fit review outputs must derive only from
+        # official Global/Crunchyroll/External sources, never from Manual/ or loose root files.
+        en_label = (row.get("en_source_label") or "").strip()
+        if en_label.startswith(("Patch — Root Manual", "Patch — Manual/")):
+            raise RuntimeError(f"Non-official Serif source ({en_label}) cannot enter {stage}: {name}")
+        if active_en_dir is not None and source.resolve().is_relative_to(active_en_dir.resolve()):
+            rel_parts = source.resolve().relative_to(active_en_dir.resolve()).parts
+            if len(rel_parts) == 1 or rel_parts[0].casefold() in {manual_subdir.casefold(), "custom", "re_fit", "re_image", "re_color"}:
+                raise RuntimeError(
+                    f"Non-official Serif source ({'/'.join(rel_parts)}) cannot enter {stage}: {name}"
+                )
 
     if draft:
         text = row["target_text_en"].strip()
@@ -631,7 +697,15 @@ def verify_serif_output(
         raise RuntimeError(f"Changed Serif output: {name}")
 
 
-def verify_serif_staging(work: Path, jp: Path, rows: list[dict[str, str]], source_roots: tuple[Path, ...] = ()) -> tuple[int, int, int]:
+def verify_serif_staging(
+    work: Path,
+    jp: Path,
+    rows: list[dict[str, str]],
+    source_roots: tuple[Path, ...] = (),
+    *,
+    active_en_dir: Optional[Path] = None,
+    manual_subdir: str = "Manual",
+) -> tuple[int, int, int]:
     """Check current pixels and account for every staging file, including stale copies."""
     lookup = _serif_jp_lookup(jp)
     expected = set()
@@ -649,7 +723,14 @@ def verify_serif_staging(work: Path, jp: Path, rows: list[dict[str, str]], sourc
                     or row["jp_dimensions"] != sizes or _is_truthy(row.get("suspected_two_line"))):
                 raise RuntimeError(f"Invalid EXISTING Serif dimensions or layout: {name}")
         if row["bucket"] == "EXACT_MATCH" or row.get("output_path") or _is_truthy(row.get("draft_rendered")):
-            verify_serif_output(row, work, _dimensions(original), source_roots)
+            verify_serif_output(
+                row,
+                work,
+                _dimensions(original),
+                source_roots,
+                active_en_dir=active_en_dir,
+                manual_subdir=manual_subdir,
+            )
             expected.add(Path(row["output_path"]).resolve())
             exact += row["bucket"] == "EXACT_MATCH"
             padded += _is_truthy(row.get("padded"))
@@ -698,8 +779,29 @@ def validate_serif_run(
         if violations:
             raise RuntimeError("Protected folder snapshot mismatch:\n" + "\n".join(violations))
 
-    unique_count = verify_unique_active_filenames(en_root, excluded_dirs=excluded_release_dirs, serif=True)
-    exact_count, padded_count, draft_count = verify_serif_staging(work_root, jp_root, rows, tuple(p for p in (en_root, reference_root) if p))
+    # The exact AlphaSwap scan includes all of Alpha/ and any discoverable plugin root.
+    plugin_roots: list[Path] = []
+    for ancestor in (en_root, *en_root.parents):
+        for candidate in (
+            ancestor / "BepInEx" / "plugins" / "AlphaSwap",
+            ancestor / "plugins" / "AlphaSwap",
+            ancestor / "AlphaSwap",
+        ):
+            if candidate.is_dir():
+                plugin_roots.append(candidate.resolve())
+    verify_serif_alphaswap_scope(en_root, plugin_roots=plugin_roots)
+
+    # Keep the stricter case-insensitive check within active Serif as a portability guard.
+    del excluded_release_dirs
+    unique_count = verify_unique_active_filenames(en_root, excluded_dirs=(), serif=True)
+    exact_count, padded_count, draft_count = verify_serif_staging(
+        work_root,
+        jp_root,
+        rows,
+        tuple(p for p in (en_root, reference_root) if p),
+        active_en_dir=en_root,
+        manual_subdir=manual_subdir,
+    )
     missing_count = verify_missing_masters(
         work_root, jp_root, rows, buckets=("MISSING_MASTER", "UNMAPPED_TEXT", "SPECIAL_STYLE_REVIEW"), serif=True
     )

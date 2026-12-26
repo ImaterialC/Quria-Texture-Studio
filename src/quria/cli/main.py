@@ -62,6 +62,8 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
     _apply_source_override(config.sources.jp_textures, getattr(args, "jp_dir", None))
     if getattr(args, "global_datamine_root", None) is not None:
         config.sources.global_datamine_root = args.global_datamine_root
+    if getattr(args, "serif_ref_root", None) is not None:
+        config.sources.serif_reference_root = args.serif_ref_root
     if getattr(args, "reference_mode", None):
         config.options.reference_mode = args.reference_mode
     _apply_source_override(config.sources.name_dictionary, getattr(args, "name_dict", None))
@@ -88,6 +90,8 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
         config.outputs.global_subdir = str(args.global_subdir)
     if getattr(args, "recolor_subdir", None):
         config.outputs.recolor_subdir = str(args.recolor_subdir)
+    if getattr(args, "refit_subdir", None):
+        config.outputs.refit_subdir = str(args.refit_subdir)
     if getattr(args, "reimage_subdir", None):
         config.outputs.reimage_subdir = str(args.reimage_subdir)
     if getattr(args, "manual_subdir", None):
@@ -182,6 +186,8 @@ def build_cli_command(
 
     if config.sources.global_datamine_root:
         parts.extend(["--global-datamine-root", config.sources.global_datamine_root])
+    if is_serif and config.sources.serif_reference_root:
+        parts.extend(["--serif-ref-root", config.sources.serif_reference_root])
     if subcommand == "run":
         parts.extend(["--reference-mode", config.options.reference_mode])
         if apply_stage and not is_serif:
@@ -234,6 +240,7 @@ def _add_common_source_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--master-db", type=str, default=None, help="Override master.db local path or CDN URL.")
     parser.add_argument("--jp-dir", type=str, default=None, help="Shared datamine root (e.g. D:/CDN), legacy module folder or CDN zip URL.")
     parser.add_argument("--global-datamine-root", type=str, default=None, help="Read-only original Global EN datamine unit or Name folder; empty uses repository Global fallback.")
+    parser.add_argument("--serif-ref-root", type=str, default=None, help="Optional read-only official Serif reference root (overrides global-datamine-root for Serif).")
     parser.add_argument("--reference-mode", choices=("auto", "reference", "incremental"), default=None, help="Auto audits existing IDs when Global source is configured; reference audits all; incremental skips installed IDs.")
     parser.add_argument("--active-en-dir", type=str, default=None, help="Translation repository root (e.g. D:/PriconneRe-TL), or legacy module folder.")
     parser.add_argument("--work-dir", type=str, default=None, help="Override staging & reports work folder.")
@@ -248,6 +255,7 @@ def _add_common_source_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--serif-font", type=str, default=None, help="Override TrueType/OpenType font path specifically for Serif rendering.")
     parser.add_argument("--global-subdir", type=str, default=None, help="Override Global subdir name (default: Global).")
     parser.add_argument("--recolor-subdir", type=str, default=None, help="Override Re_Color subdir name (default: Re_Color).")
+    parser.add_argument("--refit-subdir", type=str, default=None, help="Override Re_Fit subdir name (default: Re_Fit).")
     parser.add_argument("--reimage-subdir", type=str, default=None, help="Override Re_Image subdir name (default: Re_Image).")
     parser.add_argument("--manual-subdir", type=str, default=None, help="Override Manual subdir name (default: Manual).")
     parser.add_argument("--offline", action="store_true", help="Disable network CDN fetching (use local files/cache only).")
@@ -309,11 +317,12 @@ def build_parser() -> argparse.ArgumentParser:
     # promote
     promo_p = sub.add_parser(
         "promote",
-        help="Promote approved staged assets (Staged_Exact_Match->Global add-only, Recolor->Re_Color, Drafts->Re_Image; Manual strictly read-only).",
+        help="Promote approved staged assets (Staged_Exact_Match->Global add-only, Recolor->Re_Color, Serif Review->Re_Fit, Drafts->Re_Image; Manual strictly read-only).",
     )
     _add_common_source_flags(promo_p)
     promo_p.add_argument("--from-exact-dir", type=Path, default=None, help="Override Staged_Exact_Match directory.")
     promo_p.add_argument("--from-recolor-dir", type=Path, default=None, help="Override Needs_Review_Recolored directory.")
+    promo_p.add_argument("--from-refit-dir", type=Path, default=None, help="Override Serif Squeezed_Review / Unwrapped_Review directory.")
     promo_p.add_argument("--from-draft-dir", type=Path, default=None, help="Override Draft_Rendered directory.")
     promo_p.add_argument("--apply", action="store_true", help="Execute file copies/moves (dry-run by default).")
     promo_p.add_argument("--no-fan-out", action="store_true", help="Do not clone promoted masters to matching alts.")
@@ -583,6 +592,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 move_files=args.move,
                 from_exact_dir=args.from_exact_dir,
                 from_recolor_dir=args.from_recolor_dir,
+                from_refit_dir=args.from_refit_dir,
                 from_draft_dir=args.from_draft_dir,
                 allow_network=allow_network,
             )
@@ -593,6 +603,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         _safe_print(f"[quria] Promote ({mode}):")
         _safe_print(f"  - Global/ (add-only)   : {len(res.promoted_global)}")
         _safe_print(f"  - Re_Color/            : {len(res.promoted_recolor)}")
+        _safe_print(f"  - Re_Fit/              : {len(res.promoted_refit)}")
         _safe_print(f"  - Re_Image/            : {len(res.promoted_reimage)}")
         _safe_print(f"  - Alt fan-out          : {len(res.fanned_out)}")
         _safe_print(f"  - Skipped              : {len(res.skipped)}")

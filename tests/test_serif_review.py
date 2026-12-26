@@ -350,9 +350,9 @@ global.setTimeout = fn => fn();
         self.cfg.sources.serif_dictionary.local_path = str(path)
         dec = self.run_offline()[self.legacy.name]
         assert dec.problem == "TWO_LINE_UNWRAPPED" and not dec.draft_rendered
-        assert self.mod.approve_single(self.cfg, dec).is_relative_to(self.en / "Re_Image")
+        assert self.mod.approve_single(self.cfg, dec).is_relative_to(self.en / "Re_Fit")
 
-    def test_cleaned_residue_routes_only_to_reimage(self):
+    def test_cleaned_residue_routes_only_to_refit(self):
         im = Image.new("RGBA", (1024, 32))
         im.paste("white", (300, 4, 700, 28))
         im.putpixel((1, 15), (255, 100, 120, 8))
@@ -362,9 +362,42 @@ global.setTimeout = fn => fn();
         assert dec.problem == "EDGE_CLEANED"
         self.validate()
         result = self.mod.promote(self.cfg, apply_changes=True, allow_network=False)
-        assert self.legacy.name in [p.name for _, p in result.promoted_reimage]
+        assert self.legacy.name in [p.name for _, p in result.promoted_refit]
+        assert self.legacy.name not in [p.name for _, p in result.promoted_reimage]
         assert self.legacy.name not in [p.name for _, p in result.promoted_global]
         assert self.legacy.read_bytes() == original
+
+    def test_validator_rejects_manual_and_root_sources_for_global_or_refit(self):
+        from quria.core.guards import sha256_file
+        from quria.core.validator import verify_serif_output
+
+        for rel in ("chara_serif_105801.png", "Manual/chara_serif_105801.png"):
+            src = banner(self.en / rel, (512, 64), (10, 4, 500, 60))
+            staged = self.work / "Staged_Exact_Match/Pecorine" / src.name
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, staged)
+            row = {
+                "filename": src.name,
+                "unit_id": "105801",
+                "variant": "base",
+                "bucket": "EXACT_MATCH",
+                "draft_rendered": "false",
+                "output_path": str(staged),
+                "folder_name": "Pecorine",
+                "mapping_status": "MAPPED",
+                "dimension_action": "EXACT",
+                "scale_x": "1.0",
+                "resize_scale": "1.0",
+                "height_ratio": "1.0",
+                "limit_exceeded": "false",
+                "source_en_path": str(src),
+                "source_sha256": sha256_file(src),
+                "output_sha256": sha256_file(staged),
+            }
+            with self.assertRaisesRegex(RuntimeError, "Non-official Serif source"):
+                verify_serif_output(row, self.work, (512, 64), (self.en,), active_en_dir=self.en)
+            src.unlink()
+            staged.unlink()
 
     def test_lossless_original_takes_priority_over_cleanup(self):
         im = Image.new("RGBA", (512, 64))

@@ -174,7 +174,7 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             app.processEvents()
             self.assertTrue(window.btn_add_override.isEnabled())
 
-            # Every reviewed Serif transform can be approved into Re_Image/.
+            # Every reviewed official Serif transform can be approved into Re_Fit/.
             from types import SimpleNamespace
             from unittest.mock import patch
 
@@ -209,7 +209,7 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
                 with patch.object(window, "_selected_decision", return_value=decision):
                     window._on_row_selected()
                     self.assertTrue(window.btn_approve_one.isEnabled(), action)
-                    self.assertEqual(window.btn_approve_one.text(), "Approve → Re_Image/")
+                    self.assertEqual(window.btn_approve_one.text(), "Approve → Re_Fit/")
 
             # 4-slot Serif preview shows Global Datamine, Existing, and Product while blocking overwrite
             from quria.core.plugin import BUCKET_EXACT_MATCH, TriageDecision

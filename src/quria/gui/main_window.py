@@ -1351,7 +1351,8 @@ class QuriaMainWindow(QMainWindow):
         body = (
             "Promote reviewed Serif files?\n\n"
             "• Staged_Exact_Match/ → Global/ (add only)\n"
-            "• Draft_Rendered/, Unwrapped_Review/ and Squeezed_Review/ → Re_Image/<Character>/\n"
+            "• Unwrapped_Review/ and Squeezed_Review/ → Re_Fit/<Character>/\n"
+            "• Draft_Rendered/ → Re_Image/<Character>/\n"
             "• Existing files, Crunchyroll/ and Manual/ remain untouched."
             if is_serif
             else "Promote staged assets into active provenance folders?\n\n"
@@ -1457,7 +1458,8 @@ class QuriaMainWindow(QMainWindow):
         elif task_name == "promote" and isinstance(result, PromoteResult):
             self._log(
                 f"Promote complete — Global(add-only)={len(result.promoted_global)}, "
-                f"Re_Color={len(result.promoted_recolor)}, Re_Image={len(result.promoted_reimage)}, "
+                f"Re_Color={len(result.promoted_recolor)}, Re_Fit={len(result.promoted_refit)}, "
+                f"Re_Image={len(result.promoted_reimage)}, "
                 f"fan_out={len(result.fanned_out)}, skipped={len(result.skipped)}"
             )
             self.refresh_preflight()
@@ -1677,15 +1679,15 @@ class QuriaMainWindow(QMainWindow):
             if getattr(dec, "limit_exceeded", False):
                 self.en_preview_title.setText(
                     f"Product — OVER_LIMIT_PROPOSAL · Squash {dec.scale_x * 100:.1f}% · "
-                    f"Resize {getattr(dec, 'resize_scale', 1.0) * 100:.1f}% · manual review"
+                    f"Resize {getattr(dec, 'resize_scale', 1.0) * 100:.1f}% · manual review (→ Re_Fit/)"
                 )
-                self.btn_approve_one.setText("Approve Proposal → Re_Image/")
+                self.btn_approve_one.setText("Approve Proposal → Re_Fit/")
             else:
                 self.en_preview_title.setText(
                     f"Product — EN Squash {dec.scale_x * 100:.1f}% · Resize "
-                    f"{getattr(dec, 'resize_scale', 1.0) * 100:.1f}% (→ Re_Image/)"
+                    f"{getattr(dec, 'resize_scale', 1.0) * 100:.1f}% (→ Re_Fit/)"
                 )
-                self.btn_approve_one.setText("Approve → Re_Image/")
+                self.btn_approve_one.setText("Approve → Re_Fit/")
             can_approve = True
         elif dec.draft_rendered and dec.output_path and dec.output_path.is_file():
             if getattr(dec, "limit_exceeded", False):
