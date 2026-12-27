@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+from dataclasses import asdict
 import re
 import shlex
 import sys
@@ -269,6 +271,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    jp = sub.add_parser("jp", help="Check JP sources via Kyouka.")
+    jp_commands = jp.add_subparsers(dest="jp_command", required=True)
+    check = jp_commands.add_parser(
+        "check", help="Read-only Master DB and JP texture check.",
+        description="Set kyouka_sync.root in config.json. The default launcher is py -3.12.",
+    )
+    check.add_argument("--config", type=Path, help="Quria config file (default: config.json)")
+    check.add_argument("--json", action="store_true", help="Emit a single JSON result.")
+
     # init-config
     init_p = sub.add_parser("init-config", help="Generate starter config.json and default name_overrides.json.")
     init_p.add_argument("--output", type=Path, default=Path("config.json"), help="Target config.json path.")
@@ -382,10 +393,40 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _check_jp(args: argparse.Namespace) -> int:
+    from quria.core.jp_check import JPCheck, JPChecker
+
+    try:
+        config = _load_and_override_config(args)
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        result = JPCheck(warnings=[f"Configuration error: {exc}"])
+    else:
+        result = JPChecker().check(config)
+
+    if args.json:
+        _safe_print(json.dumps({"schema_version": 1, **asdict(result)}))
+    else:
+        _safe_print(f"Master DB: {result.db_status}  Installed: {result.active_version or '?'}"
+                    f"  Remote: {result.remote_version or '?'}")
+        _safe_print(f"JP texture coverage: {result.coverage}")
+        for family, missing in result.missing.items():
+            _safe_print(f"{family.title()} missing: {len(missing)}")
+            for name in missing:
+                _safe_print(f"  {name}")
+        for name in result.unresolved:
+            _safe_print(f"Unresolved bundle: {name}")
+        for warning in result.warnings:
+            _safe_print(f"Warning: {warning}", file=sys.stderr)
+    return int(result.coverage == "unknown" or result.remote_version is None)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     _configure_safe_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "jp":
+        return _check_jp(args)
 
     if args.command == "init-config":
         try:

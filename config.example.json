@@ -1,6 +1,11 @@
 {
   "schema_version": 1,
   "active_module": "name",
+  "kyouka_sync": {
+    "root": "",
+    "python": "py",
+    "python_args": ["-3.12"]
+  },
   "sources": {
     "master_db": {
       "local_path": "",

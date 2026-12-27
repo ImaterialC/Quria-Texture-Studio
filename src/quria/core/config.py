@@ -87,6 +87,28 @@ class PipelineOptions:
 
 
 @dataclass
+class KyoukaSyncConfig:
+    """External launcher settings. Source locations stay in SourcesConfig."""
+
+    root: str = ""
+    python: str = "py"
+    python_args: list[str] = field(default_factory=lambda: ["-3.12"])
+
+    @classmethod
+    def parse(cls, raw: Any) -> KyoukaSyncConfig:
+        if not isinstance(raw, dict):
+            raise ValueError("kyouka_sync must be an object")
+        root = raw.get("root", "")
+        executable = raw.get("python", "py")
+        if not isinstance(root, str) or not isinstance(executable, str) or not executable.strip():
+            raise ValueError("Invalid kyouka_sync root or python")
+        args = raw.get("python_args", ["-3.12"] if executable == "py" else [])
+        if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+            raise ValueError("kyouka_sync.python_args must be a list of strings")
+        return cls(root, executable, args.copy())
+
+
+@dataclass
 class QuriaConfig:
     """Top-level Quria Texture Studio configuration."""
 
@@ -96,6 +118,8 @@ class QuriaConfig:
     outputs: OutputsConfig = field(default_factory=OutputsConfig)
     options: PipelineOptions = field(default_factory=PipelineOptions)
     config_path: Optional[Path] = field(default=None, repr=False, compare=False)
+
+    kyouka_sync: KyoukaSyncConfig = field(default_factory=KyoukaSyncConfig)
 
     @property
     def base_dir(self) -> Path:
@@ -371,6 +395,7 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
         schema_version=int(data.get("schema_version", 1)),
         active_module=str(data.get("active_module", "name") or "name").strip().lower(),
         sources=sources,
+        kyouka_sync=KyoukaSyncConfig.parse(data.get("kyouka_sync", {})),
         outputs=outputs,
         options=options,
         config_path=config_path.resolve() if config_path is not None else None,
