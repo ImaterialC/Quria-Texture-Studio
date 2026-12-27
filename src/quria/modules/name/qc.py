@@ -77,28 +77,32 @@ def _image_source(path: Path, html_path: Path, embed_images: bool) -> str:
     return _rel_url(path, html_path.parent)
 
 
+def measure_rgba(ref: Any, gen: Any) -> dict[str, Any]:
+    """Shared full-precision metrics for two flattened RGBA images."""
+    from PIL import ImageChops, ImageStat
+
+    if ref.size != gen.size:
+        raise ValueError("QC images must have identical dimensions")
+    ref_mask, gen_mask = [im.getchannel("A").point(lambda x: 255 if x >= 128 else 0)
+                          for im in (ref, gen)]
+    intersection = ImageChops.multiply(ref_mask, gen_mask).histogram()[255]
+    union = ImageChops.lighter(ref_mask, gen_mask).histogram()[255]
+    diff = ImageChops.difference(ref.convert("RGBa"), gen.convert("RGBa"))
+    return {
+        "alpha_iou_pct": 100 * intersection / union if union else 100.0,
+        "pixel_mae_pct": sum(ImageStat.Stat(diff).mean) / 4 / 255 * 100,
+        "reference_bounds": ref_mask.getbbox(),
+        "candidate_bounds": gen_mask.getbbox(),
+    }
+
+
 def measure_qc_pair(reference: Path, candidate: Path) -> dict[str, str]:
-    """Compare exact-size RGBA images; ignore RGB hidden behind zero alpha."""
-    from PIL import Image, ImageChops, ImageStat
+    """Preserve the existing QC manifest format."""
+    from PIL import Image
 
     with Image.open(reference) as ref_im, Image.open(candidate) as gen_im:
-        ref = ref_im.convert("RGBA")
-        gen = gen_im.convert("RGBA")
-        if ref.size != gen.size:
-            raise ValueError("QC images must have identical dimensions")
-        ref_alpha, gen_alpha = ref.getchannel("A"), gen.getchannel("A")
-        ref_mask = ref_alpha.point(lambda x: 255 if x >= 128 else 0)
-        gen_mask = gen_alpha.point(lambda x: 255 if x >= 128 else 0)
-        intersection = ImageChops.multiply(ref_mask, gen_mask).histogram()[255]
-        union = ImageChops.lighter(ref_mask, gen_mask).histogram()[255]
-        diff = ImageChops.difference(ref.convert("RGBa"), gen.convert("RGBa"))
-        mae = sum(ImageStat.Stat(diff).mean) / 4 / 255 * 100
-        return {
-            "alpha_iou_pct": f"{100 * intersection / union if union else 100:.3f}",
-            "pixel_mae_pct": f"{mae:.3f}",
-            "reference_bounds": str(ref_mask.getbbox()),
-            "candidate_bounds": str(gen_mask.getbbox()),
-        }
+        metrics = measure_rgba(ref_im.convert("RGBA"), gen_im.convert("RGBA"))
+        return {k: f"{v:.3f}" if k.endswith("_pct") else str(v) for k, v in metrics.items()}
 
 
 def render_qc_html(

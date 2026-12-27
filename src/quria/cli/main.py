@@ -267,6 +267,13 @@ def build_parser() -> argparse.ArgumentParser:
     init_p.add_argument("--overrides", type=Path, default=None, help="Target name_overrides.json path.")
     init_p.add_argument("--force", action="store_true", help="Overwrite existing config/overrides files.")
 
+    experiment = sub.add_parser("calibrate-name", help="Evaluate the frozen Name QC benchmark offline.")
+    experiment.set_defaults(module="name", offline=True)
+    experiment.add_argument("--config", type=Path)
+    experiment.add_argument("--baseline-run", type=Path, help="Path to the archived Name QC run.")
+    experiment.add_argument("--font", type=Path, help="Restrict the experimental grid to this Bold font.")
+    experiment.add_argument("--offline", action="store_true", help="Always offline.")
+
     # run
     run_p = sub.add_parser(
         "run",
@@ -406,6 +413,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
 
     allow_network = not getattr(args, "offline", False)
+
+    if args.command == "calibrate-name":
+        try:
+            from quria.modules.name.calibration import run_calibration
+
+            output, verdict = run_calibration(config, args.baseline_run)
+            _safe_print(f"[quria] {verdict}  {output / 'verdict.md'}")
+            return 0 if verdict == "PENDING_VISUAL_REVIEW" else 1
+        except (ImportError, OSError, ValueError, RuntimeError) as err:
+            _safe_print(f"[quria] Calibration error: {err}", file=sys.stderr)
+            return 2
 
     if args.command == "qc":
         if module.module_id == "name":

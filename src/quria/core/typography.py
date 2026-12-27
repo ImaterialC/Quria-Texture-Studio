@@ -9,8 +9,10 @@ import struct
 import sys
 from typing import Any, Optional, Sequence
 import unicodedata
+import warnings
 
 from quria.core.database import STYLE_PINK
+from quria.core.guards import sha256_file
 from quria.core.name_resolver import PAREN_SUFFIX_RE
 
 try:
@@ -42,6 +44,39 @@ class FontSpec:
         if self.index:
             return f"{self.path.name}#{self.index}"
         return self.path.name
+
+
+@dataclass(frozen=True)
+class NameRenderProfile:
+    """Experimental two-line settings. Distances use native pixels."""
+
+    font: str
+    font_sha256: str
+    natural_width: float = 0.95
+    side_margin: float = 3.0
+    name_top: float = 1.5
+    stroke: float = 3.5
+    shadow_blur: float = 1.3
+    shadow_opacity: float = 0.65
+    va_top: float = 84.0
+    pill_padding: float = 5.0
+    pill_opacity: int = 165
+    adjust_gradients: bool = False
+
+
+def resolve_name_profile(
+    profile: NameRenderProfile, override: Optional[Path] = None,
+) -> tuple[Path, Optional[NameRenderProfile], str]:
+    """Bind the experiment to an exact font. An explicit override always wins."""
+    path = override if override is not None else Path(profile.font)
+    if override is not None and not path.is_file():
+        raise FileNotFoundError(f"Font file not found: {path}")
+    if path.is_file() and sha256_file(path) == profile.font_sha256:
+        return path, profile, "CALIBRATED"
+    fallback = resolve_draft_font(override)
+    if fallback is None:
+        raise FileNotFoundError("No portable Bold font for Round 6A fallback")
+    return fallback, None, "OVERRIDE_ROUND6A" if override else "FALLBACK_ROUND6A"
 
 
 # Empirically sampled official Crunchyroll GOLDEN & PINK vertical gradient stops
@@ -734,6 +769,8 @@ def _render_mask_styled_line(
     shadow_opacity: float = 0.48,
     white_outer_glow: bool = False,
     horiz_scale: float = 1.0,
+    shadow_rgb: tuple[int, int, int] = (36, 36, 40),
+    gradient_bottom: Optional[float] = None,
 ) -> Any:
     """Render shadow/glow + gradient stroke + fill for a single text line and apply horiz_scale."""
     width, height = buf_size
@@ -757,11 +794,11 @@ def _render_mask_styled_line(
         if shadow_blur > 0.0:
             shadow_mask = shadow_mask.filter(ImageFilter.GaussianBlur(radius=shadow_blur))
         shadow_mask = shadow_mask.point(lambda a: int(round(a * shadow_opacity)))
-        shadow_layer = Image.new("RGBA", (width, height), (36, 36, 40, 0))
+        shadow_layer = Image.new("RGBA", (width, height), (*shadow_rgb, 0))
         shadow_layer.putalpha(shadow_mask)
         layer.alpha_composite(shadow_layer)
 
-    stroke_rgb = _make_vertical_gradient_rgb(width, height, y_top, y_bottom, stroke_stops)
+    stroke_rgb = _make_vertical_gradient_rgb(width, height, y_top, gradient_bottom or y_bottom, stroke_stops)
     stroke_layer = stroke_rgb.convert("RGBA")
     stroke_layer.putalpha(mask_outer)
     layer.alpha_composite(stroke_layer)
@@ -770,7 +807,7 @@ def _render_mask_styled_line(
     if inner_bbox is not None:
         if fill_stops is not None:
             fill_rgb = _make_vertical_gradient_rgb(
-                width, height, float(inner_bbox[1]), float(inner_bbox[3]), fill_stops
+                width, height, float(inner_bbox[1]), gradient_bottom or float(inner_bbox[3]), fill_stops
             )
             fill_layer = fill_rgb.convert("RGBA")
         else:
@@ -806,12 +843,13 @@ def _measure_line1(
     tag_part: str,
     font_path: Path,
     size1: int,
+    stroke_override: Optional[int] = None,
 ) -> dict[str, Any]:
     """Measure Line 1 anchored on baseline ('ls'), with baseline-aligned inline collab tag."""
     font_main = ImageFont.truetype(str(font_path), size1)
     b_cap = draw.textbbox((0, 0), "H", font=font_main, stroke_width=0, anchor="ls")
     cap_h = b_cap[3] - b_cap[1]
-    stroke_main = max(5, int(round(cap_h * 0.090)))
+    stroke_main = stroke_override or max(5, int(round(cap_h * 0.090)))
     b_main = draw.textbbox((0, 0), main_part, font=font_main, stroke_width=stroke_main, anchor="ls")
     w_main = b_main[2] - b_main[0]
     h_main = b_main[3] - b_main[1]
@@ -887,6 +925,111 @@ def _measure_line2(
     }
 
 
+def _experimental_name(
+    canvas: Any, main: str, tag: str, va: str, font: Path, profile: NameRenderProfile,
+    fill: list, outline: list, va_outline: list, pink: bool,
+) -> Any:
+    """Fit visible ink before adding effects. All mask coordinates are at 2x."""
+    w, h = canvas.size
+    if h != 256 or w not in (512, 1024):
+        raise ValueError("Name calibration requires 256x128 or 512x128")
+    if find_missing_glyphs(main + tag, font, ()):
+        raise ValueError("Missing Name glyph")
+    probe = ImageDraw.Draw(canvas)
+    stroke = round(2 * profile.stroke)
+    size = _solve_font_size_for_cap_height(probe, font, 104, min_size=28)
+    max_width = w - round(4 * profile.side_margin)
+    while True:
+        m = _measure_line1(probe, main, tag, font, size, stroke)
+        if m["total_w"] * 0.74 <= max_width or size <= 26:
+            break
+        size -= 2
+
+    outer = Image.new("L", (int(m["total_w"]) + 48, h))
+    inner = Image.new("L", outer.size)
+    baseline = 16 - m["top_rel"]
+    for mask, edge in ((outer, True), (inner, False)):
+        draw = ImageDraw.Draw(mask)
+        draw.text((24 - m["b_main"][0], baseline), main, font=m["font_main"],
+                  anchor="ls", fill=255, stroke_width=stroke if edge else 0)
+        if tag:
+            x = 24 + m["w_main"] + m["inline_gap"] - m["b_tag"][0]
+            draw.text((x, baseline + m["tag_dy"]), tag, font=m["font_tag"],
+                      anchor="ls", fill=255, stroke_width=m["stroke_tag"] if edge else 0)
+
+    def place(mask: Any, box: tuple, width: int, y: int) -> Any:
+        ink = mask.crop(box)
+        if ink.width != width:
+            ink = ink.resize((width, ink.height), Image.Resampling.LANCZOS)
+        if y < 2 or y + ink.height > h - 2 or width > w - 4:
+            raise ValueError("Clipped line")
+        result = Image.new("L", (w, h))
+        result.paste(ink, ((w - width) // 2, y))
+        return result
+
+    box = outer.getbbox()
+    if not box or box[3] == h:
+        raise ValueError("Invalid Name mask")
+    width = min(max_width, round((box[2] - box[0]) * profile.natural_width))
+    top = round(2 * profile.name_top)
+    outer, inner = (place(mask, box, width, top) for mask in (outer, inner))
+    cap_bottom = top + baseline - box[1]
+
+    va_size = _solve_font_size_for_cap_height(probe, font, 40, min_size=18)
+    # Keep the real text, including macrons and the Japanese middle dots in M・A・O.
+    va_mask, _, _, missing = render_text_mask_with_fallback(va, font, va_size)
+    va_box = va_mask.getbbox()
+    if missing or not va_box:
+        raise ValueError(f"Missing VA glyphs or empty VA: {missing}")
+    va_edge = 6
+    va_y = max(round(2 * profile.va_top), outer.getbbox()[3] + va_edge + 8)
+    va_width = min(w - 28, va_box[2] - va_box[0])
+    if va_y + va_box[3] - va_box[1] + va_edge > h - 4:
+        raise ValueError("VA would clip or collide with Name")
+    white = place(va_mask, va_box, va_width, va_y)
+    # Disk dilation keeps rounded joins across primary and fallback glyphs.
+    spans = [white]
+    for _ in range(va_edge):
+        prev = spans[-1]
+        spans.append(ImageChops.lighter(prev, ImageChops.lighter(
+            ImageChops.offset(prev, -1, 0), ImageChops.offset(prev, 1, 0))))
+    border = spans[-1]
+    for dy in range(-va_edge, va_edge + 1):
+        dx = round((va_edge ** 2 - dy ** 2) ** 0.5)
+        border = ImageChops.lighter(border, ImageChops.offset(spans[dx], 0, dy))
+    left, upper, right, lower = border.getbbox()
+    padding = round(2 * profile.pill_padding)
+    pill = Image.new("L", (w, h))
+    ImageDraw.Draw(pill).rounded_rectangle(
+        (left - padding, upper - padding, right + padding - 1, lower + padding - 1),
+        radius=(lower - upper) // 2 + padding, fill=profile.pill_opacity,
+    )
+    halo = Image.new("RGBA", (w, h), "white")
+    halo.putalpha(_apply_edge_feather(pill.filter(ImageFilter.GaussianBlur(10)), 4, 10))
+    canvas.alpha_composite(halo)
+
+    if profile.adjust_gradients:
+        # Earlier midtone transition and darker lower outline, anchored above descenders.
+        if pink:
+            fill = [(0, (255, 255, 255)), (.50, (255, 214, 233)), (1, (252, 170, 205))]
+            outline = [(0, (238, 96, 154)), (.48, (228, 105, 155)), (1, (200, 95, 145))]
+            va_outline = [(0, (237, 106, 157)), (.48, (204, 85, 136)), (1, (187, 68, 119))]
+        else:
+            fill = [(0, (255, 255, 255)), (.48, (252, 225, 147)), (1, (248, 186, 99))]
+            outline = [(0, (204, 136, 34)), (.45, (184, 129, 23)), (1, (108, 75, 24))]
+            va_outline = [(0, (204, 136, 34)), (.40, (153, 102, 34)), (1, (116, 81, 31))]
+    canvas.alpha_composite(_render_mask_styled_line(
+        (w, h), outer, inner, fill, None, outline, (0, 3), profile.shadow_blur * 2,
+        shadow_opacity=profile.shadow_opacity, shadow_rgb=(89, 89, 89),
+        gradient_bottom=cap_bottom if profile.adjust_gradients else None,
+    ))
+    canvas.alpha_composite(_render_mask_styled_line(
+        (w, h), border, white, None, (255, 255, 255), va_outline, (0, 0), 0,
+        shadow_opacity=0, gradient_bottom=va_y + 40 if profile.adjust_gradients else None,
+    ))
+    return canvas.resize((w // 2, h // 2), Image.Resampling.LANCZOS)
+
+
 def render_draft_png(
     text: str,
     width: int,
@@ -895,10 +1038,17 @@ def render_draft_png(
     font_path: Path,
     dst_path: Path,
     va_text: str = "",
+    *,
+    profile: Optional[NameRenderProfile] = None,
 ) -> None:
     """Render a 2x-supersampled Crunchyroll-style two-line (Name + VA:) draft PNG."""
     if not PIL_AVAILABLE:
         raise RuntimeError("Pillow is required for draft rendering. Install with: pip install Pillow")
+    if profile is not None:
+        override = None if font_path == Path(profile.font) else font_path
+        font_path, profile, mode = resolve_name_profile(profile, override)
+        if profile is None:
+            warnings.warn(f"{mode}: rendering Name with {font_path}", RuntimeWarning, stacklevel=2)
     if not font_path.is_file():
         raise FileNotFoundError(f"Font file not found: {font_path}")
 
@@ -929,6 +1079,15 @@ def render_draft_png(
         fill_stops = DRAFT_GOLDEN_FILL_STOPS
         stroke_l1_stops = DRAFT_GOLDEN_STROKE_L1_STOPS
         stroke_l2_stops = DRAFT_GOLDEN_STROKE_L2_STOPS
+
+    if profile is not None and line2:
+        result = _experimental_name(
+            canvas, main_part, tag_part, line2, font_path, profile, fill_stops,
+            stroke_l1_stops, stroke_l2_stops, style == STYLE_PINK,
+        )
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        result.save(dst_path, format="PNG")
+        return
 
     # Round 6A: lock Line 1 inner cap-height (~52px at 1x) at natural 1.0x width, squeezing only when needed
     max_w1 = int(hi_w * (0.93 if width <= 256 else 0.94))
