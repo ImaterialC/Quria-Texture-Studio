@@ -1,6 +1,19 @@
 {
   "schema_version": 1,
   "active_module": "name",
+  "github_tl": {
+    "enabled": false,
+    "repo": "ImaterialC/A",
+    "branch": "main",
+    "path_prefix": "Quria/SerifTL",
+    "glossary_repo": "ImaterialC/PriconneRe-TL",
+    "glossary_path": "docs/glossary/glossary.json"
+  },
+  "ocr": {
+    "engine": "auto",
+    "python": "",
+    "python_args": []
+  },
   "kyouka_sync": {
     "root": "",
     "python": "py",

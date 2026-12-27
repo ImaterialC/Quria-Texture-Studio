@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import asdict
 import re
 import shlex
 import sys
 from collections import Counter
+from collections.abc import Iterable
+from contextlib import redirect_stdout
+from dataclasses import asdict
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 from quria import APP_BRANDING, __version__
 from quria.core.config import QuriaConfig, SourceSpec, init_default_config, load_config
@@ -271,6 +273,26 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    serif = sub.add_parser("serif", help="Work with Serif catchphrases.")
+    serif_commands = serif.add_subparsers(dest="serif_command", required=True)
+    ocr = serif_commands.add_parser("ocr", help="Transcribe missing JP from the latest Serif pipeline manifest.")
+    ocr.add_argument("--config", type=Path, default=Path("config.json"))
+    ocr.add_argument("--ids", action="append", help="Limit to comma-separated unit IDs, including their variants.")
+    ocr.add_argument("--overwrite-jp", action="store_true", help="Refresh existing JP. Never replace English.")
+    ocr.add_argument("--json", action="store_true", help="Emit a single JSON result.")
+    export = serif_commands.add_parser("tl-export", help="Prepare a GitHub MCP translation request.")
+    check = serif_commands.add_parser("tl-check", help="Preview new translations from GitHub.")
+    sync = serif_commands.add_parser("tl-sync", help="Preview or apply GitHub or local translations.")
+    for command in (export, check, sync):
+        command.add_argument("--config", type=Path, default=Path("config.json"))
+        command.add_argument("--json", action="store_true", help="Emit a single JSON result.")
+    export.add_argument("--ids", action="append", help="Comma-separated unit IDs, including their variants.")
+    export.add_argument("--push", action=argparse.BooleanOptionalAction, default=False,
+                        help="Upload the input batch if credentials are available. Default: inline CSV.")
+    sync.add_argument("--file", type=Path, help="Read a local translated CSV instead of GitHub.")
+    sync.add_argument("--apply", action="store_true", help="Write validated translations to the dictionary.")
+    sync.add_argument("--force", action="store_true", help="Allow replacing dictionary English on apply.")
+
     jp = sub.add_parser("jp", help="Check or update JP sources via Kyouka.")
     jp_commands = jp.add_subparsers(dest="jp_command", required=True)
     check = jp_commands.add_parser(
@@ -402,6 +424,78 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _run_serif_ocr(args: argparse.Namespace) -> int:
+    from quria.modules.serif.ocr import run_serif_ocr
+
+    try:
+        ids = set(_parse_id_list(args.ids)) if args.ids is not None else None
+        if ids is not None and (not ids or min(ids) <= 0):
+            raise ValueError("--ids requires positive unit IDs")
+        with redirect_stdout(sys.stderr):
+            result = run_serif_ocr(load_config(args.config), ids=ids, overwrite_jp=args.overwrite_jp)
+    except Exception as exc:
+        if args.json:
+            _safe_print(json.dumps({"schema_version": 1, "error": str(exc)}))
+        else:
+            _safe_print(f"Serif OCR failed: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        _safe_print(json.dumps(asdict(result)))
+    else:
+        _safe_print(result.summary())
+        for label, issues in (("Suspect", result.suspects), ("Failed", result.failures)):
+            for name, reason in issues.items():
+                _safe_print(f"{label} {name}: {reason}")
+    return int(bool(result.failures))
+
+
+def _run_serif_tl(args: argparse.Namespace) -> int:
+    from quria.modules.serif.tl_sync import (
+        TranslationRequest,
+        check_github_serif_tl,
+        export_serif_tl_batch,
+        import_local_serif_csv,
+        sync_github_serif_tl,
+    )
+
+    try:
+        cfg = load_config(args.config)
+        if args.serif_command == "tl-export":
+            ids = set(_parse_id_list(args.ids)) if args.ids is not None else None
+            if ids is not None and (not ids or min(ids) <= 0):
+                raise ValueError("--ids requires positive unit IDs")
+            result = export_serif_tl_batch(cfg, ids=ids, push=args.push)
+        elif args.serif_command == "tl-check":
+            result = check_github_serif_tl(cfg).result
+        elif args.file is not None:
+            result = import_local_serif_csv(cfg, args.file, apply=args.apply, force=args.force)
+        else:
+            result = sync_github_serif_tl(cfg, apply=args.apply, force=args.force)
+    except Exception as exc:
+        if args.json:
+            _safe_print(json.dumps({"schema_version": 1, "error": str(exc)}))
+        else:
+            _safe_print(f"Serif translation failed: {exc}", file=sys.stderr)
+        return 1
+    dry_run = args.serif_command == "tl-sync" and not args.apply
+    if args.json:
+        _safe_print(json.dumps({"schema_version": 1, "dry_run": dry_run, **asdict(result)}))
+    else:
+        summary = ("Dry run • " if dry_run else "") + result.summary()
+        if isinstance(result, TranslationRequest):
+            text = f"{summary}\n{result.local_path}\n{result.prompt}" if result.prompt else summary
+            # Redirected Windows stdout can default to a code page that loses JP and symbols.
+            if hasattr(sys.stdout, "buffer") and not sys.stdout.isatty():
+                sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+            else:
+                _safe_print(text)
+        else:
+            _safe_print(summary)
+            for reason in result.rejected_rows:
+                _safe_print(reason)
+    return int(not isinstance(result, TranslationRequest) and bool(result.rejected_rows))
+
+
 def _run_jp(args: argparse.Namespace) -> int:
     from quria.core.jp_check import JPCheck, JPChecker
     from quria.core.jp_sync import JPSync, sync_jp
@@ -442,6 +536,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     _configure_safe_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "serif":
+        return _run_serif_ocr(args) if args.serif_command == "ocr" else _run_serif_tl(args)
 
     if args.command == "jp":
         return _run_jp(args)
@@ -502,7 +599,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         if module.module_id == "serif":
             try:
-                from quria.modules.serif.qc import build_serif_qc, parse_serif_qc_filters
+                from quria.modules.serif.qc import (
+                    build_serif_qc,
+                    parse_serif_qc_filters,
+                )
 
                 tokens = parse_serif_qc_filters(args.ids)
                 effective_embed = False if args.embed_images is None else bool(args.embed_images)

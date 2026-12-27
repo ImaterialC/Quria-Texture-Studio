@@ -20,8 +20,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 from quria.core.name_resolver import contains_japanese_script
-from quria.modules.serif.assets import format_variant_key, parse_serif_filename, serif_override_key
-
+from quria.modules.serif.assets import (
+    format_variant_key,
+    parse_serif_filename,
+    serif_override_key,
+)
 
 _KEY_ID_VAR_RE = re.compile(r"^(\d{4,8})(?:_(base|\d{1,2}))?$", re.IGNORECASE)
 _SKIP_CHAR_TXT_PREFIXES = ("1_", "2_", "3_", "4_", "5_", "6_", "_")
@@ -397,7 +400,10 @@ class SerifTextResolver:
                     reason="Resolved from serif_dictionary.",
                 )
 
-        # Tier 1b / 2b / 3: When JP transcription is known, check jp_to_en maps & Text/Character/*.txt
+        return self.resolve_transcription(known_jp)
+
+    def resolve_transcription(self, known_jp: str) -> SerifTextResolution:
+        """Look up a new transcription without substituting an old unit-specific translation."""
         if known_jp:
             for src_name, mapping in (
                 ("serif_override", self.override_jp_to_en),

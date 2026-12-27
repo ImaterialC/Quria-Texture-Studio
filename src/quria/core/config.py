@@ -6,13 +6,17 @@ import importlib.resources as importlib_resources
 import json
 import os
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Optional
 
+from quria.core.module_paths import (
+    datamine_root,
+    resolve_en_module,
+    resolve_jp_module,
+    translation_repo_root,
+)
 from quria.core.name_paths import NAME_RE, SERIF_RE, name_root_issue
-from quria.core.module_paths import datamine_root, translation_repo_root, resolve_en_module, resolve_jp_module
-
 
 PREFER_MODES = ("local_then_cdn", "cdn_then_local", "local_only", "cdn_only")
 _SKIP_WALK_DIRS = frozenset({".git", "__pycache__", ".venv", "venv", "_work", "cache", "node_modules"})
@@ -109,6 +113,67 @@ class KyoukaSyncConfig:
 
 
 @dataclass
+class GitHubTLConfig:
+    """Portable GitHub locations only. Credentials are resolved at upload time."""
+
+    enabled: bool = False
+    repo: str = "ImaterialC/A"
+    branch: str = "main"
+    path_prefix: str = "Quria/SerifTL"
+    glossary_repo: str = "ImaterialC/PriconneRe-TL"
+    glossary_path: str = "docs/glossary/glossary.json"
+
+    @classmethod
+    def parse(cls, raw: Any) -> GitHubTLConfig:
+        if not isinstance(raw, dict):
+            raise ValueError("github_tl must be an object")
+        cfg = cls(**{f.name: raw[f.name] for f in fields(cls) if f.name in raw})
+        cfg.validate()
+        return cfg
+
+    def validate(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ValueError("github_tl.enabled must be a boolean")
+        for key in ("repo", "glossary_repo"):
+            value = getattr(self, key)
+            pattern = r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+"
+            if not isinstance(value, str) or not re.fullmatch(pattern, value) or value.split("/")[1] in {".", ".."}:
+                raise ValueError(f"github_tl.{key} must be owner/name")
+        for key in ("branch", "path_prefix", "glossary_path"):
+            value = getattr(self, key)
+            if not isinstance(value, str) or any(
+                not re.fullmatch(r"[A-Za-z0-9_.-]+", part) or part in {".", ".."}
+                for part in value.split("/")
+            ):
+                raise ValueError(f"Invalid github_tl.{key}. Use clean slash-separated components.")
+        if (self.branch.startswith("-") or ".." in self.branch or self.branch == "HEAD"
+                or any(p.startswith(".") or p.endswith((".", ".lock")) for p in self.branch.split("/"))):
+            raise ValueError("Invalid github_tl.branch")
+
+
+@dataclass
+class SerifOcrConfig:
+    """Optional local Manga OCR interpreter, resolved relative to config.json."""
+
+    engine: str = "auto"
+    python: str = ""
+    python_args: list[str] = field(default_factory=list)
+
+    @classmethod
+    def parse(cls, raw: Any) -> SerifOcrConfig:
+        if not isinstance(raw, dict):
+            raise ValueError("ocr must be an object")
+        engine = raw.get("engine", "auto")
+        if engine not in ("auto", "manga_ocr"):
+            raise ValueError("ocr.engine must be auto or manga_ocr")
+        python = raw.get("python", "")
+        args = raw.get("python_args", [])
+        if not isinstance(python, str) or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            raise ValueError("ocr.python must be a string and ocr.python_args a list of strings")
+        return cls(engine, python.strip(), args.copy())
+
+
+@dataclass
 class QuriaConfig:
     """Top-level Quria Texture Studio configuration."""
 
@@ -117,9 +182,18 @@ class QuriaConfig:
     sources: SourcesConfig = field(default_factory=SourcesConfig)
     outputs: OutputsConfig = field(default_factory=OutputsConfig)
     options: PipelineOptions = field(default_factory=PipelineOptions)
-    config_path: Optional[Path] = field(default=None, repr=False, compare=False)
+    config_path: Path | None = field(default=None, repr=False, compare=False)
 
     kyouka_sync: KyoukaSyncConfig = field(default_factory=KyoukaSyncConfig)
+    ocr: SerifOcrConfig = field(default_factory=SerifOcrConfig)
+    github_tl: GitHubTLConfig = field(default_factory=GitHubTLConfig)
+
+    @property
+    def serif_dictionary_path(self) -> Path | None:
+        spec = self.sources.serif_dictionary
+        if spec.local_path.strip() or spec.cdn_url.strip():
+            return spec.resolved_local_path(self.base_dir)
+        return (self.work_path_for("serif") / "serif_dictionary.csv").resolve()
 
     @property
     def base_dir(self) -> Path:
@@ -395,6 +469,8 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
         schema_version=int(data.get("schema_version", 1)),
         active_module=str(data.get("active_module", "name") or "name").strip().lower(),
         sources=sources,
+        github_tl=GitHubTLConfig.parse(data.get("github_tl", {})),
+        ocr=SerifOcrConfig.parse(data.get("ocr", {})),
         kyouka_sync=KyoukaSyncConfig.parse(data.get("kyouka_sync", {})),
         outputs=outputs,
         options=options,
@@ -417,12 +493,17 @@ def load_config(path: Optional[Path] = None) -> QuriaConfig:
     return config_from_dict(payload, config_path=resolved)
 
 
+def config_to_dict(config: QuriaConfig) -> dict[str, Any]:
+    config.github_tl.validate()
+    return config.to_dict()
+
+
 def save_config(config: QuriaConfig, path: Path) -> Path:
     """Persist QuriaConfig as formatted JSON."""
     target = path.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
-        json.dumps(config.to_dict(), indent=2, ensure_ascii=False) + "\n",
+        json.dumps(config_to_dict(config), indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
     config.config_path = target

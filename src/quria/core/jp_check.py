@@ -25,6 +25,8 @@ class JPCheck:
     missing: dict[str, list[str]] = field(default_factory=dict)
     unresolved: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Only a validated mismatch is actionable. Never use it to redirect a sync.
+    kyouka_db_path: str | None = None
 
 
 def _source(config: QuriaConfig, spec: SourceSpec, label: str) -> Path:
@@ -90,11 +92,18 @@ def require_texture_cli(app: object) -> None:
         raise CheckError("Texture coverage requires Kyouka 1.0.148 or newer.")
 
 
-def check_target(config: QuriaConfig, db: dict) -> Path:
+def check_target(config: QuriaConfig, db: dict, report: JPCheck | None = None) -> Path:
+    if report is not None:
+        report.kyouka_db_path = None
     target = _source(config, config.sources.master_db, "Master DB")
     raw = db.get("db_path")
-    if not isinstance(raw, str) or not Path(raw).is_absolute() or Path(raw).resolve() != target:
-        raise CheckError("Kyouka and Quria target different Master DB paths.")
+    if not isinstance(raw, str) or not Path(raw).is_absolute() or "\0" in raw:
+        raise CheckError("Kyouka did not report an absolute Master DB path.")
+    reported = Path(raw).resolve()
+    if reported != target:
+        if report is not None:
+            report.kyouka_db_path = raw
+        raise CheckError(f"Kyouka and Quria target different Master DB paths.\nKyouka: {raw}\nQuria: {target}")
     return target
 
 
@@ -136,7 +145,7 @@ class JPChecker:
             if report.remote_version is None:
                 raise CheckError("Invalid remote TruthVersion.")
 
-        target = check_target(config, db)
+        target = check_target(config, db, report)
         if not target.is_file():
             report.db_status = "missing"
             raise CheckError("No installed Master DB. Texture coverage unknown.")
