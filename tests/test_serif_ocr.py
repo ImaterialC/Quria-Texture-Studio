@@ -34,9 +34,18 @@ class SerifOcrTests(unittest.TestCase):
         banner.save(self.image)
         report = self.cfg.work_path_for("serif") / "reports/manifest.csv"
         report.parent.mkdir(parents=True)
-        row = dict(filename=self.image.name, unit_id="142001", variant="03", unit_name="Alice",
-                   unit_name_jp="アリス", mapping_status="UNMAPPED_TEXT", bucket="UNMAPPED_TEXT",
-                   jp_path=str(self.image), jp_sha256=sha256_file(self.image), source_text_jp="")
+        row = {
+            "filename": self.image.name,
+            "unit_id": "142001",
+            "variant": "03",
+            "unit_name": "Alice",
+            "unit_name_jp": "アリス",
+            "mapping_status": "UNMAPPED_TEXT",
+            "bucket": "UNMAPPED_TEXT",
+            "jp_path": str(self.image),
+            "jp_sha256": sha256_file(self.image),
+            "source_text_jp": "",
+        }
         with report.open("w", newline="", encoding="utf-8-sig") as f:
             writer = csv.DictWriter(f, fieldnames=list(row))
             writer.writeheader()
@@ -128,9 +137,11 @@ class SerifOcrTests(unittest.TestCase):
             path.write_text(edited, encoding="utf-8")
             return "fake", [{"text": "行くよ！"}]
 
-        with patch.object(ocr, "_recognize", side_effect=edit_during_ocr):
-            with self.assertRaisesRegex(RuntimeError, "changed during OCR"):
-                ocr.run_serif_ocr(self.cfg)
+        with (
+            patch.object(ocr, "_recognize", side_effect=edit_during_ocr),
+            self.assertRaisesRegex(RuntimeError, "changed during OCR"),
+        ):
+            ocr.run_serif_ocr(self.cfg)
         self.assertEqual(path.read_text(encoding="utf-8"), edited)
         path.write_text(edited + self.image.name + ",Other\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Duplicate"):

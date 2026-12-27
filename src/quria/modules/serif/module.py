@@ -22,17 +22,26 @@ from quria.core.config import (
     run_preflight,
 )
 from quria.core.database import (
-    DatabaseSchemaInfo,
     STYLE_PINK,
     STYLE_UNKNOWN,
+    DatabaseSchemaInfo,
     detect_db_schema,
     load_master_db,
     open_sqlite_readonly,
 )
 from quria.core.fetcher import AssetFetcher
 from quria.core.gallery import build_previews_from_manifest, render_gallery_html
-from quria.core.guards import ProtectedFolderGuard, ProtectedPathError, ensure_safe_subdirs, sha256_file
-from quria.core.name_resolver import NameResolver, load_va_translation_map, translate_va_name
+from quria.core.guards import (
+    ProtectedFolderGuard,
+    ProtectedPathError,
+    ensure_safe_subdirs,
+    sha256_file,
+)
+from quria.core.name_resolver import (
+    NameResolver,
+    load_va_translation_map,
+    translate_va_name,
+)
 from quria.core.plugin import (
     BUCKET_EXACT_MATCH,
     BUCKET_EXISTING,
@@ -45,7 +54,12 @@ from quria.core.plugin import (
     TriageDecision,
 )
 from quria.core.recolor import PIL_AVAILABLE, read_png_dimensions
-from quria.core.validator import ValidationSummary, read_manifest, validate_serif_run, verify_serif_output
+from quria.core.validator import (
+    ValidationSummary,
+    read_manifest,
+    validate_serif_run,
+    verify_serif_output,
+)
 from quria.modules.name.identity import make_identity_resolver
 from quria.modules.serif.assets import (
     CHARA_SERIF_RE,
@@ -56,8 +70,18 @@ from quria.modules.serif.assets import (
     scan_en_serif_tree,
     variant_display_label,
 )
-from quria.modules.serif.dimensions import review_transform_details, visible_box, centered, measure, read_rgba
-from quria.modules.serif.layout import SerifFitError, render_serif_png, resolve_serif_font
+from quria.modules.serif.dimensions import (
+    centered,
+    measure,
+    read_rgba,
+    review_transform_details,
+    visible_box,
+)
+from quria.modules.serif.layout import (
+    SerifFitError,
+    render_serif_png,
+    resolve_serif_font,
+)
 from quria.modules.serif.text_resolver import SerifTextResolver
 
 
@@ -765,16 +789,16 @@ class SerifTextureModule(TextureModule):
                 transform = review_transform_details(image, target) if fit.action not in {"EXACT", "PAD", "REFRAME"} else None
                 canvas = ("EXACT" if image.size == target else
                           "SMALLER" if image.width <= jp_w and image.height <= jp_h else "LARGER")
-                audit.append(dict(
-                    filename=jp_path.name, source=kind, path=path, jp_dimensions=jp_dims,
-                    en_dimensions=f"{image.width}x{image.height}", canvas=canvas, ink_bbox=fit.box,
-                    dimension_action=fit.action, suspected_two_line=fit.two_line,
-                    scale_x=transform.scale_x if transform and transform.image is not None else fit.scale,
-                    resize_scale=transform.resize_scale if transform and transform.image is not None else 1.0,
-                    height_ratio=transform.height_ratio if transform and transform.image is not None else 1.0,
-                    limit_exceeded=transform.limit_exceeded if transform and transform.image is not None else False,
-                    visible_ink_bbox=str(visible_box(image)),
-                ))
+                audit.append({
+                    "filename": jp_path.name, "source": kind, "path": path, "jp_dimensions": jp_dims,
+                    "en_dimensions": f"{image.width}x{image.height}", "canvas": canvas, "ink_bbox": fit.box,
+                    "dimension_action": fit.action, "suspected_two_line": fit.two_line,
+                    "scale_x": transform.scale_x if transform and transform.image is not None else fit.scale,
+                    "resize_scale": transform.resize_scale if transform and transform.image is not None else 1.0,
+                    "height_ratio": transform.height_ratio if transform and transform.image is not None else 1.0,
+                    "limit_exceeded": transform.limit_exceeded if transform and transform.image is not None else False,
+                    "visible_ink_bbox": str(visible_box(image)),
+                })
             active_asset = next((a for a in active_assets if a.provenance in ORGANIZED), None)
             active = active_asset.path if active_asset else None
             active_label = _serif_source_label(active_asset.provenance) if active_asset else ""

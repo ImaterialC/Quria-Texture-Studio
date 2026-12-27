@@ -14,7 +14,13 @@ from urllib.error import HTTPError
 
 from quria.cli.main import main
 from quria.core import github_tl as github
-from quria.core.config import QuriaConfig, config_from_dict, config_to_dict, load_config, save_config
+from quria.core.config import (
+    QuriaConfig,
+    config_from_dict,
+    config_to_dict,
+    load_config,
+    save_config,
+)
 from quria.core.guards import ProtectedPathError
 from quria.modules.serif import tl_sync as tl
 

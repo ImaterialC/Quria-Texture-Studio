@@ -6,10 +6,10 @@ import json
 import re
 import subprocess
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Iterable
 
 from quria.core.config import QuriaConfig
 from quria.core.database import source_lock
@@ -18,7 +18,11 @@ from quria.core.name_resolver import contains_japanese_script
 from quria.core.plugin import BUCKET_UNMAPPED_TEXT, TriageDecision
 from quria.core.validator import read_manifest
 from quria.modules.serif import _ocr_worker
-from quria.modules.serif.assets import format_variant_key, parse_serif_filename, variant_display_label
+from quria.modules.serif.assets import (
+    format_variant_key,
+    parse_serif_filename,
+    variant_display_label,
+)
 from quria.modules.serif.dictionary import SerifCsv, writable_dictionary
 from quria.modules.serif.module import resolve_character_text_dir
 from quria.modules.serif.text_resolver import SerifTextResolver
@@ -84,6 +88,7 @@ def _recognize(config: QuriaConfig, paths: list[str]) -> tuple[str, list[dict[st
             command, input=json.dumps(paths), capture_output=True, encoding="utf-8", errors="replace",
             shell=False, timeout=min(3600, 120 + 30 * len(paths)),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"Cannot complete local OCR. Check ocr.python and ocr.python_args. {exc}") from exc

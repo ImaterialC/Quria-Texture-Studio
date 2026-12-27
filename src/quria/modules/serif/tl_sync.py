@@ -9,11 +9,11 @@ import json
 import os
 import re
 from collections import Counter
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Callable, Iterable
 
 from quria.core import github_tl
 from quria.core.config import GitHubTLConfig, QuriaConfig
@@ -21,8 +21,16 @@ from quria.core.database import source_lock
 from quria.core.name_resolver import contains_japanese_script
 from quria.core.plugin import BUCKET_UNMAPPED_TEXT, TriageDecision
 from quria.core.validator import read_manifest
-from quria.modules.serif.assets import CHARA_SERIF_RE, format_variant_key, variant_display_label
-from quria.modules.serif.dictionary import SerifCsv, guard_serif_output, writable_dictionary
+from quria.modules.serif.assets import (
+    CHARA_SERIF_RE,
+    format_variant_key,
+    variant_display_label,
+)
+from quria.modules.serif.dictionary import (
+    SerifCsv,
+    guard_serif_output,
+    writable_dictionary,
+)
 from quria.modules.serif.module import resolve_character_text_dir
 from quria.modules.serif.text_resolver import SerifTextResolver
 

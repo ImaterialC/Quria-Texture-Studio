@@ -11,7 +11,14 @@ from PIL import Image
 
 from .config import QuriaConfig
 from .database import source_lock
-from .jp_check import JPCheck, _compare, _source, _version, check_target, require_texture_cli
+from .jp_check import (
+    JPCheck,
+    _compare,
+    _source,
+    _version,
+    check_target,
+    require_texture_cli,
+)
 from .kyouka import CheckError, Kyouka, error_message
 
 

@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections.abc import Callable, Iterator
 from contextlib import redirect_stdout
+from itertools import pairwise
 from pathlib import Path
-from typing import Callable, Iterator
 
 from PIL import Image, ImageOps
 
@@ -40,7 +41,7 @@ def prepare_banner(path: Path) -> Iterator[Image.Image]:
             cut, _ = max(options, key=lambda g: (g[1], -abs(g[0] - start - target)))
             cuts.append(cut)
     cuts.append(w)
-    for left, right in zip(cuts, cuts[1:]):
+    for left, right in pairwise(cuts):
         chunk = strip.crop((left, 0, right, h))
         pad_y = max(24, (int((chunk.width + 48) / 3.2) - h) // 2)
         yield ImageOps.expand(chunk, (24, pad_y), fill=255).convert("RGB")

@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
-from dataclasses import asdict
 import re
 import shlex
 import sys
 from collections import Counter
+from collections.abc import Iterable
 from contextlib import redirect_stdout
+from dataclasses import asdict
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 from quria import APP_BRANDING, __version__
 from quria.core.config import QuriaConfig, SourceSpec, init_default_config, load_config
@@ -450,8 +451,11 @@ def _run_serif_ocr(args: argparse.Namespace) -> int:
 
 def _run_serif_tl(args: argparse.Namespace) -> int:
     from quria.modules.serif.tl_sync import (
-        TranslationRequest, check_github_serif_tl, export_serif_tl_batch,
-        import_local_serif_csv, sync_github_serif_tl,
+        TranslationRequest,
+        check_github_serif_tl,
+        export_serif_tl_batch,
+        import_local_serif_csv,
+        sync_github_serif_tl,
     )
 
     try:
@@ -595,7 +599,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         if module.module_id == "serif":
             try:
-                from quria.modules.serif.qc import build_serif_qc, parse_serif_qc_filters
+                from quria.modules.serif.qc import (
+                    build_serif_qc,
+                    parse_serif_qc_filters,
+                )
 
                 tokens = parse_serif_qc_filters(args.ids)
                 effective_embed = False if args.embed_images is None else bool(args.embed_images)

@@ -171,6 +171,12 @@ quria gui --config config.json
 6. **One-Click Exports & Live CLI Strip:** Export a self-contained Base64 HTML gallery (or rebuild lightweight relative HTML), and copy the live equivalent `quria run ...` command from the bottom strip at any time.
 7. **Startup JP Check, Update & Corrupt-PNG Repair:** Configure **Kyouka • JP sources** in the left drawer (installation folder, Python launcher, and arguments). On startup, Quria runs a background check without blocking local work; **Check JP sources** re-runs it after settings edits. **Update JP sources** appears only when a Master DB update, missing bundles, or a confirmed corrupt canonical JP PNG is detected, and leaves **Run Pipeline** manual after syncing (clearing stale reviews and galleries). When a Name/Serif preview or QC snapshot fails to decode, Quria validates only the implicated canonical JP PNG and offers single-file repair on the next **Update JP sources**.
 
+### GUI file handling and database selection
+
+Kyouka installation-folder detection is passive: Quria offers a detected folder without launching it or changing the active configuration. Editing a source marks **Save config.json \*** until the user saves or reverts the change. When the configured Master DB differs from Kyouka's `master_cdb_derived.db`, the GUI shows both paths and offers **Switch to Kyouka DB**; the switch is explicit and refreshes the database-backed preview and overrides.
+
+Source rows accept drops that match their file or folder type. Dropping a PNG locates its row, and dropping a preview back onto the table selects the exact source row even when filters hide it. Dragging a preview out is copy-only. Right-click a source or preview for **Show Location** and **Copy Path** (previews offer **Copy Image Path**); paths with spaces and Unicode are supported.
+
 ---
 
 ## Headless CLI Reference
@@ -275,6 +281,32 @@ quria promote --config config.json --module serif --offline
 The last command previews additions. Review the gallery and staged files before adding `--apply` to **promote**. Lossless copies, padding and transparent trims go to `Global/` in add-only mode. Reviewed two-line unwraps, isolated edge cleanup, horizontally squeezed PNGs and single-line drafts go to `Re_Image/`. Existing organized variants block automatic additions. Runs preserve the original files.
 
 See the [Serif dimension audit and review guide](docs/reports/SERIF_DIMENSION_AUDIT.md) for the size matrix, staging rules and translation workflow.
+
+### Local Serif OCR and GitHub MCP translation
+
+Run the Serif pipeline first to create its manifest, then transcribe missing Japanese text with the optional local Manga OCR interpreter:
+
+```bash
+quria run --config config.json --module serif --offline
+quria serif ocr --config config.json
+quria serif ocr --config config.json --ids 142001 --json
+```
+
+Set `ocr.python` and optional `ocr.python_args` in `config.json` to select a local OCR environment. OCR updates only eligible Serif dictionary rows, skips rows that already have Japanese or English, and is a no-op on a repeated run. In the GUI, **Run Local OCR** transcribes missing rows; **OCR This Image** previews one image, and saving its text requires an explicit editor action.
+
+For translation, `tl-export` creates an inline CSV and GitHub MCP prompt by default. `--push` uploads the batch when a local GitHub credential is available and returns a commit-pinned input URL; credentials are not stored in `config.json`. `tl-check` previews new output batches without applying them. `tl-sync` is also preview-only unless `--apply` is passed; use `--file` to import a local CSV, and add `--force` only when intentionally replacing existing English:
+
+```bash
+quria serif tl-export --config config.json
+quria serif tl-export --config config.json --push
+quria serif tl-check --config config.json
+quria serif tl-sync --config config.json
+quria serif tl-sync --config config.json --apply
+quria serif tl-sync --config config.json --file translated.csv --apply
+quria serif tl-sync --config config.json --file translated.csv --apply --force
+```
+
+The default `github_tl` settings target `ImaterialC/A` on `main` under `Quria/SerifTL`, with the glossary read from `ImaterialC/PriconneRe-TL`. Imports validate filenames and CSV rows, preserve existing dictionary columns and English unless explicitly forced, and report rejected rows instead of partially accepting invalid content.
 
 ---
 

@@ -20,8 +20,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 from quria.core.name_resolver import contains_japanese_script
-from quria.modules.serif.assets import format_variant_key, parse_serif_filename, serif_override_key
-
+from quria.modules.serif.assets import (
+    format_variant_key,
+    parse_serif_filename,
+    serif_override_key,
+)
 
 _KEY_ID_VAR_RE = re.compile(r"^(\d{4,8})(?:_(base|\d{1,2}))?$", re.IGNORECASE)
 _SKIP_CHAR_TXT_PREFIXES = ("1_", "2_", "3_", "4_", "5_", "6_", "_")

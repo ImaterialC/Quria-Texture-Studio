@@ -14,15 +14,14 @@ from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
-    QComboBox,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
-    QGridLayout,
-    QSizePolicy,
     QHeaderView,
     QInputDialog,
     QLabel,
@@ -33,10 +32,11 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
-    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -62,27 +62,53 @@ from quria.core.recolor import InvalidPNGHeader
 from quria.core.validator import ValidationSummary
 from quria.gui.jp_sources import JPSourceBar, KyoukaSettings, sync_summary
 from quria.gui.serif_tl import TranslationSettings, show_request
-from quria.gui.theme import COLOR_GOLD, COLOR_GREEN, COLOR_MUTED, COLOR_PINK, COLOR_RED, QURIA_STYLESHEET
+from quria.gui.theme import (
+    COLOR_GOLD,
+    COLOR_GREEN,
+    COLOR_MUTED,
+    COLOR_PINK,
+    COLOR_RED,
+    QURIA_STYLESHEET,
+)
 from quria.gui.widgets import (
-    CheckerboardImageWidget, SourcePickerRow, SummaryBadgeButton,
-    accept_path_drop, file_menu, local_drop_path, show_file_menu,
+    CheckerboardImageWidget,
+    SourcePickerRow,
+    SummaryBadgeButton,
+    accept_path_drop,
+    file_menu,
+    local_drop_path,
+    show_file_menu,
 )
 from quria.gui.workers import TaskWorker
 from quria.modules import NameTextureModule, SerifTextureModule, create_default_registry
-from quria.modules.name.qc import build_name_qc, render_qc_html, set_qc_selection
-from quria.modules.serif.ocr import OcrResult, ocr_single_serif_image, run_serif_ocr, suspect_reason
-from quria.modules.serif.qc import build_serif_qc, parse_serif_qc_filters, set_serif_qc_selection
+from quria.modules.name.qc import build_name_qc, set_qc_selection
+from quria.modules.serif.ocr import (
+    OcrResult,
+    ocr_single_serif_image,
+    run_serif_ocr,
+    suspect_reason,
+)
+from quria.modules.serif.qc import (
+    build_serif_qc,
+    parse_serif_qc_filters,
+    set_serif_qc_selection,
+)
 from quria.modules.serif.text_resolver import add_serif_override
 from quria.modules.serif.tl_sync import (
-    ImportResult, TranslationCheck, TranslationRequest, check_github_serif_tl,
-    export_serif_tl_batch, import_local_serif_csv, sync_github_serif_tl,
+    ImportResult,
+    TranslationCheck,
+    TranslationRequest,
+    check_github_serif_tl,
+    export_serif_tl_batch,
+    import_local_serif_csv,
+    sync_github_serif_tl,
 )
 
 
 class SerifOverrideDialog(QDialog):
     """Quick modal to enter EN serif text (and optional JP transcription) for a selected Serif banner."""
 
-    def __init__(self, decision: TriageDecision, parent: Optional[QWidget] = None, *,
+    def __init__(self, decision: TriageDecision, parent: QWidget | None = None, *,
                  config: QuriaConfig | None = None) -> None:
         super().__init__(parent)
         self._ocr_config = deepcopy(config) if config else QuriaConfig()

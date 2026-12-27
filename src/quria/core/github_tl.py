@@ -28,7 +28,7 @@ def resolve_token() -> str | None:
     ):
         try:
             proc = subprocess.run(cmd, input=data, text=True, encoding="utf-8", capture_output=True,
-                                  env=env, shell=False, timeout=10)
+                                  env=env, shell=False, timeout=10, check=False)
         except (OSError, subprocess.SubprocessError, UnicodeError):
             continue
         if proc.returncode:

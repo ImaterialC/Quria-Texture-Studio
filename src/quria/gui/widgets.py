@@ -5,11 +5,20 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QColor, QDesktopServices, QDrag, QDropEvent, QImage, QPainter, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QDrag,
+    QDropEvent,
+    QImage,
+    QPainter,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -111,7 +120,7 @@ class CheckerboardImageWidget(QWidget):
         self._zoom_mode = "fit"  # "fit", "1x", "2x"
         self.setMinimumSize(220, 128)
 
-    def set_image_path(self, path: Optional[Path]) -> bool:
+    def set_image_path(self, path: Path | None) -> bool:
         self._path = path
         self._drag_start = None
         # Read replacements afresh instead of reusing Qt's file-backed pixmap cache.

@@ -114,9 +114,10 @@ class SerifCsv:
         row = self.index[ident]
         for field, value in values.items():
             keys = [self.columns[k] for k in (field, *_ALIASES.get(field, ())) if k in self.columns]
-            if not self.get(row, field):
-                row[keys[0]] = value
-            elif field == "status" and value == "EN_READY" and self.get(row, field) == "OCR_DONE_NEEDS_TL":
+            if (
+                not self.get(row, field)
+                or field == "status" and value == "EN_READY" and self.get(row, field) == "OCR_DONE_NEEDS_TL"
+            ):
                 row[keys[0]] = value
             elif (overwrite_jp and field in ("jp_text", "jp_source")) or (overwrite_en and field == "en_text"):
                 for key in keys:

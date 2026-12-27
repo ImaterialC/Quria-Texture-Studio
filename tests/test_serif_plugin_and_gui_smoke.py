@@ -12,9 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fixtures import populate_sample_workspace, write_solid_rgba_png
+
 from quria.core.config import save_config
 from quria.modules import SerifTextureModule, create_default_registry
-from quria.modules.serif.text_resolver import add_serif_override
 
 try:
     import PySide6  # noqa: F401
@@ -53,6 +53,7 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
     def test_pyside6_gui_offscreen_smoke(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication
+
         from quria.gui.main_window import QuriaMainWindow
 
         cfg = populate_sample_workspace(self.root, raw_jp_db=True, include_unmapped_jp_png=True)
@@ -177,6 +178,7 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             # A preview drag back into the workspace finds the exact variant behind filters.
             from PySide6.QtCore import QPointF, Qt
             from PySide6.QtGui import QDropEvent
+
             from quria.gui.widgets import file_menu
 
             dec = window.decisions[0]
@@ -331,14 +333,16 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
     def test_picker_drop_discovery_and_db_switch(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from unittest.mock import patch
+
         from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
         from PySide6.QtGui import QDropEvent
         from PySide6.QtWidgets import QApplication
+
         from quria.core.config import load_config
         from quria.core.jp_check import JPCheck
         from quria.gui.main_window import QuriaMainWindow
 
-        app = QApplication.instance() or QApplication([])
+        self.app = QApplication.instance() or QApplication([])
         cfg = populate_sample_workspace(self.root, raw_jp_db=True)
         cfg_path = save_config(cfg, self.root / "config.json")
         window = QuriaMainWindow(cfg_path)
@@ -387,6 +391,7 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
         from unittest.mock import patch
 
         from PySide6.QtWidgets import QApplication
+
         from quria.core.jp_check import JPCheck
         from quria.core.jp_sync import JPSync
         from quria.gui.main_window import QuriaMainWindow

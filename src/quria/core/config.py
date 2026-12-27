@@ -10,9 +10,13 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Optional
 
+from quria.core.module_paths import (
+    datamine_root,
+    resolve_en_module,
+    resolve_jp_module,
+    translation_repo_root,
+)
 from quria.core.name_paths import NAME_RE, SERIF_RE, name_root_issue
-from quria.core.module_paths import datamine_root, translation_repo_root, resolve_en_module, resolve_jp_module
-
 
 PREFER_MODES = ("local_then_cdn", "cdn_then_local", "local_only", "cdn_only")
 _SKIP_WALK_DIRS = frozenset({".git", "__pycache__", ".venv", "venv", "_work", "cache", "node_modules"})
@@ -178,14 +182,14 @@ class QuriaConfig:
     sources: SourcesConfig = field(default_factory=SourcesConfig)
     outputs: OutputsConfig = field(default_factory=OutputsConfig)
     options: PipelineOptions = field(default_factory=PipelineOptions)
-    config_path: Optional[Path] = field(default=None, repr=False, compare=False)
+    config_path: Path | None = field(default=None, repr=False, compare=False)
 
     kyouka_sync: KyoukaSyncConfig = field(default_factory=KyoukaSyncConfig)
     ocr: SerifOcrConfig = field(default_factory=SerifOcrConfig)
     github_tl: GitHubTLConfig = field(default_factory=GitHubTLConfig)
 
     @property
-    def serif_dictionary_path(self) -> Optional[Path]:
+    def serif_dictionary_path(self) -> Path | None:
         spec = self.sources.serif_dictionary
         if spec.local_path.strip() or spec.cdn_url.strip():
             return spec.resolved_local_path(self.base_dir)
