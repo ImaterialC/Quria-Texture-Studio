@@ -4,23 +4,21 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread
 
 
 class TaskWorker(QThread):
-    """Execute a callable on a background Qt thread and emit result or error."""
-
-    finished_ok = Signal(str, object)
-    failed = Signal(str, str)
+    """Read the outcome on QThread.finished, after the callable has released its resources."""
 
     def __init__(self, task_name: str, fn: Callable[[], Any], parent=None) -> None:
         super().__init__(parent)
         self.task_name = task_name
         self._fn = fn
+        self.result: Any = None
+        self.error: Exception | None = None
 
     def run(self) -> None:
         try:
-            result = self._fn()
-            self.finished_ok.emit(self.task_name, result)
+            self.result = self._fn()
         except Exception as err:
-            self.failed.emit(self.task_name, str(err))
+            self.error = err.with_traceback(None)

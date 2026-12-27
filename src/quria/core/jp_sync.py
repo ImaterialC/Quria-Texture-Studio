@@ -88,7 +88,8 @@ def _ensure_db(client: Kyouka, config: QuriaConfig, result: JPSync) -> str:
     return result.active_version
 
 
-def _valid_png(path: Path) -> bool:
+def valid_png(path: Path) -> bool:
+    """Check a suspected PNG. Propagate access failures separately from decode failures."""
     # Separate filesystem errors from decoding errors before classifying corruption.
     from io import BytesIO
 
@@ -126,7 +127,7 @@ def _repair_targets(paths: list[Path], targets: dict[str, Path]) -> dict[str, _F
         if not name or path.resolve() != targets[name]:
             raise CheckError(f"Expected a canonical JP PNG in the active inventory: {path}")
         before = path.stat()
-        if not _valid_png(path):
+        if not valid_png(path):
             repairs[name] = _stat_signature(before)
     return repairs
 
@@ -228,7 +229,7 @@ def _extract(client: Kyouka, version: str, root: Path, targets: dict[str, Path],
                 if source.resolve() != source or not source.is_file():
                     raise CheckError("Missing or redirected PNG")
                 before = source.stat()
-                if not _valid_png(source):
+                if not valid_png(source):
                     if not repair:
                         repairs[name] = _stat_signature(before)
                     raise CheckError("Invalid PNG after conversion")
@@ -237,7 +238,7 @@ def _extract(client: Kyouka, version: str, root: Path, targets: dict[str, Path],
                     if dest.resolve() != dest or _stat_signature(dest.stat()) != expected:
                         raise CheckError("Repair target changed during extraction")
                     # Recheck after decoding in case another process edited the file during the read.
-                    if _valid_png(dest) or _stat_signature(dest.stat()) != expected:
+                    if valid_png(dest) or _stat_signature(dest.stat()) != expected:
                         raise CheckError("Repair target changed during validation")
                     os.replace(source, dest)
                     result.repaired.append(name)

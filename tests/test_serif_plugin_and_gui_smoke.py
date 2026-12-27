@@ -295,6 +295,148 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
         finally:
             window.close()
 
+    @unittest.skipUnless(PYSIDE6_AVAILABLE, "PySide6 is not installed in this interpreter")
+    def test_jp_sync_gui_lifecycle_and_recovery(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import threading
+        import time
+        from unittest.mock import patch
+
+        from PySide6.QtWidgets import QApplication
+        from quria.core.jp_check import JPCheck
+        from quria.core.jp_sync import JPSync
+        from quria.gui.main_window import QuriaMainWindow
+
+        cfg = populate_sample_workspace(self.root, raw_jp_db=True)
+        cfg.kyouka_sync.root = str(self.root / "kyouka")
+        cfg_path = self.root / "config.json"
+        save_config(cfg, cfg_path)
+
+        app = QApplication.instance() or QApplication([])
+
+        def wait_for(cond, timeout=5.0):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                app.processEvents()
+                if cond():
+                    return
+                time.sleep(0.01)
+            raise TimeoutError("Timed out waiting for GUI state")
+
+        # 1. Delayed startup check + A->B->A snapshot invalidation + double-click guard
+        gate = threading.Event()
+        calls = 0
+
+        def delayed_check(_cfg):
+            nonlocal calls
+            calls += 1
+            gate.wait(timeout=2.0)
+            return JPCheck(db_status="offline_fallback", warnings=["offline"])
+
+        window = QuriaMainWindow(config_path=cfg_path)
+        try:
+            with patch.object(window._jp_checker, "check", side_effect=delayed_check):
+                window.show()
+                wait_for(lambda: window._jp_check_worker is not None)
+                self.assertTrue(window.btn_run.isEnabled())
+                self.assertFalse(window.jp_bar.isEnabled())
+                window._check_jp()  # double-click guard while check active
+                self.assertEqual(calls, 1)
+
+                # A -> B -> A edit invalidates snapshot so stale delayed result is discarded
+                orig_root = window.kyouka_settings.root.local_value()
+                window.kyouka_settings.root.local_edit.setText(orig_root + "_b")
+                window.kyouka_settings.root.local_edit.setText(orig_root)
+                gate.set()
+                wait_for(lambda: window._jp_check_worker is None)
+                self.assertIsNone(window.jp_bar.report)
+                self.assertIn("unchecked", window.jp_bar.status.text().lower())
+
+                # Run offline check cleanly without stale edit
+                window._check_jp()
+                wait_for(lambda: window._jp_check_worker is None)
+                self.assertIsNotNone(window.jp_bar.report)
+                self.assertEqual(window.jp_bar.report.db_status, "offline_fallback")
+                self.assertTrue(window.btn_run.isEnabled())
+
+            # 2. Launcher save/reload round-trip
+            window.kyouka_settings.root.set_values(str(self.root / "kyouka2"))
+            window.kyouka_settings.python.set_values("python3")
+            window.kyouka_settings.args.setPlainText("-3.12\n-u")
+            window._sync_config_from_fields()
+            save_config(window.config, cfg_path)
+        finally:
+            gate.set()
+            window.close()
+
+        reloaded = QuriaMainWindow(config_path=cfg_path)
+        try:
+            self.assertEqual(reloaded.kyouka_settings.root.local_value(), str(self.root / "kyouka2"))
+            self.assertEqual(reloaded.kyouka_settings.python.local_value(), "python3")
+            self.assertEqual(reloaded.config.kyouka_sync.python_args, ["-3.12", "-u"])
+
+            # 3. Blocked DB reads during sync + double-click guard + recovery across outcomes
+            sync_gate = threading.Event()
+            sync_calls = 0
+
+            def gated_sync(*_a, **_kw):
+                nonlocal sync_calls
+                sync_calls += 1
+                sync_gate.wait(timeout=2.0)
+                return JPSync(status="ok", db_status="up_to_date", active_version="100", remote_version="100")
+
+            reloaded.jp_bar.present(JPCheck(db_status="update_available", active_version="99", remote_version="100"))
+            with patch("quria.gui.main_window.sync_jp", side_effect=gated_sync):
+                reloaded.jp_bar.update_sources.click()
+                wait_for(lambda: reloaded._worker is not None)
+                self.assertTrue(reloaded._syncing_jp)
+                self.assertFalse(reloaded.centralWidget().isEnabled())
+                reloaded._update_jp()  # double-click guard
+                reloaded._run_pipeline_async()  # blocked during sync
+                reloaded._generate_qc_async()  # blocked during sync
+                reloaded._run_export_html_async(True)  # blocked during sync
+                self.assertEqual(sync_calls, 1)
+                sync_gate.set()
+                wait_for(lambda: reloaded._worker is None)
+                self.assertTrue(reloaded.centralWidget().isEnabled())
+                self.assertTrue(reloaded.btn_run.isEnabled())
+
+            for outcome in (
+                JPSync(status="partial", failed={"b.unity3d": "timeout"}),
+                JPSync(status="error", warnings=["bad db"]),
+                JPSync(status="cancelled"),
+            ):
+                reloaded.jp_bar.present(JPCheck(db_status="update_available"))
+                with patch("quria.gui.main_window.sync_jp", return_value=outcome):
+                    reloaded.jp_bar.update_sources.click()
+                    wait_for(lambda: reloaded._worker is None)
+                self.assertTrue(reloaded.centralWidget().isEnabled())
+                self.assertTrue(reloaded.btn_run.isEnabled())
+                self.assertFalse(reloaded.btn_open_name_html.isEnabled())
+
+            reloaded.jp_bar.present(JPCheck(db_status="update_available"))
+            with patch("quria.gui.main_window.sync_jp", side_effect=RuntimeError("boom")):
+                reloaded.jp_bar.update_sources.click()
+                wait_for(lambda: reloaded._worker is None)
+            self.assertTrue(reloaded.centralWidget().isEnabled())
+            self.assertTrue(reloaded.btn_run.isEnabled())
+            self.assertIn("boom", reloaded.jp_bar.status.toolTip() + reloaded.jp_bar.status.text())
+
+            # 4. Window close waits for active worker
+            close_gate = threading.Event()
+            with patch("quria.gui.main_window.sync_jp", side_effect=lambda *_a, **_kw: (close_gate.wait(2.0), JPSync(status="ok"))[1]):
+                reloaded.jp_bar.present(JPCheck(db_status="update_available"))
+                reloaded.jp_bar.update_sources.click()
+                wait_for(lambda: reloaded._worker is not None)
+                reloaded.close()
+                self.assertTrue(reloaded._closing)
+                self.assertFalse(reloaded.centralWidget().isEnabled())
+                self.assertIn("Closing", reloaded.jp_bar.status.text())
+                close_gate.set()
+                wait_for(lambda: reloaded._worker is None and not reloaded.isVisible())
+        finally:
+            reloaded.close()
+
 
 if __name__ == "__main__":
     unittest.main()

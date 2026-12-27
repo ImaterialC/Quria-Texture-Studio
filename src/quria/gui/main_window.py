@@ -8,8 +8,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtCore import Qt, QTimer, QUrl, Slot
+from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
@@ -44,6 +44,8 @@ from PySide6.QtWidgets import (
 from quria import APP_AUTHOR, APP_BRANDING, APP_TITLE, __version__
 from quria.cli.main import build_cli_command
 from quria.core.config import QuriaConfig, init_default_config, load_config, save_config
+from quria.core.jp_check import JPCheck, JPChecker
+from quria.core.jp_sync import JPSync, sync_jp
 from quria.core.name_resolver import add_jp_override
 from quria.core.plugin import (
     BUCKET_EXACT_MATCH,
@@ -56,7 +58,9 @@ from quria.core.plugin import (
     RunResult,
     TriageDecision,
 )
+from quria.core.recolor import InvalidPNGHeader
 from quria.core.validator import ValidationSummary
+from quria.gui.jp_sources import JPSourceBar, KyoukaSettings, sync_summary
 from quria.gui.theme import COLOR_GOLD, COLOR_GREEN, COLOR_MUTED, COLOR_PINK, COLOR_RED, QURIA_STYLESHEET
 from quria.gui.widgets import CheckerboardImageWidget, SourcePickerRow, SummaryBadgeButton
 from quria.gui.workers import TaskWorker
@@ -120,6 +124,13 @@ class QuriaMainWindow(QMainWindow):
         self._filtered_decisions: list[TriageDecision] = []
         self._active_filter: str = "ALL"
         self._worker: Optional[TaskWorker] = None
+        self._jp_checker = JPChecker()
+        self._jp_check_worker: TaskWorker | None = None
+        self._jp_snapshot: QuriaConfig | None = None
+        self._checking_config: QuriaConfig | None = None
+        self._startup_pending = True
+        self._closing = False
+        self._stale_galleries: set[str] = set()
         self._syncing_fields: bool = False
         self.qc_rows: list[dict[str, str]] = []
         self.qc_gallery_path: Optional[Path] = None
@@ -212,6 +223,10 @@ class QuriaMainWindow(QMainWindow):
         header_layout.addWidget(btn_init_cfg)
 
         main_layout.addWidget(header)
+        self.jp_bar = JPSourceBar()
+        self.jp_bar.check.clicked.connect(self._check_jp)
+        self.jp_bar.update_sources.clicked.connect(self._update_jp)
+        main_layout.addWidget(self.jp_bar)
 
         # 2. Main Splitter (Left Config Drawer | Center Active Workspace)
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -279,6 +294,10 @@ class QuriaMainWindow(QMainWindow):
             row.changed.connect(self._on_config_edited)
             src_l.addWidget(row)
         left_layout.addWidget(src_group)
+
+        self.kyouka_settings = KyoukaSettings()
+        self.kyouka_settings.changed.connect(self._sync_config_from_fields)
+        left_layout.addWidget(self.kyouka_settings)
 
         out_group = QGroupBox("Outputs & Protected Folders")
         out_l = QVBoxLayout(out_group)
@@ -697,6 +716,8 @@ class QuriaMainWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.qc_sheets_dir.resolve())))
 
     def _generate_qc_async(self) -> None:
+        if self._syncing_jp:
+            return
         self._sync_config_from_fields()
         raw = self.qc_id_filter.text().strip()
         cfg = deepcopy(self.config)
@@ -835,7 +856,8 @@ class QuriaMainWindow(QMainWindow):
             jp_snap = Path(record["jp_snapshot"]) if record.get("jp_snapshot") else None
             if jp_snap is not None and jp_snap.is_file():
                 self.qc_jp_label.setText(f"JP Datamine ({record.get('dimensions', '')})")
-                self.qc_jp_preview.set_image_path(jp_snap)
+                if not self.qc_jp_preview.set_image_path(jp_snap) and record.get("jp_path"):
+                    self.jp_bar.inspect_failure(self.config, Path(record["jp_path"]))
                 self.qc_jp_slot.show()
             else:
                 self.qc_jp_preview.set_image_path(None)
@@ -874,7 +896,7 @@ class QuriaMainWindow(QMainWindow):
         self.btn_qc_propose.setEnabled(record["status"] == "RENDERED")
 
     def _set_qc_choice(self, choice: str) -> None:
-        if self._worker is not None and self._worker.isRunning():
+        if self._worker is not None:
             return
         row = self.qc_table.currentRow()
         if not (0 <= row < len(self.qc_rows)):
@@ -985,8 +1007,11 @@ class QuriaMainWindow(QMainWindow):
         self.btn_qc_open_sheets.setEnabled(bool(self.qc_sheets_dir and self.qc_sheets_dir.is_dir()))
         self._fill_qc_table()
 
-        self.name_gallery_path = self.config.work_path / "reports/gallery.html"
-        self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
+        self.name_gallery_path = (
+            None if self.active_module_id in self._stale_galleries
+            else self.config.work_path / "reports/gallery.html"
+        )
+        self.btn_open_name_html.setEnabled(bool(self.name_gallery_path and self.name_gallery_path.is_file()))
         self.table.setColumnCount(19 if is_serif else 9)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive if is_serif else QHeaderView.ResizeMode.Stretch)
@@ -1072,6 +1097,7 @@ class QuriaMainWindow(QMainWindow):
             self._syncing_fields = False
 
     def _populate_sources(self) -> None:
+        self.kyouka_settings.populate(self.config.kyouka_sync)
         s = self.config.sources
         o = self.config.outputs
         opt = self.config.options
@@ -1100,6 +1126,7 @@ class QuriaMainWindow(QMainWindow):
     def _sync_config_from_fields(self) -> None:
         if self._syncing_fields:
             return
+        self.kyouka_settings.apply(self.config.kyouka_sync)
         s = self.config.sources
         s.master_db.local_path = self.row_master_db.local_value()
         s.master_db.cdn_url = self.row_master_db.cdn_value()
@@ -1127,15 +1154,18 @@ class QuriaMainWindow(QMainWindow):
 
         self.config.options.pad_canvas = self.chk_pad.isChecked()
         self.config.options.embed_gallery_images = self.chk_embed_html.isChecked()
+        self._invalidate_changed_sources()
 
     def _on_config_edited(self) -> None:
-        if self._syncing_fields:
+        if self._syncing_fields or self._syncing_jp:
             return
         self._sync_config_from_fields()
         self.refresh_preflight()
         self._refresh_cli_strip()
 
     def refresh_preflight(self) -> None:
+        if self._syncing_jp:
+            return
         self._sync_config_from_fields()
         module = self.registry.get(self.active_module_id)
         report = module.preflight(self.config)
@@ -1280,20 +1310,175 @@ class QuriaMainWindow(QMainWindow):
         except Exception as err:
             QMessageBox.critical(self, "Init Config Error", str(err))
 
-    def _start_worker(self, task_name: str, fn) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            QMessageBox.information(self, "Task Running", "Please wait for the active background task to finish.")
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if self._startup_pending:
+            self._startup_pending = False
+            QTimer.singleShot(0, self._check_jp)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._closing = True
+        if self._worker or self._jp_check_worker:
+            # Never destroy a running QThread or interrupt a DB replacement.
+            event.ignore()
+            self.centralWidget().setEnabled(False)
+            self.jp_bar.status.setText("Closing when background work finishes…")
             return
+        super().closeEvent(event)
+
+    @property
+    def _syncing_jp(self) -> bool:
+        return self._worker is not None and self._worker.task_name == "jp_sync"
+
+    def _invalidate_changed_sources(self) -> None:
+        old = self._jp_snapshot
+        cfg = self.config
+        if (
+            old and old.config_path == cfg.config_path and old.sources == cfg.sources
+            and old.outputs == cfg.outputs and old.kyouka_sync == cfg.kyouka_sync
+            and old.options == cfg.options
+        ):
+            return
+        # Replace the snapshot even if a subsequent edit restores the original text.
+        self._jp_snapshot = deepcopy(cfg)
+        if old and old.config_path == cfg.config_path and old.sources.jp_textures == cfg.sources.jp_textures:
+            self.jp_bar.reset("JP sources unchecked • Settings changed", keep_issue=True)
+        else:
+            self.jp_bar.reset("JP sources unchecked")
+
+    def _check_jp(self) -> None:
+        if self._closing or self._syncing_jp or self._jp_check_worker:
+            return
+        self._sync_config_from_fields()
+        cfg = self._jp_snapshot
+        if not cfg or not cfg.kyouka_sync.root:
+            self.jp_bar.show_message("Set the Kyouka installation folder in Sources to check JP versions.")
+            return
+        self._checking_config = cfg
+        checker = self._jp_checker
+        self.jp_bar.reset("Checking JP Master DB and Name / Serif coverage…", keep_issue=True)
+        self.jp_bar.setEnabled(False)
+        worker = TaskWorker("jp_check", lambda: checker.check(cfg), parent=self)
+        self._jp_check_worker = worker
+        worker.finished.connect(self._jp_checked)
+        worker.start()
+
+    @Slot()
+    def _jp_checked(self) -> None:
+        worker = self._jp_check_worker
+        assert worker is not None
+        snapshot = self._checking_config
+        self._checking_config = None
+        self._jp_check_worker = None
+        worker.deleteLater()
+        if self._closing:
+            self.close()
+            return
+        self.jp_bar.setEnabled(True)
+        self._invalidate_changed_sources()
+        if snapshot is not self._jp_snapshot:
+            return
+        report = worker.result or JPCheck(warnings=[str(worker.error or "Check interrupted")])
+        self.jp_bar.present(report)
+        self._log(self.jp_bar.status.text())
+
+    def _update_jp(self) -> None:
+        if self._closing or self._worker or self._jp_check_worker:
+            return
+        self._sync_config_from_fields()
+        if not self.jp_bar.actionable:
+            return
+        if not self.config.kyouka_sync.root:
+            self.jp_bar.show_message("Set the Kyouka installation folder in Sources before updating.")
+            return
+        cfg = deepcopy(self.config)
+        repair = self.jp_bar.repair
+        self._start_worker("jp_sync", lambda: sync_jp(cfg, repair_paths=[repair] if repair else None))
+
+    def _start_worker(self, task_name: str, fn) -> None:
+        if self._closing or self._worker is not None:
+            return
+        worker = TaskWorker(task_name, fn, parent=self)
+        self._worker = worker
+        worker.finished.connect(self._worker_finished)
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setFormat(f"Running: {task_name}...")
         self._set_action_buttons_enabled(False)
-        self._worker = TaskWorker(task_name, fn, parent=self)
-        self._worker.finished_ok.connect(self._on_worker_success)
-        self._worker.failed.connect(self._on_worker_error)
-        self._worker.start()
+        if self._syncing_jp:
+            self.jp_bar.show_message("Updating JP sources…")
+            self.centralWidget().setEnabled(False)
+        worker.start()
+
+    @Slot()
+    def _worker_finished(self) -> None:
+        worker = self._worker
+        assert worker is not None
+        self._worker = None
+        worker.deleteLater()
+        if self._closing:
+            self.close()
+            return
+        if worker.task_name == "jp_sync":
+            self.centralWidget().setEnabled(True)
+            self._set_action_buttons_enabled(True)
+            self._finish_jp_sync(worker.result, worker.error)
+        elif worker.error:
+            if isinstance(worker.error, InvalidPNGHeader):
+                self.jp_bar.inspect_failure(self.config, worker.error.path)
+            self._on_worker_error(worker.task_name, str(worker.error))
+        else:
+            self._on_worker_success(worker.task_name, worker.result)
+
+    def _finish_jp_sync(self, result: JPSync | None, error: Exception | None) -> None:
+        # Failure or cancellation can follow a successful DB replacement or partial extraction.
+        if result is None:
+            result = JPSync(warnings=[str(error or "Sync interrupted. Check JP sources again.")])
+        summary = sync_summary(result)
+        self.progress_bar.setRange(0, 1)
+        self.progress_bar.setValue(int(result.status == "ok"))
+        self.progress_bar.setFormat(summary)
+        self._log(summary)
+        for warning in result.warnings:
+            self._log(warning)
+        for bundle, reason in result.failed.items():
+            self._log(f"{bundle}: {reason}")
+        repair = self.jp_bar.repair
+        self.jp_bar.reset(summary)
+        self.jp_bar.present(result)
+        if repair and result.status != "ok" and f"unit_{repair.stem}.unity3d" not in result.repaired:
+            self.jp_bar.inspect_failure(self.config, repair)
+        self._invalidate_reviews()
+        try:
+            self.refresh_preflight()
+        except Exception as exc:
+            self.preflight_pill.setText("Preflight failed")
+            self.preflight_pill.setToolTip(str(exc))
+            self._log(f"Preflight failed after JP sync: {exc}")
+
+    def _invalidate_reviews(self) -> None:
+        self.decisions = []
+        self._update_badges_and_table()
+        self.jp_preview_title.setText("JP Datamine")
+        self.en_preview_title.setText("EN Staged / Reference")
+        self.preview_meta_lbl.setText("Previous results are stale. Choose Run Pipeline to refresh.")
+        self._stale_galleries.update(self._qc_cache)
+        self.name_gallery_path = None
+        self.btn_open_name_html.setEnabled(False)
+        for state in self._qc_cache.values():
+            state.update(rows=[], gallery=None, sheets_dir=None)
+        self.qc_rows = []
+        self.qc_gallery_path = self.qc_sheets_dir = None
+        self.btn_qc_open_html.setEnabled(False)
+        self.btn_qc_open_sheets.setEnabled(False)
+        self._fill_qc_table()
+        self.qc_reference_label.setText("Official EN")
+        self.qc_candidate_label.setText("Candidate")
+        self.qc_status_lbl.setText("JP sources may have changed. Generate QC again to refresh.")
+        self._log("Previous reviews are stale. Use Run Pipeline or Generate QC when ready.")
 
     def _set_action_buttons_enabled(self, enabled: bool) -> None:
         for btn in (
+            self.jp_bar.update_sources,
             self.btn_preflight,
             self.btn_run,
             self.btn_validate,
@@ -1308,6 +1493,8 @@ class QuriaMainWindow(QMainWindow):
             btn.setEnabled(enabled)
 
     def _run_pipeline_async(self) -> None:
+        if self._syncing_jp:
+            return
         self._sync_config_from_fields()
         mod_id = self.active_module_id
         module = self.registry.get(mod_id)
@@ -1373,6 +1560,8 @@ class QuriaMainWindow(QMainWindow):
         )
 
     def _run_export_html_async(self, embed: bool) -> None:
+        if self._syncing_jp:
+            return
         self._sync_config_from_fields()
         module = self.registry.get(self.active_module_id)
         cfg = self.config
@@ -1420,10 +1609,15 @@ class QuriaMainWindow(QMainWindow):
                 f"Archived run: {result['run_id']}.{extra} Original files unchanged.",
             )
         elif task_name == "run" and isinstance(result, RunResult):
+            self._stale_galleries.discard(result.module_id)
             self.decisions = result.decisions
+            self.preview_meta_lbl.setText("Select a texture row to inspect JP vs EN transparency, glow, and metadata.")
             self.name_gallery_path = Path(result.reports["gallery"])
             self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
             self._update_badges_and_table()
+            invalid = next((d for d in self.decisions if d.mapping_status == "INVALID_PNG"), None)
+            if invalid and invalid.jp_path:
+                self.jp_bar.inspect_failure(self.config, invalid.jp_path)
             is_serif = result.module_id == "serif"
             self._log(
                 f"Run complete ({result.module_id}, {result.schema_kind}) — {len(result.decisions)} textures scanned, "
@@ -1464,6 +1658,7 @@ class QuriaMainWindow(QMainWindow):
             )
             self.refresh_preflight()
         elif task_name == "preview" and isinstance(result, dict):
+            self._stale_galleries.discard(self.active_module_id)
             self.name_gallery_path = Path(result["gallery"])
             self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
             self._log(f"Exported gallery HTML: {self.name_gallery_path}")
@@ -1618,7 +1813,8 @@ class QuriaMainWindow(QMainWindow):
             return
 
         is_serif = self.active_module_id == "serif"
-        self.preview_jp.set_image_path(dec.jp_path)
+        if not self.preview_jp.set_image_path(dec.jp_path) and dec.jp_path:
+            self.jp_bar.inspect_failure(self.config, dec.jp_path)
         out_path = getattr(dec, "output_path", None)
         out_exists = bool(out_path and out_path.is_file())
         out_res = out_path.resolve() if out_exists and out_path is not None else None

@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Optional
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
@@ -30,13 +30,12 @@ class CheckerboardImageWidget(QWidget):
         self._zoom_mode = "fit"  # "fit", "1x", "2x"
         self.setMinimumSize(220, 128)
 
-    def set_image_path(self, path: Optional[Path]) -> None:
-        if path is not None and path.is_file():
-            pm = QPixmap(str(path))
-            self._pixmap = pm if not pm.isNull() else None
-        else:
-            self._pixmap = None
+    def set_image_path(self, path: Optional[Path]) -> bool:
+        # Read replacements afresh instead of reusing Qt's file-backed pixmap cache.
+        image = QImage(str(path)) if path is not None else QImage()
+        self._pixmap = None if image.isNull() else QPixmap.fromImage(image)
         self.update()
+        return self._pixmap is not None
 
     def set_zoom_mode(self, mode: str) -> None:
         self._zoom_mode = mode
@@ -129,7 +128,7 @@ class SourcePickerRow(QWidget):
         local_row.setSpacing(4)
         self.local_edit = QLineEdit()
         self.local_edit.setPlaceholderText("Local folder..." if is_dir else "Local file...")
-        self.local_edit.textChanged.connect(self.changed.emit)
+        self.local_edit.textChanged.connect(self._on_text_changed)
         browse_btn = QPushButton("Browse")
         browse_btn.setFixedWidth(64)
         browse_btn.clicked.connect(self._browse)
@@ -141,10 +140,14 @@ class SourcePickerRow(QWidget):
         if show_cdn:
             self.cdn_edit = QLineEdit()
             self.cdn_edit.setPlaceholderText("Optional CDN / GitHub raw URL (https://...)")
-            self.cdn_edit.textChanged.connect(self.changed.emit)
+            self.cdn_edit.textChanged.connect(self._on_text_changed)
             root.addWidget(self.cdn_edit)
 
         self.set_status("WARNING", "")
+
+    @Slot(str)
+    def _on_text_changed(self, _text: str) -> None:
+        self.changed.emit()
 
     def _browse(self) -> None:
         start = self.local_edit.text().strip() or str(Path.cwd())
