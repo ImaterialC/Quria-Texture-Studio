@@ -11,7 +11,10 @@ for every optional column (`unit_name_jp`, `original_unit_id`, `kana`, `is_colla
 
 from __future__ import annotations
 
+import hashlib
+import os
 import sqlite3
+import tempfile
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,18 +78,56 @@ class UnitRecord:
     unmapped_tokens: tuple[str, ...] = ()
 
 
+def source_lock(path: Path, *, shared: bool = False, scope: str = "db"):
+    """OS-owned leases across Quria processes. Keep lock files outside source trees."""
+    key = hashlib.sha256(os.fsencode(os.path.normcase(path.resolve()))).hexdigest()
+    lock = Path(tempfile.gettempdir()) / f"quria-{scope}-{key}.lock"
+    try:
+        if os.name == "nt":
+            import _winapi
+            import msvcrt
+
+            # GENERIC_READ, FILE_SHARE_READ for readers only, OPEN_ALWAYS.
+            handle = _winapi.CreateFile(str(lock), 0x80000000, 1 if shared else 0, 0, 4, 0, 0)
+            return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY), "rb")
+        import fcntl
+
+        lease = lock.open("a+b")
+        try:
+            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+            fcntl.flock(lease, mode | fcntl.LOCK_NB)
+        except BaseException:
+            lease.close()
+            raise
+        return lease
+    except OSError as exc:
+        raise OSError(f"Cannot lock {path}. Check active Quria jobs and temp permissions. {exc}") from exc
+
+
+class _Reader(sqlite3.Connection):
+    def close(self) -> None:
+        super().close()
+        self.lease.close()
+
+
 def open_sqlite_readonly(db_path: Path) -> sqlite3.Connection:
-    """Open master.db strictly read-only without creating -wal/-shm sidecar files."""
+    """Keep the reader lease until SQLite closes, including both Name and Serif."""
     resolved = db_path.resolve()
     if not resolved.is_file():
         raise FileNotFoundError(f"SQLite database not found: {resolved}")
     base_uri = resolved.as_uri()
+    lease = source_lock(resolved, shared=True)
     try:
-        conn = sqlite3.connect(f"{base_uri}?mode=ro&immutable=1", uri=True)
-    except sqlite3.OperationalError:
-        conn = sqlite3.connect(f"{base_uri}?mode=ro", uri=True)
-    conn.row_factory = sqlite3.Row
-    return conn
+        try:
+            conn = sqlite3.connect(f"{base_uri}?mode=ro&immutable=1", uri=True, factory=_Reader)
+        except sqlite3.OperationalError:
+            conn = sqlite3.connect(f"{base_uri}?mode=ro", uri=True, factory=_Reader)
+        conn.lease = lease
+        conn.row_factory = sqlite3.Row
+        return conn
+    except BaseException:
+        lease.close()
+        raise
 
 
 def detect_db_schema(conn: sqlite3.Connection) -> DatabaseSchemaInfo:

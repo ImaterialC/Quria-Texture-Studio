@@ -271,7 +271,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    jp = sub.add_parser("jp", help="Check JP sources via Kyouka.")
+    jp = sub.add_parser("jp", help="Check or update JP sources via Kyouka.")
     jp_commands = jp.add_subparsers(dest="jp_command", required=True)
     check = jp_commands.add_parser(
         "check", help="Read-only Master DB and JP texture check.",
@@ -279,6 +279,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     check.add_argument("--config", type=Path, help="Quria config file (default: config.json)")
     check.add_argument("--json", action="store_true", help="Emit a single JSON result.")
+
+    sync = jp_commands.add_parser(
+        "sync", help="Update the JP Master DB and fetch missing Name and Serif PNGs.",
+        description="Close other Kyouka writers before updating JP sources.",
+    )
+    sync.add_argument("--config", type=Path, help="Quria config file (default: config.json)")
+    sync.add_argument("--json", action="store_true", help="Emit a single JSON result.")
+    sync.add_argument("--repair", type=Path, action="append", metavar="PNG",
+                      help="Check this existing JP PNG and replace it only if corrupt. Repeatable.")
 
     # init-config
     init_p = sub.add_parser("init-config", help="Generate starter config.json and default name_overrides.json.")
@@ -393,15 +402,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _check_jp(args: argparse.Namespace) -> int:
+def _run_jp(args: argparse.Namespace) -> int:
     from quria.core.jp_check import JPCheck, JPChecker
+    from quria.core.jp_sync import JPSync, sync_jp
+
+    sync = args.jp_command == "sync"
 
     try:
         config = _load_and_override_config(args)
     except (OSError, ValueError, TypeError, AttributeError) as exc:
-        result = JPCheck(warnings=[f"Configuration error: {exc}"])
+        result = (JPSync if sync else JPCheck)(warnings=[f"Configuration error: {exc}"])
     else:
-        result = JPChecker().check(config)
+        result = sync_jp(config, args.repair) if sync else JPChecker().check(config)
 
     if args.json:
         _safe_print(json.dumps({"schema_version": 1, **asdict(result)}))
@@ -409,6 +421,10 @@ def _check_jp(args: argparse.Namespace) -> int:
         _safe_print(f"Master DB: {result.db_status}  Installed: {result.active_version or '?'}"
                     f"  Remote: {result.remote_version or '?'}")
         _safe_print(f"JP texture coverage: {result.coverage}")
+        if isinstance(result, JPSync):
+            _safe_print(f"Sync: {result.status}  Added: {len(result.added)}  Repaired: {len(result.repaired)}")
+            for bundle, reason in result.failed.items():
+                _safe_print(f"{bundle}: {reason}", file=sys.stderr)
         for family, missing in result.missing.items():
             _safe_print(f"{family.title()} missing: {len(missing)}")
             for name in missing:
@@ -417,6 +433,8 @@ def _check_jp(args: argparse.Namespace) -> int:
             _safe_print(f"Unresolved bundle: {name}")
         for warning in result.warnings:
             _safe_print(f"Warning: {warning}", file=sys.stderr)
+    if isinstance(result, JPSync):
+        return 130 if result.status == "cancelled" else int(result.status != "ok")
     return int(result.coverage == "unknown" or result.remote_version is None)
 
 
@@ -426,7 +444,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "jp":
-        return _check_jp(args)
+        return _run_jp(args)
 
     if args.command == "init-config":
         try:
