@@ -46,12 +46,18 @@ class PaletteCalibration:
     gold_to_pink_lut: tuple[tuple[float, float, float, float], ...] = ()
 
 
+class InvalidPNGHeader(ValueError):
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"Invalid PNG header: {path}")
+        self.path = path
+
+
 def read_png_dimensions(path: Path) -> tuple[int, int]:
     """Read (width, height) directly from a PNG IHDR chunk without Pillow."""
     with path.open("rb") as handle:
         header = handle.read(24)
     if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
-        raise ValueError(f"Invalid PNG header: {path}")
+        raise InvalidPNGHeader(path)
     width, height = struct.unpack(">II", header[16:24])
     return int(width), int(height)
 

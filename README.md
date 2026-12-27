@@ -169,6 +169,7 @@ quria gui --config config.json
 4. **Live Side-by-Side Checkerboard Preview:** Inspect `JP Datamine` vs `EN Staged / Draft` with `Fit / 1x / 2x` zoom. Directly click **Approve → Global/ (Add-Only)**, **Approve → Re_Color/**, **Approve → Re_Image/**, or **Reject Staged File**.
 5. **Unmapped JP Quick-Override:** When using a raw Cygames CDN `master.db`, select any `UNMAPPED_JP` row and click **Add JP → EN Override…** to save the English spelling straight into `name_overrides.json`.
 6. **One-Click Exports & Live CLI Strip:** Export a self-contained Base64 HTML gallery (or rebuild lightweight relative HTML), and copy the live equivalent `quria run ...` command from the bottom strip at any time.
+7. **Startup JP Check, Update & Corrupt-PNG Repair:** Configure **Kyouka • JP sources** in the left drawer (installation folder, Python launcher, and arguments). On startup, Quria runs a background check without blocking local work; **Check JP sources** re-runs it after settings edits. **Update JP sources** appears only when a Master DB update, missing bundles, or a confirmed corrupt canonical JP PNG is detected, and leaves **Run Pipeline** manual after syncing (clearing stale reviews and galleries). When a Name/Serif preview or QC snapshot fails to decode, Quria validates only the implicated canonical JP PNG and offers single-file repair on the next **Update JP sources**.
 
 ---
 
