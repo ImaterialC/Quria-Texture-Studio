@@ -190,9 +190,52 @@ quria validate --config config.json
 
 # 5. Promote approved staged assets into Global (add-only), Re_Color, and Re_Image
 quria promote --config config.json --apply
+
+# 6. Read-only JP sync check via a local Kyouka installation
+quria jp check --config config.json
+quria jp check --config config.json --json
 ```
 
 Every `config.json` path or URL can also be overridden directly via CLI flags (`--master-db`, `--jp-dir`, `--active-en-dir`, `--work-dir`, `--name-dict`, `--va-dict`, `--unit-names`, `--name-overrides`, `--font`, `--offline`).
+
+---
+
+## JP sync check (`quria jp check`)
+
+`quria jp check` is a **read-only** diagnostic that asks a local [Kyouka Asset Explorer](https://github.com/ImaterialC/Kyouka-Asset-Explorer-Beta) installation whether the JP Master DB is current and whether the local JP texture datamine covers every `unit_chara_name_*` / `unit_chara_serif_*` bundle of the installed TruthVersion. It never writes to the database, the Kyouka config, or the texture folders.
+
+Configuration (`config.json`):
+
+```json
+{
+  "kyouka_sync": {
+    "root": "D:/Kyouka-Asset-Explorer-Beta",
+    "python": "py",
+    "python_args": ["-3.12"]
+  },
+  "sources": {
+    "master_db": { "local_path": "D:/Kyouka-Asset-Explorer-Beta/master_cdb_derived.db", "prefer": "local_only" },
+    "jp_textures": { "local_path": "D:/CDN", "prefer": "local_only" }
+  }
+}
+```
+
+- `kyouka_sync.root` must point at the Kyouka installation containing `kyouka_asset_explorer.py`; `python` + `python_args` form the launcher (default `py -3.12`).
+- `sources.master_db.local_path` must resolve to the **same** database file Kyouka reports (e.g. `master_cdb_derived.db`), and `sources.jp_textures.local_path` must be a local datamine root — CDN fallbacks cannot be verified locally.
+- Requires Kyouka **1.0.148+**. A pinned `kyouka_config.json` `"version"` marks the result `pinned` and skips the remote TruthVersion.
+
+Output: text mode prints `Master DB:`, installed/remote TruthVersions, `JP texture coverage:` (`complete`, `missing`, `unverified`, `unknown`), per-family missing bundle lists, unresolved bundles, and warnings on stderr. `--json` emits one `schema_version: 1` object with `db_status`, `active_version`, `remote_version`, `kyouka_version`, `coverage`, `missing`, `unresolved`, and `warnings`.
+
+Only **confirmed** gaps are reported as `missing`; duplicate, malformed, or ambiguous bundle names are listed under `unresolved` and yield `unverified` instead. Coverage is filename-presence only — undecodable PNGs still count as present.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| `0` | Check completed and the remote TruthVersion is known (coverage may still be `missing` or `unverified`). |
+| `1` | Coverage is `unknown` or no remote version could be established (fresh offline run, pinned Kyouka, missing config/DB, Kyouka errors). |
+
+A complete inventory fetched while online is reused **only** within the same `JPChecker` instance, for the same Kyouka root and TruthVersion; a fresh offline CLI run reports `unknown` coverage.
 
 ---
 
