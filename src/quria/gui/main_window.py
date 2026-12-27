@@ -69,6 +69,7 @@ from quria.gui.widgets import (
 from quria.gui.workers import TaskWorker
 from quria.modules import NameTextureModule, SerifTextureModule, create_default_registry
 from quria.modules.name.qc import build_name_qc, render_qc_html, set_qc_selection
+from quria.modules.serif.ocr import OcrResult, ocr_single_serif_image, run_serif_ocr, suspect_reason
 from quria.modules.serif.qc import build_serif_qc, parse_serif_qc_filters, set_serif_qc_selection
 from quria.modules.serif.text_resolver import add_serif_override
 
@@ -76,8 +77,12 @@ from quria.modules.serif.text_resolver import add_serif_override
 class SerifOverrideDialog(QDialog):
     """Quick modal to enter EN serif text (and optional JP transcription) for a selected Serif banner."""
 
-    def __init__(self, decision: TriageDecision, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, decision: TriageDecision, parent: Optional[QWidget] = None, *,
+                 config: QuriaConfig | None = None) -> None:
         super().__init__(parent)
+        self._ocr_config = deepcopy(config) if config else QuriaConfig()
+        self._jp_path = decision.jp_path
+        self._ocr_worker: TaskWorker | None = None
         uid = decision.unit_id if decision.unit_id is not None else decision.texture_id
         var_tag = f"_{decision.variant}" if decision.variant and decision.variant != "base" else "base"
         self.setWindowTitle(f"Add / Edit EN Serif Text — {decision.filename}")
@@ -95,7 +100,13 @@ class SerifOverrideDialog(QDialog):
         self.jp_edit = QLineEdit(decision.source_text_jp or "")
         self.jp_edit.setPlaceholderText("e.g. よぉーっし！ あたしの、出番だー！")
         layout.addWidget(jp_lbl)
-        layout.addWidget(self.jp_edit)
+        jp_row = QHBoxLayout()
+        jp_row.addWidget(self.jp_edit, 1)
+        self.btn_ocr = QPushButton("OCR This Image")
+        self.btn_ocr.setToolTip("Replace the JP field only. Saving English creates a manual override.")
+        self.btn_ocr.clicked.connect(self._ocr_image)
+        jp_row.addWidget(self.btn_ocr)
+        layout.addLayout(jp_row)
 
         en_lbl = QLabel("English Serif text (one line, line breaks become spaces)")
         self.en_edit = QPlainTextEdit(decision.target_text_en or "")
@@ -108,6 +119,41 @@ class SerifOverrideDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _ocr_image(self) -> None:
+        if self._ocr_worker:
+            return
+        worker = TaskWorker("ocr_image", lambda: ocr_single_serif_image(self._jp_path, self._ocr_config), self)
+        self._ocr_worker = worker
+        worker.finished.connect(self._image_finished)
+        self.btn_ocr.setText("Reading…")
+        self.setEnabled(False)
+        worker.start()
+
+    def reject(self) -> None:
+        if not self._ocr_worker:
+            super().reject()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._ocr_worker:
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+    @Slot()
+    def _image_finished(self) -> None:
+        worker = self._ocr_worker
+        assert worker is not None
+        self._ocr_worker = None
+        worker.deleteLater()
+        self.setEnabled(True)
+        self.btn_ocr.setText("OCR This Image")
+        if worker.error:
+            QMessageBox.warning(self, "Local OCR failed", str(worker.error))
+            return
+        self.jp_edit.setText(worker.result)
+        if reason := suspect_reason(worker.result):
+            QMessageBox.information(self, "Check JP transcription", reason)
 
     def values(self) -> tuple[str, str]:
         return self.en_edit.toPlainText().strip(), self.jp_edit.text().strip()
@@ -467,6 +513,10 @@ class QuriaMainWindow(QMainWindow):
         self.reference_status_lbl = QLabel("")
         self.reference_status_lbl.setWordWrap(True)
         mode_row.addWidget(self.reference_status_lbl, 1)
+        self.btn_serif_ocr = QPushButton("Run Local OCR")
+        self.btn_serif_ocr.setToolTip("Transcribe all unmapped banners missing JP into the Serif dictionary.")
+        self.btn_serif_ocr.clicked.connect(self._run_serif_ocr)
+        mode_row.addWidget(self.btn_serif_ocr)
         layout.addLayout(mode_row)
 
         # Triage Summary Badges + Search
@@ -992,6 +1042,7 @@ class QuriaMainWindow(QMainWindow):
         self.name_tabs.setCurrentIndex(0)
         self.name_tabs.setTabText(0, "Serif Pipeline" if is_serif else "Name Pipeline")
         self.name_tabs.setTabVisible(1, True)
+        self.btn_serif_ocr.setVisible(is_serif)
         self.btn_run_quality_control.setVisible(True)
         self.btn_run_quality_control.setToolTip(
             "Render paired official EN and synthetic Serif QC probes + 1:1 stacked contact sheets."
@@ -1044,7 +1095,7 @@ class QuriaMainWindow(QMainWindow):
             else self.config.work_path / "reports/gallery.html"
         )
         self.btn_open_name_html.setEnabled(bool(self.name_gallery_path and self.name_gallery_path.is_file()))
-        self.table.setColumnCount(19 if is_serif else 9)
+        self.table.setColumnCount(20 if is_serif else 9)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive if is_serif else QHeaderView.ResizeMode.Stretch)
         for col in ((0, 2, 4, 5, 6, 7, 8) if is_serif else (0, 4, 5)):
@@ -1066,11 +1117,12 @@ class QuriaMainWindow(QMainWindow):
         # Table headers & search hint
         if is_serif:
             header.setSectionResizeMode(9, QHeaderView.ResizeMode.Stretch)
-            header.setSectionResizeMode(18, QHeaderView.ResizeMode.ResizeToContents)
+            header.setSectionResizeMode(19, QHeaderView.ResizeMode.ResizeToContents)
+            self.table.setColumnWidth(10, 240)
             self.table.setColumnWidth(1, 110)
             self.table.setColumnWidth(3, 105)
             self.table.setHorizontalHeaderLabels(
-                ["Unit ID", "Variant", "Bucket", "Character", "JP Size", "EN Size", "Fit", "Review", "Squash", "EN Serif", "Folder", "EN Source / Reference", "Active in Patch", "Raw / Visible Ink", "Proposal / Next Step", "Source Path", "Resize", "Height", "Limit"]
+                ["Unit ID", "Variant", "Bucket", "Character", "JP Size", "EN Size", "Fit", "Review", "Squash", "EN Serif", "JP Text", "Folder", "EN Source / Reference", "Active in Patch", "Raw / Visible Ink", "Proposal / Next Step", "Source Path", "Resize", "Height", "Limit"]
             )
             self.search_input.setPlaceholderText("Filter unit ID, variant, character, JP/EN serif...")
             self.preview_group.setTitle("Live Stacked Checkerboard Preview (JP → Global Datamine → Existing → Product)")
@@ -1482,6 +1534,8 @@ class QuriaMainWindow(QMainWindow):
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setFormat(f"Running: {task_name}...")
         self._set_action_buttons_enabled(False)
+        if task_name == "serif_ocr":
+            self.centralWidget().setEnabled(False)
         if self._syncing_jp:
             self.jp_bar.show_message("Updating JP sources…")
             self.centralWidget().setEnabled(False)
@@ -1496,8 +1550,9 @@ class QuriaMainWindow(QMainWindow):
         if self._closing:
             self.close()
             return
-        if worker.task_name == "jp_sync":
+        if worker.task_name in {"jp_sync", "serif_ocr"}:
             self.centralWidget().setEnabled(True)
+        if worker.task_name == "jp_sync":
             self._set_action_buttons_enabled(True)
             self._finish_jp_sync(worker.result, worker.error)
         elif worker.error:
@@ -1561,6 +1616,7 @@ class QuriaMainWindow(QMainWindow):
             self.jp_bar.update_sources,
             self.btn_preflight,
             self.btn_run,
+            self.btn_serif_ocr,
             self.btn_validate,
             self.btn_promote_all,
             self.btn_export_html,
@@ -1571,6 +1627,42 @@ class QuriaMainWindow(QMainWindow):
             self.btn_mode_serif,
         ):
             btn.setEnabled(enabled)
+
+    def _run_serif_ocr(self) -> None:
+        if self._worker or self.active_module_id != "serif":
+            return
+        if not self.decisions:
+            QMessageBox.information(self, "Local OCR", "Choose Run Pipeline first to identify missing Serif text.")
+            return
+        self._sync_config_from_fields()
+        config = deepcopy(self.config)
+        rows = list(self.decisions)
+        self._log("Checking unmapped Serif banners for missing JP text…")
+        self._start_worker("serif_ocr", lambda: run_serif_ocr(config, decisions=rows))
+
+    def _finish_serif_ocr(self, result: OcrResult) -> None:
+        self._log(result.summary())
+        for label, issues in (("Suspect", result.suspects), ("Failed", result.failures)):
+            for filename, reason in issues.items():
+                self._log(f"{label} {filename}: {reason}")
+        for dec in self.decisions:
+            update = result.updates.get(dec.filename)
+            if not update:
+                continue
+            dec.source_text_jp = update["jp_text"]
+            dec.target_text_en = update["en_text"]
+            if dec.target_text_en:
+                dec.mapping_status = "MAPPED"
+                dec.bucket = BUCKET_MISSING_MASTER
+                dec.text_source = "serif_dictionary"
+                dec.proposal = "Run Pipeline to render the matched translation."
+            dec.reason = result.suspects.get(dec.filename) or dec.proposal
+        self._update_badges_and_table()
+        if result.transcribed:
+            self._log("Dictionary updated. Run Pipeline to refresh reports and drafts.")
+        if result.failures:
+            self.progress_bar.setFormat("Local OCR completed with failures")
+            QMessageBox.warning(self, "Local OCR", result.summary() + "\nSee the log for failed items.")
 
     def _run_pipeline_async(self) -> None:
         if self._syncing_jp:
@@ -1659,7 +1751,9 @@ class QuriaMainWindow(QMainWindow):
         self.progress_bar.setFormat(f"Completed: {task_name}")
         self._set_action_buttons_enabled(True)
 
-        if task_name in {"name_qc", "serif_qc"} and isinstance(result, dict):
+        if task_name == "serif_ocr" and isinstance(result, OcrResult):
+            self._finish_serif_ocr(result)
+        elif task_name in {"name_qc", "serif_qc"} and isinstance(result, dict):
             mod_key = "serif" if task_name == "serif_qc" else "name"
             self.qc_rows = result["rows"]
             self.qc_gallery_path = Path(result["gallery"])
@@ -1711,7 +1805,7 @@ class QuriaMainWindow(QMainWindow):
                         self,
                         "Unmapped Serif Lines Detected",
                         f"{result.unmapped_count} Serif banner(s) have no EN translation mapped and were "
-                        "safely skipped from rendering.\n\nFilter by 'Unmapped Text' and click "
+                        "safely skipped from rendering.\n\nChoose Run Local OCR for missing JP, filter by 'Unmapped Text' and click "
                         "'Add / Edit EN Serif Text…', or fill reports/unmapped_serifs.csv.",
                     )
                 else:
@@ -1830,7 +1924,7 @@ class QuriaMainWindow(QMainWindow):
                     uid_disp, var_disp, dec.bucket, char_disp, dec.jp_dimensions, dec.en_dimensions,
                     dec.problem or dec.dimension_action, "Two-line?" if dec.suspected_two_line else "",
                     ("! " if dec.scale_x < .70 or getattr(dec, "height_ratio", 1.0) < 1.0 else "") + f"{dec.scale_x * 100:.1f}%",
-                    dec.target_text_en, dec.folder_name, dec.en_source_label, str(dec.active_en_path or "Not installed"),
+                    dec.target_text_en, dec.source_text_jp, dec.folder_name, dec.en_source_label, str(dec.active_en_path or "Not installed"),
                     f"{dec.ink_bbox} / {dec.visible_ink_bbox}", dec.proposal, str(dec.source_en_path or ""),
                     f"{getattr(dec, 'resize_scale', 1.0) * 100:.1f}%",
                     f"{getattr(dec, 'height_ratio', 1.0) * 100:.1f}%",
@@ -1863,7 +1957,7 @@ class QuriaMainWindow(QMainWindow):
                         f"\nRaw ink — {dec.ink_bbox}\nVisible ink — {dec.visible_ink_bbox}"
                         f"\nProposal / Next Step — {dec.proposal}\n{dec.reason}"
                     )
-                    if getattr(dec, "limit_exceeded", False) and col_idx == 18:
+                    if getattr(dec, "limit_exceeded", False) and col_idx == 19:
                         item.setBackground(QColor("#991b1b"))
                         item.setForeground(QColor("#ffffff"))
                 elif col_idx == 8 and dec.active_en_path:
@@ -2125,7 +2219,7 @@ class QuriaMainWindow(QMainWindow):
                 return
             if dec.unit_id is None:
                 return
-            dlg = SerifOverrideDialog(dec, parent=self)
+            dlg = SerifOverrideDialog(dec, parent=self, config=self.config)
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return
             en_val, jp_val = dlg.values()

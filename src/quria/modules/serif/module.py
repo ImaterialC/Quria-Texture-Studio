@@ -117,7 +117,7 @@ def _clean_directory(path: Path) -> None:
         shutil.rmtree(path)
 
 
-def _resolve_character_text_dir(config: QuriaConfig, name_dict_path: Optional[Path]) -> Optional[Path]:
+def resolve_character_text_dir(config: QuriaConfig, name_dict_path: Optional[Path]) -> Optional[Path]:
     """Resolve explicit `character_text_dir` or fall back to sibling `Text/Character/` of `1_Names.txt`."""
     explicit = config.sources.character_text_dir.resolved_local_path(config.base_dir)
     if explicit is not None and explicit.is_dir():
@@ -465,8 +465,8 @@ class SerifTextureModule(TextureModule):
             )
 
         # Optional Serif dictionary
-        sdict_local = config.sources.serif_dictionary.resolved_local_path(config.base_dir)
-        if sdict_local is not None:
+        sdict_local = config.serif_dictionary_path
+        if sdict_local is not None and (sdict_local.is_file() or config.sources.serif_dictionary.local_path.strip()):
             if sdict_local.is_file():
                 items.append(
                     PreflightItem("serif_dictionary", "Serif Dictionary", "OK", f"Loaded ({sdict_local.name})", str(sdict_local), required=False)
@@ -478,7 +478,7 @@ class SerifTextureModule(TextureModule):
 
         # Optional Text/Character/ directory
         name_dict_local = config.sources.name_dictionary.resolved_local_path(config.base_dir)
-        char_dir = _resolve_character_text_dir(config, name_dict_local)
+        char_dir = resolve_character_text_dir(config, name_dict_local)
         if char_dir is not None:
             items.append(
                 PreflightItem("character_text_dir", "Character Text Dir", "OK", f"Ready ({char_dir})", str(char_dir), required=False)
@@ -574,9 +574,13 @@ class SerifTextureModule(TextureModule):
         unit_fb_res = fetcher.resolve_file(
             config.sources.unit_names_fallback, base_dir, "unit_names.txt", required=False, allow_network=allow_network
         )
-        serif_dict_res = fetcher.resolve_file(
-            config.sources.serif_dictionary, base_dir, "serif_dictionary.csv", required=False, allow_network=allow_network
-        )
+        spec = config.sources.serif_dictionary
+        serif_dict = config.serif_dictionary_path
+        if spec.local_path.strip() or spec.cdn_url.strip():
+            result = fetcher.resolve_file(
+                spec, base_dir, "serif_dictionary.csv", required=False, allow_network=allow_network
+            )
+            serif_dict = result.path if result else None
         if require_db:
             assert db_res is not None
         if require_jp:
@@ -588,8 +592,8 @@ class SerifTextureModule(TextureModule):
             "name_dict": name_dict_path,
             "va_dict": va_res.path if va_res else None,
             "unit_names": unit_fb_res.path if unit_fb_res else None,
-            "serif_dict": serif_dict_res.path if serif_dict_res else None,
-            "char_text_dir": _resolve_character_text_dir(config, name_dict_path),
+            "serif_dict": serif_dict,
+            "char_text_dir": resolve_character_text_dir(config, name_dict_path),
         }
 
     def run(

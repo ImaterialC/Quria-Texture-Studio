@@ -1,6 +1,11 @@
 {
   "schema_version": 1,
   "active_module": "name",
+  "ocr": {
+    "engine": "auto",
+    "python": "",
+    "python_args": []
+  },
   "kyouka_sync": {
     "root": "",
     "python": "py",

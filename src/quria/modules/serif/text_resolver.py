@@ -397,7 +397,10 @@ class SerifTextResolver:
                     reason="Resolved from serif_dictionary.",
                 )
 
-        # Tier 1b / 2b / 3: When JP transcription is known, check jp_to_en maps & Text/Character/*.txt
+        return self.resolve_transcription(known_jp)
+
+    def resolve_transcription(self, known_jp: str) -> SerifTextResolution:
+        """Look up a new transcription without substituting an old unit-specific translation."""
         if known_jp:
             for src_name, mapping in (
                 ("serif_override", self.override_jp_to_en),

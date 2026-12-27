@@ -109,6 +109,28 @@ class KyoukaSyncConfig:
 
 
 @dataclass
+class SerifOcrConfig:
+    """Optional local Manga OCR interpreter, resolved relative to config.json."""
+
+    engine: str = "auto"
+    python: str = ""
+    python_args: list[str] = field(default_factory=list)
+
+    @classmethod
+    def parse(cls, raw: Any) -> SerifOcrConfig:
+        if not isinstance(raw, dict):
+            raise ValueError("ocr must be an object")
+        engine = raw.get("engine", "auto")
+        if engine not in ("auto", "manga_ocr"):
+            raise ValueError("ocr.engine must be auto or manga_ocr")
+        python = raw.get("python", "")
+        args = raw.get("python_args", [])
+        if not isinstance(python, str) or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            raise ValueError("ocr.python must be a string and ocr.python_args a list of strings")
+        return cls(engine, python.strip(), args.copy())
+
+
+@dataclass
 class QuriaConfig:
     """Top-level Quria Texture Studio configuration."""
 
@@ -120,6 +142,14 @@ class QuriaConfig:
     config_path: Optional[Path] = field(default=None, repr=False, compare=False)
 
     kyouka_sync: KyoukaSyncConfig = field(default_factory=KyoukaSyncConfig)
+    ocr: SerifOcrConfig = field(default_factory=SerifOcrConfig)
+
+    @property
+    def serif_dictionary_path(self) -> Optional[Path]:
+        spec = self.sources.serif_dictionary
+        if spec.local_path.strip() or spec.cdn_url.strip():
+            return spec.resolved_local_path(self.base_dir)
+        return (self.work_path_for("serif") / "serif_dictionary.csv").resolve()
 
     @property
     def base_dir(self) -> Path:
@@ -395,6 +425,7 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
         schema_version=int(data.get("schema_version", 1)),
         active_module=str(data.get("active_module", "name") or "name").strip().lower(),
         sources=sources,
+        ocr=SerifOcrConfig.parse(data.get("ocr", {})),
         kyouka_sync=KyoukaSyncConfig.parse(data.get("kyouka_sync", {})),
         outputs=outputs,
         options=options,

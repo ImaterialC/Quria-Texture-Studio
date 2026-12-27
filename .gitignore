@@ -12,7 +12,13 @@ venv/
 
 # Local user config & working caches
 config.json
-#_work/
+/_work/pr2-*/
+/_work/revision_name_serif/
+/_work/merge-check.log
+/_work/serif-*.log
+/_work/serif-check.png
+/_work/serif-verification.json
+/_work/quria_serif/serif_dictionary.csv
 _work/venv_ocr/
 .quria_cache/
 
