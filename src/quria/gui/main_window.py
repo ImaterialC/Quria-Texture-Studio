@@ -8,8 +8,8 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Slot
-from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QShowEvent
+from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QTimer, QUrl, Slot
+from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QDropEvent, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
@@ -62,7 +62,10 @@ from quria.core.recolor import InvalidPNGHeader
 from quria.core.validator import ValidationSummary
 from quria.gui.jp_sources import JPSourceBar, KyoukaSettings, sync_summary
 from quria.gui.theme import COLOR_GOLD, COLOR_GREEN, COLOR_MUTED, COLOR_PINK, COLOR_RED, QURIA_STYLESHEET
-from quria.gui.widgets import CheckerboardImageWidget, SourcePickerRow, SummaryBadgeButton
+from quria.gui.widgets import (
+    CheckerboardImageWidget, SourcePickerRow, SummaryBadgeButton,
+    accept_path_drop, file_menu, local_drop_path, show_file_menu,
+)
 from quria.gui.workers import TaskWorker
 from quria.modules import NameTextureModule, SerifTextureModule, create_default_registry
 from quria.modules.name.qc import build_name_qc, render_qc_html, set_qc_selection
@@ -117,9 +120,11 @@ class QuriaMainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"{APP_BRANDING} (v{__version__})")
         self.resize(1380, 860)
+        self.setAcceptDrops(True)
 
         self.registry = create_default_registry()
         self.config: QuriaConfig = QuriaConfig()
+        self._saved_config = deepcopy(self.config)
         self.decisions: list[TriageDecision] = []
         self._filtered_decisions: list[TriageDecision] = []
         self._active_filter: str = "ALL"
@@ -214,16 +219,18 @@ class QuriaMainWindow(QMainWindow):
 
         btn_load_cfg = QPushButton("Open config.json")
         btn_load_cfg.clicked.connect(self._open_config_dialog)
-        btn_save_cfg = QPushButton("Save config.json")
-        btn_save_cfg.clicked.connect(self._save_config_dialog)
+        self.btn_save_cfg = QPushButton("Save config.json")
+        self.btn_save_cfg.clicked.connect(self._save_config_dialog)
         btn_init_cfg = QPushButton("Init Default")
         btn_init_cfg.clicked.connect(self._init_config_dialog)
         header_layout.addWidget(btn_load_cfg)
-        header_layout.addWidget(btn_save_cfg)
+        header_layout.addWidget(self.btn_save_cfg)
         header_layout.addWidget(btn_init_cfg)
 
         main_layout.addWidget(header)
         self.jp_bar = JPSourceBar()
+        self.jp_bar.switch_db.clicked.connect(self._switch_to_kyouka_db)
+        self.jp_bar.use_detected.clicked.connect(self._use_detected_kyouka)
         self.jp_bar.check.clicked.connect(self._check_jp)
         self.jp_bar.update_sources.clicked.connect(self._update_jp)
         main_layout.addWidget(self.jp_bar)
@@ -487,6 +494,7 @@ class QuriaMainWindow(QMainWindow):
 
         self.badge_buttons["ALL"].set_active(True)
         self.search_input = QLineEdit()
+        self.search_input.setAcceptDrops(False)
         self.search_input.setPlaceholderText("Filter ID, EN/JP name, VA, folder...")
         self.search_input.setMinimumWidth(120)
         self.search_input.textChanged.connect(self._apply_table_filter)
@@ -509,6 +517,8 @@ class QuriaMainWindow(QMainWindow):
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.table.itemSelectionChanged.connect(self._on_row_selected)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._pipeline_menu)
         vsplit.addWidget(self.table)
 
         # Checkerboard Preview Pane (Horizontal in Name mode, Stacked Wide in Serif mode)
@@ -612,6 +622,7 @@ class QuriaMainWindow(QMainWindow):
 
         controls = QHBoxLayout()
         self.qc_id_filter = QLineEdit()
+        self.qc_id_filter.setAcceptDrops(False)
         self.qc_id_filter.setPlaceholderText("Optional IDs, e.g. 1070,1182; blank = all official")
         self.qc_id_filter.textChanged.connect(self._refresh_cli_strip)
         self.btn_qc_generate = QPushButton("Generate / Regenerate QC + HTML")
@@ -641,6 +652,8 @@ class QuriaMainWindow(QMainWindow):
         self.qc_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.qc_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.qc_table.itemSelectionChanged.connect(self._on_qc_row_selected)
+        self.qc_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.qc_table.customContextMenuRequested.connect(self._qc_menu)
 
         split = QSplitter(Qt.Orientation.Vertical)
         split.addWidget(self.qc_table)
@@ -837,6 +850,25 @@ class QuriaMainWindow(QMainWindow):
             self._on_qc_row_selected()
         else:
             self._on_qc_row_selected()
+
+    def _qc_menu(self, pos: QPoint) -> None:
+        row = self.qc_table.rowAt(pos.y())
+        if not 0 <= row < len(self.qc_rows):
+            return
+        record = self.qc_rows[row]
+
+        def source(*keys: str) -> Path | None:
+            for key in keys:
+                if record.get(key) and Path(record[key]).is_file():
+                    return Path(record[key])
+            return None
+
+        menu = file_menu(self.qc_table, [
+            ("JP Source", source("jp_path", "jp_snapshot")),
+            ("Original EN", source("reference_path", "reference_snapshot")),
+            ("Generated Candidate", source("candidate_path")),
+        ])
+        show_file_menu(menu, self.qc_table.viewport().mapToGlobal(pos))
 
     def _on_qc_row_selected(self) -> None:
         is_serif = self.active_module_id == "serif"
@@ -1090,6 +1122,7 @@ class QuriaMainWindow(QMainWindow):
         self._refresh_cli_strip()
 
     def _populate_fields_from_config(self) -> None:
+        self._saved_config = deepcopy(self.config)
         self._syncing_fields = True
         try:
             self._populate_sources()
@@ -1154,6 +1187,7 @@ class QuriaMainWindow(QMainWindow):
 
         self.config.options.pad_canvas = self.chk_pad.isChecked()
         self.config.options.embed_gallery_images = self.chk_embed_html.isChecked()
+        self.btn_save_cfg.setText("Save config.json *" if self.config != self._saved_config else "Save config.json")
         self._invalidate_changed_sources()
 
     def _on_config_edited(self) -> None:
@@ -1288,8 +1322,23 @@ class QuriaMainWindow(QMainWindow):
         chosen, _ = QFileDialog.getSaveFileName(self, "Save config.json", default_dest, "JSON (*.json)")
         if not chosen:
             return
-        self.config.normalize_shared_roots()
-        saved = save_config(self.config, Path(chosen))
+        self._save_config_to(Path(chosen))
+
+    def _save_config_to(self, path: Path, *, automatic: bool = False) -> None:
+        try:
+            candidate = deepcopy(self.config)
+            candidate.normalize_shared_roots()
+            if automatic:
+                dest = path.resolve()
+                repo = candidate.resolve_path(candidate.outputs.active_en_dir)
+                protected = {"manual", "global", "priconnere-tl"}
+                if (repo and dest.is_relative_to(repo)) or any(p.name.casefold() in protected for p in dest.parents):
+                    raise PermissionError("Use Save config.json to choose a location outside the translation tree.")
+            saved = save_config(candidate, path)
+        except (OSError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self, "Config not saved", f"Current settings remain in memory.\n{exc}")
+            return
+        self.config = candidate
         self._populate_fields_from_config()
         self.refresh_preflight()
         self._refresh_cli_strip()
@@ -1341,10 +1390,39 @@ class QuriaMainWindow(QMainWindow):
             return
         # Replace the snapshot even if a subsequent edit restores the original text.
         self._jp_snapshot = deepcopy(cfg)
+        self.jp_bar.refresh_discovery(cfg)
         if old and old.config_path == cfg.config_path and old.sources.jp_textures == cfg.sources.jp_textures:
             self.jp_bar.reset("JP sources unchecked • Settings changed", keep_issue=True)
         else:
             self.jp_bar.reset("JP sources unchecked")
+
+    def _use_detected_kyouka(self) -> None:
+        if self._closing or self._worker or self._jp_check_worker:
+            return
+        root = self.jp_bar.detected_root(self.config)
+        if root is None:
+            self.jp_bar.refresh_discovery(self.config)
+            return
+        self.kyouka_settings.root.local_edit.setText(str(root))
+        self.jp_bar.show_message("Kyouka folder selected. Choose Check JP sources to verify it.")
+
+    def _switch_to_kyouka_db(self) -> None:
+        if self._closing or self._worker or self._jp_check_worker:
+            return
+        self._sync_config_from_fields()
+        report = self.jp_bar.report
+        if not report or not report.kyouka_db_path:
+            return
+        target = Path(report.kyouka_db_path)
+        if not target.is_absolute() or not target.is_file():
+            QMessageBox.warning(self, "Master DB unavailable", f"Check the Kyouka installation. Cannot find:\n{target}")
+            return
+        # Normal editing refreshes preflight and invalidates the old JP check.
+        self.row_master_db.local_edit.setText(str(target))
+        self._invalidate_reviews()
+        if self.config.config_path:
+            self._save_config_to(self.config.config_path, automatic=True)
+        self._check_jp()
 
     def _check_jp(self) -> None:
         if self._closing or self._syncing_jp or self._jp_check_worker:
@@ -1478,6 +1556,8 @@ class QuriaMainWindow(QMainWindow):
 
     def _set_action_buttons_enabled(self, enabled: bool) -> None:
         for btn in (
+            self.jp_bar.switch_db,
+            self.jp_bar.use_detected,
             self.jp_bar.update_sources,
             self.btn_preflight,
             self.btn_run,
@@ -1791,6 +1871,65 @@ class QuriaMainWindow(QMainWindow):
                 self.table.setItem(row_idx, col_idx, item)
         self._on_row_selected()
 
+    def _pipeline_menu(self, pos: QPoint) -> None:
+        row = self.table.rowAt(pos.y())
+        if not 0 <= row < len(self._filtered_decisions):
+            return
+        dec = self._filtered_decisions[row]
+        paths = [
+            ("JP Source", dec.jp_path),
+            ("Staged / Product", dec.output_path),
+            ("Active EN", dec.active_en_path),
+            ("Global Reference", dec.reference_path),
+        ]
+        if dec.source_en_path and all(dec.source_en_path != path for _, path in paths):
+            paths.append(("EN Source", dec.source_en_path))
+        menu = file_menu(self.table, paths)
+        show_file_menu(menu, self.table.viewport().mapToGlobal(pos))
+
+    def _dropped_png(self, event: QDropEvent) -> Path | None:
+        if self._closing or self._syncing_jp:
+            return None
+        path = local_drop_path(event)
+        if path and path.name.casefold().startswith(("chara_name_", "chara_serif_")):
+            if path.suffix.casefold() == ".png" and path.is_file():
+                return path
+        return None
+
+    def dragEnterEvent(self, event) -> None:
+        if self._dropped_png(event):
+            accept_path_drop(event)
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:
+        path = self._dropped_png(event)
+        if path is None:
+            event.ignore()
+            return
+        accept_path_drop(event)
+        self._locate_png(path.name)
+
+    def _locate_png(self, filename: str) -> None:
+        key = filename.casefold()
+        match = next((dec for dec in self.decisions if dec.filename.casefold() == key), None)
+        if match is None:
+            mode = "Serif" if key.startswith("chara_serif_") else "Name"
+            reason = f"{filename} is absent from the current results." if self.decisions else "No results loaded."
+            message = f"{reason} Choose {mode} and Run Pipeline to locate this file."
+            self._log(message)
+            self.statusBar().showMessage(message, 7000)
+            return
+        if match not in self._filtered_decisions:
+            with QSignalBlocker(self.search_input):
+                self.search_input.clear()
+            self._set_bucket_filter("ALL")
+        row = self._filtered_decisions.index(match)
+        self.name_tabs.setCurrentIndex(0)
+        self.table.setCurrentCell(row, 0)
+        self.table.scrollToItem(self.table.item(row, 0))
+        self.table.setFocus()
+
     def _selected_decision(self) -> Optional[TriageDecision]:
         row = self.table.currentRow()
         if 0 <= row < len(self._filtered_decisions):
@@ -1974,6 +2113,16 @@ class QuriaMainWindow(QMainWindow):
         if dec is None:
             return
         if self.active_module_id == "serif":
+            if dec.mapping_status == "NO_METADATA":
+                uid = dec.unit_id if dec.unit_id is not None else dec.texture_id
+                QMessageBox.information(
+                    self, "Missing Serif metadata",
+                    f"Unit {uid} was missing from the Master DB used for this run. "
+                    "Quria cannot apply an English override to this row.\n\n"
+                    "Check JP sources, then choose Switch to Kyouka DB or Update JP sources if offered. "
+                    "Choose Run Pipeline with the updated Master DB before editing the text.",
+                )
+                return
             if dec.unit_id is None:
                 return
             dlg = SerifOverrideDialog(dec, parent=self)
@@ -1984,7 +2133,7 @@ class QuriaMainWindow(QMainWindow):
                 return
             ovr_path = self.config.serif_overrides_path or (self.config.base_dir / "serif_overrides.json")
             saved = add_serif_override(ovr_path, dec.unit_id, dec.variant or "base", en_val, jp_val)
-            self.row_serif_overrides.set_values(str(saved))
+            self.row_serif_overrides.local_edit.setText(str(saved))
             self._log(
                 f"Saved Serif override {dec.unit_id} ({dec.variant or 'base'}) -> {en_val!r} in {saved}. "
                 "Re-run Serif pipeline to render draft."
@@ -2003,7 +2152,7 @@ class QuriaMainWindow(QMainWindow):
             return
         ovr_path = self.config.name_overrides_path or (self.config.base_dir / "name_overrides.json")
         saved = add_jp_override(ovr_path, jp_token, en_val.strip())
-        self.row_overrides.set_values(str(saved))
+        self.row_overrides.local_edit.setText(str(saved))
         self._log(f"Saved override '{jp_token}' -> '{en_val.strip()}' in {saved}. Re-run pipeline to apply.")
 
 

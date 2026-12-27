@@ -261,6 +261,9 @@ class JpCheckFixture(unittest.TestCase):
         report = self.checker.check(self.config())
         self.assertEqual(report.coverage, "unknown")
         self.assertTrue(any("different Master DB paths" in w for w in report.warnings))
+        self.assertEqual(report.kyouka_db_path, str((self.root / "other.db").resolve()))
+        self.assertIn(str(self.db.resolve()), report.warnings[-1])
+        self.assertIn(report.kyouka_db_path, report.warnings[-1])
 
     def test_missing_kyouka_root_and_missing_launcher_file(self) -> None:
         report = self.checker.check(self.config(kyouka_root=self.root / "nope"))

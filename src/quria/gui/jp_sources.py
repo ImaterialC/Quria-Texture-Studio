@@ -27,6 +27,7 @@ class KyoukaSettings(QGroupBox):
         self.python = SourcePickerRow("Python launcher", show_cdn=False)
         self.python.local_edit.setPlaceholderText("py")
         self.args = QPlainTextEdit()
+        self.args.setAcceptDrops(False)
         self.args.setMaximumHeight(56)
         self.args.setTabChangesFocus(True)
         self.args.setPlaceholderText("Leave blank for a direct Python executable")
@@ -70,10 +71,16 @@ class JPSourceBar(QWidget):
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
+        self.switch_db = QPushButton("Switch to Kyouka DB")
+        self.switch_db.setObjectName("PrimaryBtn")
+        self.use_detected = QPushButton("Use detected Kyouka folder")
+        self.use_detected.hide()
         self.check = QPushButton("Check JP sources")
         self.update_sources = QPushButton("Update JP sources")
         self.update_sources.setObjectName("PrimaryBtn")
         layout.addWidget(self.status, 1)
+        layout.addWidget(self.switch_db)
+        layout.addWidget(self.use_detected)
         layout.addWidget(self.check)
         layout.addWidget(self.update_sources)
         self.report: JPCheck | None = None
@@ -83,11 +90,31 @@ class JPSourceBar(QWidget):
 
     @property
     def actionable(self) -> bool:
+        if self.report and self.report.kyouka_db_path:
+            return False
         if self.repair:
             return True
         return self.report is not None and (
             self.report.db_status == "update_available" or any(self.report.missing.values())
         )
+
+    @staticmethod
+    def detected_root(config: QuriaConfig) -> Path | None:
+        if config.kyouka_sync.root:
+            return None
+        try:
+            db = config.sources.master_db.resolved_local_path(config.base_dir)
+            if db and (db.parent / "kyouka_asset_explorer.py").is_file():
+                return db.parent
+        except (OSError, RuntimeError, ValueError):
+            # A partially typed path need not resolve.
+            pass
+        return None
+
+    def refresh_discovery(self, config: QuriaConfig) -> None:
+        root = self.detected_root(config)
+        self.use_detected.setVisible(root is not None)
+        self.use_detected.setToolTip(str(root) if root else "")
 
     def reset(self, message: str, *, keep_issue: bool = False) -> None:
         self.report = None
@@ -99,6 +126,12 @@ class JPSourceBar(QWidget):
     def show_message(self, message: str, details: str = "") -> None:
         self.status.setText("\n".join(filter(None, (message, self.issue))))
         self.status.setToolTip(details)
+        target = self.report.kyouka_db_path if self.report else None
+        self.switch_db.setVisible(bool(target))
+        self.switch_db.setToolTip(
+            f"Use {target}\nSaves current settings if a config file is loaded, then checks JP sources."
+            if target else ""
+        )
         self.update_sources.setVisible(self.actionable)
         scope = "Update the Master DB if needed and fetch missing Name and Serif PNGs."
         if self.repair:
@@ -121,7 +154,9 @@ class JPSourceBar(QWidget):
         details = list(report.warnings)
         if isinstance(report, JPSync):
             details.extend(f"{key}: {value}" for key, value in report.failed.items())
-        if isinstance(report, JPSync) and report.status == "cancelled":
+        if report.kyouka_db_path:
+            summary = "Master DB paths differ. Hover for both paths."
+        elif isinstance(report, JPSync) and report.status == "cancelled":
             summary += "\nSync cancelled. Check JP sources again to resume."
         elif details:
             summary += "\n" + details[0][:140]

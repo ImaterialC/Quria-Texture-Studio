@@ -538,6 +538,7 @@ class TestJpSyncPreflight(JpSyncFixture):
         result = sync_jp(self.config())
         self.assertEqual(result.status, "error")
         self.assertTrue(any("different Master DB paths" in w for w in result.warnings))
+        self.assertEqual(result.kyouka_db_path, str(other.resolve()))
 
     def test_empty_inventory_blocked(self) -> None:
         self.respond_ok(bundles=[], present=[])

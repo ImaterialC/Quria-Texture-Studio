@@ -174,6 +174,38 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             app.processEvents()
             self.assertTrue(window.btn_add_override.isEnabled())
 
+            # A preview drag back into the workspace finds the exact variant behind filters.
+            from PySide6.QtCore import QPointF, Qt
+            from PySide6.QtGui import QDropEvent
+            from quria.gui.widgets import file_menu
+
+            dec = window.decisions[0]
+            self.assertEqual(window.preview_jp._path, dec.jp_path)
+            mime = window.preview_jp._drag_mime()
+            self.assertEqual(Path(mime.urls()[0].toLocalFile()), dec.jp_path.resolve())
+            menu = file_menu(window, [("", dec.jp_path)], preview=True)
+            actions = [a.text() for a in menu.actions() if not a.isSeparator()]
+            self.assertEqual(actions, ["Show Location", "Copy Image Path"])
+            window.search_input.setText("no-match")
+            window._set_bucket_filter("PADDED")
+            self.assertIsNone(window.preview_jp._path)
+            drop = QDropEvent(
+                QPointF(), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+            )
+            window.dropEvent(drop)
+            self.assertTrue(drop.isAccepted())
+            self.assertIs(window._selected_decision(), dec)
+            self.assertEqual(window.name_tabs.currentIndex(), 0)
+            self.assertEqual(window.preview_jp._path, dec.jp_path)
+            with (
+                patch.object(dec, "mapping_status", "NO_METADATA"),
+                patch("quria.gui.main_window.QMessageBox.information") as notice,
+                patch("quria.gui.main_window.SerifOverrideDialog") as dialog,
+            ):
+                window.btn_add_override.click()
+                dialog.assert_not_called()
+                self.assertIn("Run Pipeline", notice.call_args.args[2])
+
             # Every reviewed official Serif transform can be approved into Re_Fit/.
             from types import SimpleNamespace
             from unittest.mock import patch
@@ -294,6 +326,58 @@ class TestSerifPluginAndGuiSmoke(unittest.TestCase):
             app.processEvents()
         finally:
             window.close()
+
+    @unittest.skipUnless(PYSIDE6_AVAILABLE, "PySide6 is not installed in this interpreter")
+    def test_picker_drop_discovery_and_db_switch(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from unittest.mock import patch
+        from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+        from PySide6.QtGui import QDropEvent
+        from PySide6.QtWidgets import QApplication
+        from quria.core.config import load_config
+        from quria.core.jp_check import JPCheck
+        from quria.gui.main_window import QuriaMainWindow
+
+        app = QApplication.instance() or QApplication([])
+        cfg = populate_sample_workspace(self.root, raw_jp_db=True)
+        cfg_path = save_config(cfg, self.root / "config.json")
+        window = QuriaMainWindow(cfg_path)
+        self.addCleanup(window.close)
+        db = Path(cfg.sources.master_db.local_path)
+        (db.parent / "kyouka_asset_explorer.py").touch()
+        other = db.with_name("other.db")
+        other.write_bytes(db.read_bytes())
+
+        def drop(row, path):
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(str(path))])
+            event = QDropEvent(
+                QPointF(), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+            )
+            row.dropEvent(event)
+            return event.isAccepted()
+
+        self.assertFalse(drop(window.row_master_db, db.parent))
+        self.assertFalse(drop(window.kyouka_settings.root, db))
+        self.assertTrue(drop(window.row_master_db, other))
+        self.assertEqual(window.btn_save_cfg.text(), "Save config.json *")
+        self.assertTrue(drop(window.row_master_db, db))
+        self.assertEqual(window.btn_save_cfg.text(), "Save config.json")
+        self.assertFalse(window.jp_bar.use_detected.isHidden())
+        self.assertFalse(window.config.kyouka_sync.root)
+        window.jp_bar.use_detected.click()
+        self.assertEqual(window.config.kyouka_sync.root, str(db.parent))
+        self.assertTrue(window.jp_bar.use_detected.isHidden())
+        window.jp_bar.present(JPCheck(kyouka_db_path=str(other)))
+        self.assertFalse(window.jp_bar.switch_db.isHidden())
+        with patch.object(window, "_check_jp") as check:
+            window.jp_bar.switch_db.click()
+            check.assert_called_once_with()
+        self.assertEqual(load_config(cfg_path).sources.master_db.local_path, str(other))
+        self.assertEqual(window.btn_save_cfg.text(), "Save config.json")
+        self.assertTrue(window.jp_bar.switch_db.isHidden())
+        self.assertTrue(drop(window.kyouka_settings.root, self.root / "jp_datamine"))
+        self.assertEqual(window.btn_save_cfg.text(), "Save config.json *")
 
     @unittest.skipUnless(PYSIDE6_AVAILABLE, "PySide6 is not installed in this interpreter")
     def test_jp_sync_gui_lifecycle_and_recovery(self) -> None:

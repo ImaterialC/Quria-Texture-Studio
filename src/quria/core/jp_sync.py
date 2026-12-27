@@ -40,7 +40,7 @@ def _probe(client: Kyouka, config: QuriaConfig, result: JPSync) -> Path:
     result.db_status = "unknown"
     result.active_version = result.remote_version = None
     db = client.check_db()
-    target = check_target(config, db)
+    target = check_target(config, db, result)
     require_texture_cli(db.get("application_version"))
     result.kyouka_version = db["application_version"]
     result.db_status = db["status"]
@@ -69,7 +69,7 @@ def _ensure_db(client: Kyouka, config: QuriaConfig, result: JPSync) -> str:
             _settings(client)
             try:
                 applied = client.update_db()
-                if (check_target(config, applied) != target or applied.get("provider") != "official_cdb"
+                if (check_target(config, applied, result) != target or applied.get("provider") != "official_cdb"
                         or applied.get("status") not in ("updated", "rebuilt_local", "up_to_date")
                         or applied.get("updated") is not (applied["status"] != "up_to_date")
                         or applied.get("truth_version") != version or applied.get("warnings")):
