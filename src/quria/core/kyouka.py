@@ -39,7 +39,7 @@ class Kyouka:
     def _request(self, *args: str) -> dict[str, Any]:
         try:
             result = subprocess.run(
-                [*self.launcher, *args, "--json"], cwd=self.root, shell=False,
+                [*self.launcher, *args, "--json"], check=False, cwd=self.root, shell=False,
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
             )
         except subprocess.TimeoutExpired as exc:
