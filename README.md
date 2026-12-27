@@ -191,9 +191,12 @@ quria validate --config config.json
 # 5. Promote approved staged assets into Global (add-only), Re_Color, and Re_Image
 quria promote --config config.json --apply
 
-# 6. Read-only JP sync check via a local Kyouka installation
+# 6. Read-only JP sync check, then explicit JP sync via a local Kyouka installation
 quria jp check --config config.json
 quria jp check --config config.json --json
+quria jp sync --config config.json
+quria jp sync --config config.json --json
+quria jp sync --config config.json --repair D:/CDN/a/unit/serif/chara_serif_100101_01.png
 ```
 
 Every `config.json` path or URL can also be overridden directly via CLI flags (`--master-db`, `--jp-dir`, `--active-en-dir`, `--work-dir`, `--name-dict`, `--va-dict`, `--unit-names`, `--name-overrides`, `--font`, `--offline`).
@@ -236,6 +239,24 @@ Exit codes:
 | `1` | Coverage is `unknown` or no remote version could be established (fresh offline run, pinned Kyouka, missing config/DB, Kyouka errors). |
 
 A complete inventory fetched while online is reused **only** within the same `JPChecker` instance, for the same Kyouka root and TruthVersion; a fresh offline CLI run reports `unknown` coverage.
+
+## JP sync (`quria jp sync`)
+
+`quria jp sync` is the **write** counterpart of `jp check`. It verifies the same preconditions (shared canonical JP root, compatible read-only Kyouka settings, unpinned config, confirmed online DB check), updates the Master DB through Kyouka when `update_available`, inventories the active TruthVersion, and downloads **only** the missing `unit_chara_name_*` / `unit_chara_serif_*` bundles as PNGs into the canonical `a/unit/name` / `a/unit/serif` layout. It is idempotent: a second run with full coverage does nothing. Close other Kyouka writers before syncing; OS locks reject concurrent Quria syncs and block DB replacement while Name/Serif readers are active.
+
+`--repair PNG` (repeatable) validates an existing canonical JP PNG and replaces it **only** when it is corrupt, extracting a clean sibling copy to a temporary directory first and swapping it in atomically. Healthy files, files outside the active inventory, and paths outside the JP root are rejected or left untouched. Without `--repair`, present-but-corrupt PNGs still count as coverage and are never replaced.
+
+Sync output adds `status` (`ok`, `partial`, `error`, `cancelled`), `added`, `repaired`, and `failed` (bundle → sanitized reason) to the `jp check` fields; `--json` emits the same single `schema_version: 1` object.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| `0` | Sync completed with no failed or missing bundles (`status: ok`). |
+| `1` | `status` is `partial` or `error` (failed bundles, unresolved precondition, Kyouka/DB problems). |
+| `130` | Cancelled (`status: cancelled`); re-run `jp sync` to resume — already-written PNGs are kept. |
+
+Interrupted extractions can leave valid PNGs behind; the next run treats them as present and only fetches the remaining gaps.
 
 ---
 

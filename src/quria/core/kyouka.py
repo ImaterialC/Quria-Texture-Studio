@@ -1,10 +1,11 @@
-"""Read-only Kyouka CLI boundary. No dependency on Kyouka's Python packages."""
+"""Kyouka CLI boundary. No dependency on Kyouka's Python packages."""
 
 from __future__ import annotations
 
 import json
 import re
 import subprocess
+from pathlib import Path
 from typing import Any
 
 from .config import QuriaConfig
@@ -12,6 +13,12 @@ from .config import QuriaConfig
 
 class CheckError(ValueError):
     """A check could not establish a reliable result."""
+
+
+def error_message(error: object) -> str:
+    if isinstance(error, dict):
+        error = error.get("message")
+    return " ".join(error.split())[:600] if isinstance(error, str) else ""
 
 
 class Kyouka:
@@ -26,21 +33,28 @@ class Kyouka:
             "kyouka_asset_explorer.py",
         ]
 
-    def version_pin(self) -> int | None:
+    def settings(self) -> dict[str, Any]:
         path = self.root / "kyouka_config.json"
-        if not path.exists():
-            return None
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not path.is_file():
+            path = self.root / "pae_config.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            return {}
         if not isinstance(data, dict):
             raise CheckError("Invalid kyouka_config.json")
+        return data
+
+    def version_pin(self) -> int | None:
+        data = self.settings()
         value = int(data.get("version") or 0)
         return value if value > 0 else None
 
-    def _request(self, *args: str) -> dict[str, Any]:
+    def _request(self, *args: str, timeout: int = 60, sync: bool = False) -> dict[str, Any]:
         try:
             result = subprocess.run(
                 [*self.launcher, *args, "--json"], check=False, cwd=self.root, shell=False,
-                stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
             )
         except subprocess.TimeoutExpired as exc:
             raise CheckError(f"Kyouka {args[0]} timed out") from exc
@@ -52,9 +66,25 @@ class Kyouka:
             raise CheckError(f"Invalid Kyouka JSON (exit {result.returncode})") from exc
         if not isinstance(data, dict) or type(data.get("schema_version")) is not int or data["schema_version"] != 1:
             raise CheckError("Unsupported Kyouka response schema")
+        if result.returncode == 130 or data.get("status") == "cancelled":
+            raise InterruptedError("Kyouka cancelled")
+        if sync and result.returncode == 1 and data.get("status") in ("partial", "error"):
+            return data
         if result.returncode or data.get("error"):
-            raise CheckError(f"Kyouka {args[0]} failed ({data.get('status')}, exit {result.returncode})")
+            message = error_message(data.get("error"))
+            raise CheckError(f"Kyouka {args[0]} failed ({data.get('status')}, exit {result.returncode}) {message}")
         return data
+
+    def update_db(self) -> dict[str, Any]:
+        return self._request("--update-master-db", timeout=900)
+
+    def extract(self, version: str, selection: Path, output: Path) -> dict[str, Any]:
+        return self._request(
+            "--version", version, "--manifest", "^unit2_assetmanifest$",
+            "--bundle-list", str(selection), "--output", str(output),
+            "--mode", "skip", "--convert", "--content-profile", "images",
+            timeout=1800, sync=True,
+        )
 
     def check_db(self) -> dict[str, Any]:
         data = self._request("--update-master-db", "--check-only")

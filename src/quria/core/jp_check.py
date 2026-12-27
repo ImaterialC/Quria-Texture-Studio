@@ -52,7 +52,8 @@ def _filenames(folder: Path, pattern: re.Pattern) -> set[str]:
     }
 
 
-def _compare(config: QuriaConfig, names: list[str], report: JPCheck) -> None:
+def _compare(config: QuriaConfig, names: list[str], report: JPCheck) -> dict[str, dict[str, str]]:
+    report.unresolved.clear()
     expected: dict[str, dict[str, str]] = {family: {} for family in _PATTERNS}
     for bundle, count in Counter(names).items():
         family = "name" if bundle.startswith("unit_chara_name_") else "serif"
@@ -74,12 +75,27 @@ def _compare(config: QuriaConfig, names: list[str], report: JPCheck) -> None:
         report.coverage = "unverified"
     else:
         report.coverage = "complete"
+    return expected
 
 
 def _version(value: object) -> str | None:
     if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value):
         return value
     return None
+
+
+def require_texture_cli(app: object) -> None:
+    if (not isinstance(app, str) or not re.fullmatch(r"\d+\.\d+\.\d+", app)
+            or tuple(map(int, app.split("."))) < (1, 0, 148)):
+        raise CheckError("Texture coverage requires Kyouka 1.0.148 or newer.")
+
+
+def check_target(config: QuriaConfig, db: dict) -> Path:
+    target = _source(config, config.sources.master_db, "Master DB")
+    raw = db.get("db_path")
+    if not isinstance(raw, str) or not Path(raw).is_absolute() or Path(raw).resolve() != target:
+        raise CheckError("Kyouka and Quria target different Master DB paths.")
+    return target
 
 
 class JPChecker:
@@ -103,22 +119,24 @@ class JPChecker:
         app = db.get("application_version")
         report.kyouka_version = app if isinstance(app, str) else None
         # Kyouka also reports update_available for an offline local rebuild.
+        warnings = db.get("warnings")
+        uncertain = db["status"] == "update_available" and bool(warnings)
         offline = db["status"] == "offline_fallback" or (
-            db["status"] == "update_available" and bool(db.get("warnings"))
+            uncertain and isinstance(warnings, list)
+            and any("could not be checked" in str(w) or "unreachable" in str(w) for w in warnings)
         )
         if pin:
             report.warnings.append(f"Kyouka is pinned to {pin}. Latest JP version unknown.")
         elif offline:
             report.warnings.append("JP service unavailable. Using local data.")
+        elif uncertain:
+            report.warnings.append(f"Unconfirmed remote version. Kyouka warnings: {warnings}")
         else:
             report.remote_version = _version(db.get("truth_version"))
             if report.remote_version is None:
                 raise CheckError("Invalid remote TruthVersion.")
 
-        target = _source(config, config.sources.master_db, "Master DB")
-        raw_path = db.get("db_path")
-        if not isinstance(raw_path, str) or not Path(raw_path).is_absolute() or Path(raw_path).resolve() != target:
-            raise CheckError("Kyouka and Quria target different Master DB paths.")
+        target = check_target(config, db)
         if not target.is_file():
             report.db_status = "missing"
             raise CheckError("No installed Master DB. Texture coverage unknown.")
@@ -129,8 +147,7 @@ class JPChecker:
         if db["status"] == "up_to_date" and not pin and report.remote_version != active:
             raise CheckError("Inconsistent Master DB versions.")
         report.db_status = "pinned" if pin else db["status"]
-        if not isinstance(app, str) or not re.fullmatch(r"\d+\.\d+\.\d+", app) or tuple(map(int, app.split("."))) < (1, 0, 148):
-            raise CheckError("Texture coverage requires Kyouka 1.0.148 or newer.")
+        require_texture_cli(app)
 
         root = _source(config, config.sources.jp_textures, "JP textures")
         if config.sources.jp_textures.cdn_url and not root.is_dir() and config.sources.jp_textures.normalized_prefer() != "local_only":
