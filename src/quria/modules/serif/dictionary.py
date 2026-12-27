@@ -29,7 +29,13 @@ def writable_dictionary(config: QuriaConfig) -> Path:
     if path is None or path.suffix.lower() != ".csv" or spec.normalized_prefer() == "cdn_only" or (
         spec.cdn_url.strip() and spec.normalized_prefer() == "cdn_then_local"
     ):
-        raise ValueError("OCR needs a local sources.serif_dictionary CSV with local preference.")
+        raise ValueError("Serif updates need a local sources.serif_dictionary CSV with local preference.")
+    guard_serif_output(config, path)
+    return path
+
+
+def guard_serif_output(config: QuriaConfig, path: Path) -> None:
+    path = path.resolve()
     work = config.work_path_for("serif")
     active = [config.active_en_path_for(module) for module in ("serif", "name")]
     out = config.outputs
@@ -42,14 +48,13 @@ def writable_dictionary(config: QuriaConfig) -> Path:
         config.global_serif_reference_path, config.resolve_path(config.sources.serif_reference_root),
         config.resolve_path(config.sources.global_datamine_root),
         (work / "reports").resolve(), (work / "Staged_Exact_Match").resolve(),
-        config.name_overrides_path, config.serif_overrides_path,
+        config.name_overrides_path, config.serif_overrides_path, config.config_path,
     )
     if any(root and path.is_relative_to(root) for root in roots) or any(
         parent.name.casefold() in {"manual", "global", "re_fit", "re_color", "re_image", "crunchyroll"}
         for parent in path.parents
     ):
-        raise ProtectedPathError(f"Choose a dictionary outside texture inputs and generated reports: {path}")
-    return path
+        raise ProtectedPathError(f"Choose a path outside texture inputs and generated reports: {path}")
 
 
 class SerifCsv:
@@ -101,7 +106,8 @@ class SerifCsv:
                 return value
         return ""
 
-    def update(self, ident: tuple[int, str], values: dict[str, str], *, overwrite_jp: bool = False) -> None:
+    def update(self, ident: tuple[int, str], values: dict[str, str], *,
+               overwrite_jp: bool = False, overwrite_en: bool = False) -> None:
         if ident not in self.index:
             self.index[ident] = {}
             self.rows.append(self.index[ident])
@@ -112,7 +118,7 @@ class SerifCsv:
                 row[keys[0]] = value
             elif field == "status" and value == "EN_READY" and self.get(row, field) == "OCR_DONE_NEEDS_TL":
                 row[keys[0]] = value
-            elif overwrite_jp and field in ("jp_text", "jp_source"):
+            elif (overwrite_jp and field in ("jp_text", "jp_source")) or (overwrite_en and field == "en_text"):
                 for key in keys:
                     if row.get(key, "").strip():
                         row[key] = value
@@ -126,7 +132,7 @@ class SerifCsv:
                 writer.writeheader()
                 writer.writerows(self.rows)
             if self._read() != self.original:
-                raise RuntimeError(f"Dictionary changed during OCR. Retry with the current {self.path}.")
+                raise RuntimeError(f"Dictionary changed during OCR or translation import. Retry with the current {self.path}.")
             os.replace(temp.name, self.path)
         finally:
             Path(temp.name).unlink(missing_ok=True)

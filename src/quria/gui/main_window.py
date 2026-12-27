@@ -8,7 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QTimer, QUrl, Slot
+from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QThread, QTimer, QUrl, Slot
 from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QDropEvent, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -61,6 +61,7 @@ from quria.core.plugin import (
 from quria.core.recolor import InvalidPNGHeader
 from quria.core.validator import ValidationSummary
 from quria.gui.jp_sources import JPSourceBar, KyoukaSettings, sync_summary
+from quria.gui.serif_tl import TranslationSettings, show_request
 from quria.gui.theme import COLOR_GOLD, COLOR_GREEN, COLOR_MUTED, COLOR_PINK, COLOR_RED, QURIA_STYLESHEET
 from quria.gui.widgets import (
     CheckerboardImageWidget, SourcePickerRow, SummaryBadgeButton,
@@ -72,6 +73,10 @@ from quria.modules.name.qc import build_name_qc, render_qc_html, set_qc_selectio
 from quria.modules.serif.ocr import OcrResult, ocr_single_serif_image, run_serif_ocr, suspect_reason
 from quria.modules.serif.qc import build_serif_qc, parse_serif_qc_filters, set_serif_qc_selection
 from quria.modules.serif.text_resolver import add_serif_override
+from quria.modules.serif.tl_sync import (
+    ImportResult, TranslationCheck, TranslationRequest, check_github_serif_tl,
+    export_serif_tl_batch, import_local_serif_csv, sync_github_serif_tl,
+)
 
 
 class SerifOverrideDialog(QDialog):
@@ -179,6 +184,10 @@ class QuriaMainWindow(QMainWindow):
         self._jp_check_worker: TaskWorker | None = None
         self._jp_snapshot: QuriaConfig | None = None
         self._checking_config: QuriaConfig | None = None
+        self._tl_worker: TaskWorker | None = None
+        self._tl_snapshot: QuriaConfig | None = None
+        self._tl_checking: QuriaConfig | None = None
+        self._tl_checked: TranslationCheck | None = None
         self._startup_pending = True
         self._closing = False
         self._stale_galleries: set[str] = set()
@@ -351,6 +360,9 @@ class QuriaMainWindow(QMainWindow):
         self.kyouka_settings = KyoukaSettings()
         self.kyouka_settings.changed.connect(self._sync_config_from_fields)
         left_layout.addWidget(self.kyouka_settings)
+        self.tl_settings = TranslationSettings()
+        self.tl_settings.changed.connect(self._sync_config_from_fields)
+        left_layout.addWidget(self.tl_settings)
 
         out_group = QGroupBox("Outputs & Protected Folders")
         out_l = QVBoxLayout(out_group)
@@ -518,6 +530,26 @@ class QuriaMainWindow(QMainWindow):
         self.btn_serif_ocr.clicked.connect(self._run_serif_ocr)
         mode_row.addWidget(self.btn_serif_ocr)
         layout.addLayout(mode_row)
+
+        self.tl_bar = QWidget()
+        tl_row = QHBoxLayout(self.tl_bar)
+        tl_row.setContentsMargins(0, 0, 0, 0)
+        self.btn_tl_request = QPushButton("Request Translation (GitHub MCP)")
+        self.btn_tl_request.clicked.connect(lambda: self._request_tl())
+        self.btn_tl_check = QPushButton("Check GitHub TL")
+        self.btn_tl_check.clicked.connect(self._check_tl)
+        self.btn_tl_import = QPushButton()
+        self.btn_tl_import.setObjectName("PrimaryBtn")
+        self.btn_tl_import.clicked.connect(self._import_tl)
+        self.btn_tl_import.hide()
+        self.btn_tl_local = QPushButton("Import CSV…")
+        self.btn_tl_local.clicked.connect(self._pick_tl_csv)
+        self.tl_status = QLabel()
+        self.tl_status.setWordWrap(True)
+        for btn in (self.btn_tl_request, self.btn_tl_check, self.btn_tl_local, self.btn_tl_import):
+            tl_row.addWidget(btn)
+        tl_row.addWidget(self.tl_status, 1)
+        layout.addWidget(self.tl_bar)
 
         # Triage Summary Badges + Search
         self.badges_row = QGridLayout()
@@ -1043,6 +1075,8 @@ class QuriaMainWindow(QMainWindow):
         self.name_tabs.setTabText(0, "Serif Pipeline" if is_serif else "Name Pipeline")
         self.name_tabs.setTabVisible(1, True)
         self.btn_serif_ocr.setVisible(is_serif)
+        self.tl_settings.setVisible(is_serif)
+        self.tl_bar.setVisible(is_serif)
         self.btn_run_quality_control.setVisible(True)
         self.btn_run_quality_control.setToolTip(
             "Render paired official EN and synthetic Serif QC probes + 1:1 stacked contact sheets."
@@ -1183,6 +1217,7 @@ class QuriaMainWindow(QMainWindow):
 
     def _populate_sources(self) -> None:
         self.kyouka_settings.populate(self.config.kyouka_sync)
+        self.tl_settings.populate(self.config.github_tl)
         s = self.config.sources
         o = self.config.outputs
         opt = self.config.options
@@ -1212,6 +1247,7 @@ class QuriaMainWindow(QMainWindow):
         if self._syncing_fields:
             return
         self.kyouka_settings.apply(self.config.kyouka_sync)
+        self.tl_settings.apply(self.config.github_tl)
         s = self.config.sources
         s.master_db.local_path = self.row_master_db.local_value()
         s.master_db.cdn_url = self.row_master_db.cdn_value()
@@ -1241,6 +1277,11 @@ class QuriaMainWindow(QMainWindow):
         self.config.options.embed_gallery_images = self.chk_embed_html.isChecked()
         self.btn_save_cfg.setText("Save config.json *" if self.config != self._saved_config else "Save config.json")
         self._invalidate_changed_sources()
+        old = self._tl_snapshot
+        if (not old or old.config_path != self.config.config_path or old.sources != self.config.sources
+                or old.outputs != self.config.outputs or old.github_tl != self.config.github_tl
+                or old.options != self.config.options or old.kyouka_sync != self.config.kyouka_sync):
+            self._invalidate_tl()
 
     def _on_config_edited(self) -> None:
         if self._syncing_fields or self._syncing_jp:
@@ -1416,10 +1457,14 @@ class QuriaMainWindow(QMainWindow):
         if self._startup_pending:
             self._startup_pending = False
             QTimer.singleShot(0, self._check_jp)
+            if self.config.github_tl.enabled:
+                QTimer.singleShot(0, self._check_tl)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._closing = True
-        if self._worker or self._jp_check_worker:
+        if self._tl_worker:
+            self._tl_worker.requestInterruption()
+        if self._worker or self._jp_check_worker or self._tl_worker:
             # Never destroy a running QThread or interrupt a DB replacement.
             event.ignore()
             self.centralWidget().setEnabled(False)
@@ -1534,7 +1579,7 @@ class QuriaMainWindow(QMainWindow):
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setFormat(f"Running: {task_name}...")
         self._set_action_buttons_enabled(False)
-        if task_name == "serif_ocr":
+        if task_name == "serif_ocr" or task_name.startswith("tl_"):
             self.centralWidget().setEnabled(False)
         if self._syncing_jp:
             self.jp_bar.show_message("Updating JP sources…")
@@ -1550,7 +1595,7 @@ class QuriaMainWindow(QMainWindow):
         if self._closing:
             self.close()
             return
-        if worker.task_name in {"jp_sync", "serif_ocr"}:
+        if worker.task_name in {"jp_sync", "serif_ocr"} or worker.task_name.startswith("tl_"):
             self.centralWidget().setEnabled(True)
         if worker.task_name == "jp_sync":
             self._set_action_buttons_enabled(True)
@@ -1588,17 +1633,19 @@ class QuriaMainWindow(QMainWindow):
             self.preflight_pill.setToolTip(str(exc))
             self._log(f"Preflight failed after JP sync: {exc}")
 
-    def _invalidate_reviews(self) -> None:
+    def _invalidate_reviews(self, *, serif_only: bool = False) -> None:
         self.decisions = []
         self._update_badges_and_table()
         self.jp_preview_title.setText("JP Datamine")
         self.en_preview_title.setText("EN Staged / Reference")
         self.preview_meta_lbl.setText("Previous results are stale. Choose Run Pipeline to refresh.")
-        self._stale_galleries.update(self._qc_cache)
+        modules = ("serif",) if serif_only else tuple(self._qc_cache)
+        self._stale_galleries.update(modules)
+        self._on_row_selected()
         self.name_gallery_path = None
         self.btn_open_name_html.setEnabled(False)
-        for state in self._qc_cache.values():
-            state.update(rows=[], gallery=None, sheets_dir=None)
+        for module in modules:
+            self._qc_cache[module].update(rows=[], gallery=None, sheets_dir=None)
         self.qc_rows = []
         self.qc_gallery_path = self.qc_sheets_dir = None
         self.btn_qc_open_html.setEnabled(False)
@@ -1606,10 +1653,14 @@ class QuriaMainWindow(QMainWindow):
         self._fill_qc_table()
         self.qc_reference_label.setText("Official EN")
         self.qc_candidate_label.setText("Candidate")
-        self.qc_status_lbl.setText("JP sources may have changed. Generate QC again to refresh.")
+        self._on_qc_row_selected()
+        reason = "Serif translations changed." if serif_only else "JP sources may have changed."
+        self.qc_status_lbl.setText(f"{reason} Generate QC again to refresh.")
         self._log("Previous reviews are stale. Use Run Pipeline or Generate QC when ready.")
 
     def _set_action_buttons_enabled(self, enabled: bool) -> None:
+        self.tl_bar.setEnabled(enabled)
+        self.btn_tl_check.setEnabled(enabled and self._tl_worker is None)
         for btn in (
             self.jp_bar.switch_db,
             self.jp_bar.use_detected,
@@ -1627,6 +1678,133 @@ class QuriaMainWindow(QMainWindow):
             self.btn_mode_serif,
         ):
             btn.setEnabled(enabled)
+
+    def _invalidate_tl(self) -> None:
+        if self._tl_worker:
+            self._tl_worker.requestInterruption()
+        self._tl_snapshot = deepcopy(self.config)
+        self._tl_checked = None
+        self.btn_tl_import.hide()
+        self.tl_status.setText("TL unchecked")
+        self.tl_status.setToolTip("")
+
+    def _check_tl(self) -> None:
+        if self._closing or self._tl_worker:
+            return
+        self._sync_config_from_fields()
+        self._invalidate_tl()
+        cfg = self._tl_snapshot
+        self._tl_checking = cfg
+        self.tl_status.setText("Checking GitHub…")
+        self.btn_tl_check.setEnabled(False)
+
+        def check() -> TranslationCheck:
+            return check_github_serif_tl(cfg, cancelled=QThread.currentThread().isInterruptionRequested)
+
+        worker = TaskWorker("tl_check", check, parent=self)
+        self._tl_worker = worker
+        worker.finished.connect(self._finish_tl_check)
+        worker.start()
+
+    @Slot()
+    def _finish_tl_check(self) -> None:
+        worker = self._tl_worker
+        assert worker is not None
+        self._tl_worker = None
+        worker.deleteLater()
+        if self._closing:
+            self.close()
+            return
+        self.btn_tl_check.setEnabled(self._worker is None)
+        if self._tl_checking is not self._tl_snapshot:
+            return
+        if worker.error:
+            self.tl_status.setText("Check failed")
+            self._log(f"GitHub TL check failed: {worker.error}")
+            return
+        self._tl_checked = worker.result
+        result = self._tl_checked.result
+        self._log_tl_result(result)
+        self.tl_status.setText(f"{result.actionable} new • {len(result.rejected_rows)} rejected")
+        self.tl_status.setToolTip(result.summary())
+        self.btn_tl_import.setText(f"Import {result.actionable} Translation{'s' if result.actionable != 1 else ''}")
+        self.btn_tl_import.setVisible(result.actionable > 0)
+
+    def _log_tl_result(self, result: ImportResult) -> None:
+        self._log(f"Serif TL • {result.summary()}")
+        for issue in result.rejected_rows:
+            self._log(f"Rejected {issue}")
+
+    def _request_tl(self, *, offer_ocr: bool = True) -> None:
+        if self._closing or self._worker or self.active_module_id != "serif":
+            return
+        self._sync_config_from_fields()
+        cfg = deepcopy(self.config)
+        rows = list(self.decisions) or None
+        if offer_ocr and rows and any(
+            d.bucket == BUCKET_UNMAPPED_TEXT and not d.source_text_jp for d in rows
+        ):
+            choice = QMessageBox.question(
+                self, "Missing JP text", "Run Local OCR before export? Choose No to export only transcribed rows.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
+            )
+            if choice == QMessageBox.StandardButton.Cancel:
+                return
+            if choice == QMessageBox.StandardButton.Yes:
+                self._start_worker("tl_ocr", lambda: run_serif_ocr(cfg, decisions=rows))
+                return
+        target = cfg.github_tl
+        choice = QMessageBox.question(
+            self, "Request Translation (GitHub MCP)",
+            f"Upload the JP input CSV to {target.repo} on {target.branch} using local GitHub credentials?\n"
+            "Choose No to include the CSV directly in the prompt. Missing credentials also use inline CSV.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.No,
+        )
+        if choice != QMessageBox.StandardButton.Cancel:
+            push = choice == QMessageBox.StandardButton.Yes
+            self._start_worker("tl_export", lambda: export_serif_tl_batch(cfg, decisions=rows, push=push))
+
+    def _import_tl(self) -> None:
+        self._sync_config_from_fields()
+        checked = self._tl_checked
+        if checked and checked.result.actionable and self.active_module_id == "serif":
+            cfg = deepcopy(self.config)
+            self._start_worker("tl_import", lambda: sync_github_serif_tl(cfg, apply=True, checked=checked))
+
+    def _pick_tl_csv(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(self, "Import translated Serif CSV", "", "CSV (*.csv)")
+        if chosen:
+            self._preview_tl_csv(Path(chosen))
+
+    def _preview_tl_csv(self, path: Path) -> None:
+        self._sync_config_from_fields()
+        cfg = deepcopy(self.config)
+
+        def preview():
+            data = path.read_bytes()
+            return path, data, import_local_serif_csv(cfg, path, expected=data)
+
+        self._start_worker("tl_preview", preview)
+
+    def _confirm_tl_csv(self, path: Path, data: bytes, result: ImportResult) -> None:
+        self._log_tl_result(result)
+        summary = f"{path.name}\n{result.summary()}"
+        if not result.actionable:
+            QMessageBox.information(self, "Serif CSV", summary + "\nNothing to import. See the log for details.")
+            return
+        cfg = deepcopy(self.config)
+        answer = QMessageBox.question(self, "Import Serif CSV", summary + "\nImport new translations only?")
+        if answer == QMessageBox.StandardButton.Yes:
+            self._start_worker("tl_import", lambda: import_local_serif_csv(cfg, path, apply=True, expected=data))
+
+    def _finish_tl_import(self, result: ImportResult) -> None:
+        self._invalidate_tl()
+        self._log_tl_result(result)
+        self.tl_status.setText(f"{result.imported} imported")
+        if result.imported:
+            self._invalidate_reviews(serif_only=True)
+            self._log("Serif translations ready. Choose Run Pipeline to render new drafts.")
 
     def _run_serif_ocr(self) -> None:
         if self._worker or self.active_module_id != "serif":
@@ -1659,6 +1837,7 @@ class QuriaMainWindow(QMainWindow):
             dec.reason = result.suspects.get(dec.filename) or dec.proposal
         self._update_badges_and_table()
         if result.transcribed:
+            self._invalidate_tl()
             self._log("Dictionary updated. Run Pipeline to refresh reports and drafts.")
         if result.failures:
             self.progress_bar.setFormat("Local OCR completed with failures")
@@ -1751,8 +1930,20 @@ class QuriaMainWindow(QMainWindow):
         self.progress_bar.setFormat(f"Completed: {task_name}")
         self._set_action_buttons_enabled(True)
 
-        if task_name == "serif_ocr" and isinstance(result, OcrResult):
+        if task_name in {"serif_ocr", "tl_ocr"} and isinstance(result, OcrResult):
             self._finish_serif_ocr(result)
+            if task_name == "tl_ocr":
+                self._request_tl(offer_ocr=False)
+        elif task_name == "tl_export" and isinstance(result, TranslationRequest):
+            self._log(result.summary())
+            if result.prompt:
+                show_request(self, result)
+            else:
+                QMessageBox.information(self, "Request Translation", result.summary())
+        elif task_name == "tl_preview":
+            self._confirm_tl_csv(*result)
+        elif task_name == "tl_import" and isinstance(result, ImportResult):
+            self._finish_tl_import(result)
         elif task_name in {"name_qc", "serif_qc"} and isinstance(result, dict):
             mod_key = "serif" if task_name == "serif_qc" else "name"
             self.qc_rows = result["rows"]
@@ -1990,13 +2181,24 @@ class QuriaMainWindow(QMainWindow):
                 return path
         return None
 
+    def _dropped_tl_csv(self, event: QDropEvent) -> Path | None:
+        if self._closing or self._worker or self.active_module_id != "serif":
+            return None
+        path = local_drop_path(event)
+        return path if path and path.suffix.casefold() == ".csv" and path.is_file() else None
+
     def dragEnterEvent(self, event) -> None:
-        if self._dropped_png(event):
+        if self._dropped_png(event) or self._dropped_tl_csv(event):
             accept_path_drop(event)
         else:
             event.ignore()
 
     def dropEvent(self, event) -> None:
+        csv_path = self._dropped_tl_csv(event)
+        if csv_path:
+            accept_path_drop(event)
+            self._preview_tl_csv(csv_path)
+            return
         path = self._dropped_png(event)
         if path is None:
             event.ignore()
@@ -2228,6 +2430,7 @@ class QuriaMainWindow(QMainWindow):
             ovr_path = self.config.serif_overrides_path or (self.config.base_dir / "serif_overrides.json")
             saved = add_serif_override(ovr_path, dec.unit_id, dec.variant or "base", en_val, jp_val)
             self.row_serif_overrides.local_edit.setText(str(saved))
+            self._invalidate_tl()
             self._log(
                 f"Saved Serif override {dec.unit_id} ({dec.variant or 'base'}) -> {en_val!r} in {saved}. "
                 "Re-run Serif pipeline to render draft."
