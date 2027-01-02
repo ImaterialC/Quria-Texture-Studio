@@ -1,0 +1,1 @@
+"""Caravan buddy arrival banners."""

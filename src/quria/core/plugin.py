@@ -111,6 +111,7 @@ class PromoteResult:
     promoted_reimage: list[tuple[Path, Path]] = field(default_factory=list)
     fanned_out: list[tuple[Path, Path]] = field(default_factory=list)
     skipped: list[tuple[Path, str]] = field(default_factory=list)
+    promoted_caravan: list[tuple[Path, Path]] = field(default_factory=list)
 
 
 class TextureModule(ABC):

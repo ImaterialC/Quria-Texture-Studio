@@ -6,6 +6,22 @@ Quria generalizes and hardens the proven **Round 6A Name texture localization pi
 
 ---
 
+
+## Caravan buddy names
+
+Select **Caravan** in the GUI and use **Run Pipeline → Preview → Promote**. Quria reads `a/caravan/texture/buddy` from the local JP datamine and resolves each six-digit unit ID through the JP database and Quria name dictionaries. It stages `<name> appears!` banners and skips IDs already translated in `Texture/Caravan`, including files with hash suffixes.
+
+From a configured CLI, review the generated gallery and explicitly select IDs to install.
+
+```sh
+quria run --module caravan
+quria preview --module caravan
+quria promote --module caravan --ids 101001
+quria promote --module caravan --ids 101001 --apply
+```
+
+Only the last command writes into `Other/Alpha/Caravan`. Promotion checks the manual folder again and preserves existing files. Select a local JP database or font with the Caravan GUI fields or with `--caravan-db` and `--caravan-font`.
+
 ## Key Features
 
 - **Native Raw Cygames JP CDN `master.db` Support:**

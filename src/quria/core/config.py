@@ -60,6 +60,8 @@ class SourcesConfig:
     character_text_dir: SourceSpec = field(default_factory=SourceSpec)
     serif_overrides: str = "serif_overrides.json"
     serif_qc_samples: str = ""
+    caravan_db_path: str = ""
+    caravan_font_path: str = ""
 
 
 @dataclass
@@ -289,6 +291,8 @@ class QuriaConfig:
 
     def reference_audit_for(self, module_id: Optional[str] = None) -> bool:
         """Return whether Reference Audit mode is active for the specified module."""
+        if (module_id or self.active_module or "").strip().lower() == "caravan":
+            return False
         mode = (self.options.reference_mode or "auto").strip().lower()
         if mode == "reference":
             return True
@@ -326,10 +330,11 @@ class QuriaConfig:
         return self.work_path_for(self.active_module)
 
     def work_path_for(self, module_id: str) -> Path:
-        # Preserve the existing Name staging path; Serif always has a distinct sibling.
+        # Preserve the existing Name staging path; Serif and Caravan have distinct siblings.
         name_work = self.resolve_path(self.outputs.work_dir) or (self.base_dir / "_work/quria_name").resolve()
-        if module_id.strip().lower() == "serif":
-            leaf = "quria_serif" if name_work.name.casefold() == "quria_name" else f"{name_work.name}_serif"
+        module = module_id.strip().lower()
+        if module in {"serif", "caravan"}:
+            leaf = f"quria_{module}" if name_work.name.casefold() == "quria_name" else f"{name_work.name}_{module}"
             return (name_work.parent / leaf).resolve()
         return name_work
 
@@ -437,6 +442,8 @@ def config_from_dict(data: dict[str, Any], config_path: Optional[Path] = None) -
         serif_dictionary=_parse_source_spec(src_raw.get("serif_dictionary")),
         character_text_dir=_parse_source_spec(src_raw.get("character_text_dir")),
         serif_overrides=str(src_raw.get("serif_overrides", "serif_overrides.json") or ""),
+        caravan_db_path=str(src_raw.get("caravan_db_path") or ""),
+        caravan_font_path=str(src_raw.get("caravan_font_path") or ""),
         serif_qc_samples=str(src_raw.get("serif_qc_samples", "") or ""),
     )
 
@@ -673,6 +680,9 @@ def run_preflight(config: QuriaConfig, *, module_id: Optional[str] = None) -> Pr
     """Validate all configured sources, outputs, and protected folders without crashing."""
     base_dir = config.base_dir
     module = module_id or config.active_module
+    if module == "caravan":
+        from quria.modules.caravan.sources import preflight
+        return preflight(config)
     jp_source = config.jp_source_for(module)
     items: list[PreflightItem] = [
         _check_source_item("master_db", "Master DB (SQLite)", config.sources.master_db, base_dir, expect_dir=False, required=True),

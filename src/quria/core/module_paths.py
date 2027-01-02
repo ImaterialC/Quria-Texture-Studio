@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 ALPHA_PARTS = ("src", "BepInEx", "Translation", "en", "Other", "Alpha")
-MODULE_FOLDERS = {"name": "Name", "serif": "Serif"}
+MODULE_FOLDERS = {"name": "Name", "serif": "Serif", "caravan": "Caravan"}
+CARAVAN_JP = ("a", "caravan", "texture", "buddy")
 
 
 def module_folder(module_id: str) -> str:
@@ -27,7 +28,9 @@ def translation_repo_root(path: Path) -> Path:
 def datamine_root(path: Path) -> Path:
     """Upgrade known a/unit/name or a/unit/serif leaf paths without guessing."""
     for candidate in (path, *path.parents):
-        if (candidate.name.casefold() in MODULE_FOLDERS
+        if tuple(p.casefold() for p in candidate.parts[-4:]) == CARAVAN_JP:
+            return candidate.parents[3]
+        if (candidate.name.casefold() in {"name", "serif"}
                 and candidate.parent.name.casefold() == "unit"
                 and candidate.parent.parent.name.casefold() == "a"):
             return candidate.parent.parent.parent
@@ -40,6 +43,8 @@ def resolve_en_module(path: Path, module_id: str) -> Path:
     folder = module_folder(module_id)
     root = translation_repo_root(path)
     alpha = root.joinpath(*ALPHA_PARTS)
+    if module_id.casefold() == "caravan":
+        return alpha / folder
     if (root != path or alpha.is_dir() or (root / ".git").exists()
             or root.name.casefold() == "priconnere-tl"
             or (root / "src" / "BepInEx").is_dir()):
@@ -58,6 +63,8 @@ def resolve_en_module(path: Path, module_id: str) -> Path:
 def resolve_jp_module(path: Path, module_id: str) -> Path:
     folder = module_folder(module_id).lower()
     root = datamine_root(path)
+    if folder == "caravan":
+        return root.joinpath(*CARAVAN_JP)
     unit = root / "a" / "unit"
     if root != path or unit.is_dir():
         return unit / folder

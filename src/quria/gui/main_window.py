@@ -80,7 +80,7 @@ from quria.gui.widgets import (
     show_file_menu,
 )
 from quria.gui.workers import TaskWorker
-from quria.modules import NameTextureModule, SerifTextureModule, create_default_registry
+from quria.modules import CaravanTextureModule, NameTextureModule, SerifTextureModule, create_default_registry
 from quria.modules.name.qc import build_name_qc, set_qc_selection
 from quria.modules.serif.ocr import (
     OcrResult,
@@ -246,7 +246,7 @@ class QuriaMainWindow(QMainWindow):
 
     @property
     def active_module_id(self) -> str:
-        return "serif" if self.config.active_module == "serif" else "name"
+        return self.config.active_module if self.config.active_module in {"serif", "caravan"} else "name"
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -281,9 +281,12 @@ class QuriaMainWindow(QMainWindow):
         self.btn_mode_serif = QPushButton("Serif")
         self.btn_mode_serif.setObjectName("ModeInactive")
         self.btn_mode_serif.clicked.connect(lambda: self._switch_mode("serif"))
+        self.btn_mode_caravan = QPushButton("Caravan")
+        self.btn_mode_caravan.clicked.connect(lambda: self._switch_mode("caravan"))
         header_layout.addWidget(mode_lbl)
         header_layout.addWidget(self.btn_mode_name)
         header_layout.addWidget(self.btn_mode_serif)
+        header_layout.addWidget(self.btn_mode_caravan)
 
         self.btn_toggle_drawer = QPushButton("Hide Sources")
         self.btn_toggle_drawer.setCheckable(True)
@@ -337,6 +340,14 @@ class QuriaMainWindow(QMainWindow):
         src_group = QGroupBox("Movable Sources & CDN")
         src_l = QVBoxLayout(src_group)
         self.row_master_db = SourcePickerRow("Master DB (SQLite)", file_filter="SQLite DB (*.db *.sqlite *.sqlite3);;All (*.*)")
+        self.row_caravan_db = SourcePickerRow(
+            "Caravan JP DB", show_cdn=False, file_filter="SQLite DB (*.db *.sqlite *.sqlite3);;All (*.*)"
+        )
+        self.row_caravan_db.local_edit.setPlaceholderText("Auto · master_cdb_derived.db beside Master DB")
+        self.row_caravan_font = SourcePickerRow(
+            "Caravan Font", show_cdn=False, file_filter="Fonts (*.ttf *.otf *.ttc);;All (*.*)"
+        )
+        self.row_caravan_font.local_edit.setPlaceholderText("Auto · rounded heavy sans")
         self.row_jp_dir = SourcePickerRow("Datamine root (JP)", is_dir=True)
         self.row_global_datamine = SourcePickerRow("Global original (EN)", is_dir=True, show_cdn=False)
         self.row_global_datamine.local_edit.setPlaceholderText("Optional: en_texture/unit")
@@ -366,6 +377,8 @@ class QuriaMainWindow(QMainWindow):
 
         for row in (
             self.row_master_db,
+            self.row_caravan_db,
+            self.row_caravan_font,
             self.row_jp_dir,
             self.row_global_datamine,
             self.row_name_dict,
@@ -393,7 +406,7 @@ class QuriaMainWindow(QMainWindow):
         out_group = QGroupBox("Outputs & Protected Folders")
         out_l = QVBoxLayout(out_group)
         self.row_en_dir = SourcePickerRow("Translation repository root", is_dir=True, show_cdn=False)
-        self.row_work_dir = SourcePickerRow("Name work dir (Serif auto)", is_dir=True, show_cdn=False)
+        self.row_work_dir = SourcePickerRow("Name work dir (Serif / Caravan auto)", is_dir=True, show_cdn=False)
         self.row_en_dir.changed.connect(self._on_config_edited)
         self.row_work_dir.changed.connect(self._on_config_edited)
         out_l.addWidget(self.row_en_dir)
@@ -540,7 +553,8 @@ class QuriaMainWindow(QMainWindow):
         layout.addLayout(actions)
 
         mode_row = QHBoxLayout()
-        mode_row.addWidget(QLabel("Classification:"))
+        self.mode_label = QLabel("Classification:")
+        mode_row.addWidget(self.mode_label)
         self.reference_mode_combo = QComboBox()
         self.reference_mode_combo.addItem("Auto (Global source)", "auto")
         self.reference_mode_combo.addItem("Reference audit (all IDs)", "reference")
@@ -1070,18 +1084,27 @@ class QuriaMainWindow(QMainWindow):
 
     def _apply_mode_ui(self) -> None:
         is_serif = self.active_module_id == "serif"
-        is_name = not is_serif
+        is_caravan = self.active_module_id == "caravan"
+        is_name = self.active_module_id == "name"
 
+        self.btn_mode_caravan.setObjectName("ModeActive" if is_caravan else "ModeInactive")
         self.btn_mode_name.setObjectName("ModeActive" if is_name else "ModeInactive")
         self.btn_mode_serif.setObjectName("ModeActive" if is_serif else "ModeInactive")
-        for btn in (self.btn_mode_name, self.btn_mode_serif):
+        for btn in (self.btn_mode_name, self.btn_mode_serif, self.btn_mode_caravan):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
         # Show module-relevant source rows
         self.row_va_dict.setVisible(is_name)
-        self.row_unit_fb.setVisible(is_name)
-        self.row_overrides.setVisible(is_name)
+        self.row_unit_fb.setVisible(not is_serif)
+        self.row_overrides.setVisible(not is_serif)
+        self.row_caravan_db.setVisible(is_caravan)
+        self.row_caravan_font.setVisible(is_caravan)
+        for widget in (self.jp_bar, self.kyouka_settings, self.row_master_db, self.row_font,
+                       self.row_global_datamine, self.lock_global_lbl, self.chk_pad, self.chk_drafts,
+                       self.mode_label, self.reference_mode_combo, self.btn_reject_one, self.btn_add_override):
+            widget.setVisible(not is_caravan)
+        self.btn_promote_all.setText("Promote Visible Drafts…" if is_caravan else "Promote All Approved")
         self.row_serif_dict.setVisible(is_serif)
         self.row_serif_overrides.setVisible(is_serif)
         self.row_char_text_dir.setVisible(is_serif)
@@ -1098,12 +1121,12 @@ class QuriaMainWindow(QMainWindow):
         )
 
         self.name_tabs.setCurrentIndex(0)
-        self.name_tabs.setTabText(0, "Serif Pipeline" if is_serif else "Name Pipeline")
-        self.name_tabs.setTabVisible(1, True)
+        self.name_tabs.setTabText(0, f"{self.active_module_id.title()} Pipeline")
+        self.name_tabs.setTabVisible(1, not is_caravan)
         self.btn_serif_ocr.setVisible(is_serif)
         self.tl_settings.setVisible(is_serif)
         self.tl_bar.setVisible(is_serif)
-        self.btn_run_quality_control.setVisible(True)
+        self.btn_run_quality_control.setVisible(not is_caravan)
         self.btn_run_quality_control.setToolTip(
             "Render paired official EN and synthetic Serif QC probes + 1:1 stacked contact sheets."
             if is_serif
@@ -1165,7 +1188,9 @@ class QuriaMainWindow(QMainWindow):
             key for key in self.badge_buttons
             if (key != BUCKET_NEEDS_RECOLOR if is_serif else key not in self._serif_filters)
         ]
-        columns = 6 if is_serif else 4
+        if is_caravan:
+            visible_keys = ["ALL", "DRAFT_RENDERED", BUCKET_EXISTING, "UNMAPPED_JP", BUCKET_SPECIAL_STYLE]
+        columns = 6 if is_serif else (5 if is_caravan else 4)
         for btn in self.badge_buttons.values():
             self.badges_row.removeWidget(btn)
             btn.hide()
@@ -1207,21 +1232,27 @@ class QuriaMainWindow(QMainWindow):
             self.preview_jp.setMinimumSize(220, 128)
             self.preview_en.setMinimumSize(220, 128)
             self.btn_add_override.setText("Add JP → EN Override…")
+            if is_caravan:
+                self.table.setHorizontalHeaderLabels(
+                    ["Unit ID", "Status", "English", "JP Name", "Source", "Size", "Details", "Manual", "Installed"]
+                )
+                self.search_input.setPlaceholderText("Filter unit ID, English, JP name or status…")
+                self.preview_group.setTitle("Caravan Preview · JP / English")
 
     def _switch_mode(self, module_id: str) -> None:
-        key = "serif" if module_id == "serif" else "name"
+        key = module_id if module_id in {"serif", "caravan"} else "name"
         if key != self.config.active_module:
             self._sync_config_from_fields()
             self.config.active_module = key
             self.decisions = []
             self._active_filter = "ALL"
             self.search_input.clear()
-            for k, btn in self.badge_buttons.items():
-                btn.set_active(k == "ALL")
         else:
             self.config.active_module = key
 
         self._apply_mode_ui()
+        for key, badge in self.badge_buttons.items():
+            badge.set_active(key == self._active_filter)
         self._update_badges_and_table()
         self.preview_jp.set_image_path(None)
         self.preview_ref.set_image_path(None)
@@ -1234,6 +1265,10 @@ class QuriaMainWindow(QMainWindow):
         self._refresh_cli_strip()
 
     def _populate_fields_from_config(self) -> None:
+        # A newly opened config can already carry a different active module.
+        self.decisions = []
+        self._filtered_decisions = []
+        self._active_filter = "ALL"
         self._saved_config = deepcopy(self.config)
         self._syncing_fields = True
         try:
@@ -1247,6 +1282,8 @@ class QuriaMainWindow(QMainWindow):
         s = self.config.sources
         o = self.config.outputs
         opt = self.config.options
+        self.row_caravan_db.set_values(s.caravan_db_path)
+        self.row_caravan_font.set_values(s.caravan_font_path)
         self.row_master_db.set_values(s.master_db.local_path, s.master_db.cdn_url)
         self.row_jp_dir.set_values(s.jp_textures.local_path, s.jp_textures.cdn_url)
         self.row_global_datamine.set_values(s.global_datamine_root)
@@ -1275,6 +1312,8 @@ class QuriaMainWindow(QMainWindow):
         self.kyouka_settings.apply(self.config.kyouka_sync)
         self.tl_settings.apply(self.config.github_tl)
         s = self.config.sources
+        s.caravan_db_path = self.row_caravan_db.local_value()
+        s.caravan_font_path = self.row_caravan_font.local_value()
         s.master_db.local_path = self.row_master_db.local_value()
         s.master_db.cdn_url = self.row_master_db.cdn_value()
         s.jp_textures.local_path = self.row_jp_dir.local_value()
@@ -1333,6 +1372,8 @@ class QuriaMainWindow(QMainWindow):
 
         mapping = {
             "master_db": self.row_master_db,
+            "caravan_db_path": self.row_caravan_db,
+            "caravan_font_path": self.row_caravan_font,
             "jp_textures": self.row_jp_dir,
             "global_datamine_root": self.row_global_datamine,
             "name_dictionary": self.row_name_dict,
@@ -1358,6 +1399,14 @@ class QuriaMainWindow(QMainWindow):
         if jp_match is not None and jp_match.status == "WARNING":
             self.row_jp_dir.set_status("WARNING", jp_match.detail)
 
+        if self.active_module_id == "caravan":
+            info = by_key.get("alphaswap") or by_key.get("inputs")
+            if info:
+                self.reference_status_lbl.setText(f"[{info.status}] {info.label} · {info.detail}")
+                self.reference_status_lbl.setToolTip(info.detail)
+            db = by_key.get("caravan_db_path")
+            if db:
+                self.resolved_paths_lbl.setText(self.resolved_paths_lbl.text() + f"\nJP DB: {db.detail}")
         if "global_datamine_root" in by_key:
             item = by_key["global_datamine_root"]
             mode = "Reference audit" if self.config.reference_audit_for(self.active_module_id) else "Incremental"
@@ -1379,7 +1428,10 @@ class QuriaMainWindow(QMainWindow):
 
         self.preflight_pill.setToolTip("\n".join(report.summary_lines()))
         if report.ok:
-            if jp_match is not None and jp_match.status == "WARNING":
+            if "alphaswap" in by_key and by_key["alphaswap"].status == "WARNING":
+                self.preflight_pill.setText("AlphaSwap warning")
+                self.preflight_pill.setStyleSheet(f"color: {COLOR_GOLD}; font-weight: 600;")
+            elif jp_match is not None and jp_match.status == "WARNING":
                 self.preflight_pill.setText(f"Preflight: 0 {self.active_module_id.title()} PNGs")
                 self.preflight_pill.setStyleSheet(
                     f"padding: 4px 10px; border-radius: 10px; background: #4A3514; color: {COLOR_GOLD}; font-weight: 600;"
@@ -1411,7 +1463,7 @@ class QuriaMainWindow(QMainWindow):
                 subcommand="run",
                 apply_stage=self.chk_apply_stage.isChecked(),
                 recolor=self.chk_recolor.isChecked(),
-                render_drafts=self.chk_drafts.isChecked(),
+                render_drafts=self.active_module_id == "caravan" or self.chk_drafts.isChecked(),
                 embed_images=self.chk_embed_html.isChecked(),
             )
         self.cli_strip.setText(cmd)
@@ -1482,6 +1534,8 @@ class QuriaMainWindow(QMainWindow):
         super().showEvent(event)
         if self._startup_pending:
             self._startup_pending = False
+            if self.active_module_id == "caravan":
+                return
             QTimer.singleShot(0, self._check_jp)
             if self.config.github_tl.enabled:
                 QTimer.singleShot(0, self._check_tl)
@@ -1605,7 +1659,7 @@ class QuriaMainWindow(QMainWindow):
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setFormat(f"Running: {task_name}...")
         self._set_action_buttons_enabled(False)
-        if task_name == "serif_ocr" or task_name.startswith("tl_"):
+        if self.active_module_id == "caravan" or task_name == "serif_ocr" or task_name.startswith("tl_"):
             self.centralWidget().setEnabled(False)
         if self._syncing_jp:
             self.jp_bar.show_message("Updating JP sources…")
@@ -1621,7 +1675,7 @@ class QuriaMainWindow(QMainWindow):
         if self._closing:
             self.close()
             return
-        if worker.task_name in {"jp_sync", "serif_ocr"} or worker.task_name.startswith("tl_"):
+        if self.active_module_id == "caravan" or worker.task_name in {"jp_sync", "serif_ocr"} or worker.task_name.startswith("tl_"):
             self.centralWidget().setEnabled(True)
         if worker.task_name == "jp_sync":
             self._set_action_buttons_enabled(True)
@@ -1702,6 +1756,7 @@ class QuriaMainWindow(QMainWindow):
             self.btn_run_quality_control,
             self.btn_mode_name,
             self.btn_mode_serif,
+            self.btn_mode_caravan,
         ):
             btn.setEnabled(enabled)
 
@@ -1886,7 +1941,7 @@ class QuriaMainWindow(QMainWindow):
 
         apply_stage = self.chk_apply_stage.isChecked()
         recolor = self.chk_recolor.isChecked()
-        render_drafts = self.chk_drafts.isChecked()
+        render_drafts = mod_id == "caravan" or self.chk_drafts.isChecked()
         embed = self.chk_embed_html.isChecked()
         cfg = self.config
 
@@ -1909,7 +1964,30 @@ class QuriaMainWindow(QMainWindow):
         self._log(f"Running fail-fast QA validation ({module.module_id})...")
         self._start_worker("validate", lambda: module.validate(cfg, check_git_clean=True))
 
+    def _promote_caravan(self, selected: list[TriageDecision]) -> None:
+        if not selected:
+            QMessageBox.information(self, "Caravan", "No visible drafts to promote.")
+            return
+        self._sync_config_from_fields()
+        module = self.registry.get("caravan")
+        assert isinstance(module, CaravanTextureModule)
+        cfg = deepcopy(self.config)
+        lines = "\n".join(f"{d.texture_id:06d} · {d.target_text_en}" for d in selected)
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle("Approve Caravan drafts")
+        prompt.setText(f"Promote {len(selected)} reviewed draft(s) to {cfg.active_en_path}?")
+        prompt.setInformativeText(lines if len(selected) <= 20 else "Expand Details for all selected IDs.")
+        if len(selected) > 20:
+            prompt.setDetailedText(lines)
+        prompt.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        prompt.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if prompt.exec() == QMessageBox.StandardButton.Yes:
+            self._start_worker("promote", lambda: module.approve_reviewed(cfg, selected))
+
     def _run_promote_all_async(self) -> None:
+        if self.active_module_id == "caravan":
+            self._promote_caravan([d for d in self._filtered_decisions if d.draft_rendered])
+            return
         self._sync_config_from_fields()
         is_serif = self.active_module_id == "serif"
         body = (
@@ -1944,10 +2022,10 @@ class QuriaMainWindow(QMainWindow):
         cfg = self.config
         report = module.preflight(cfg)
         if not report.ok:
-            QMessageBox.warning(self, "Invalid Name inputs", "\n".join(report.summary_lines()))
+            QMessageBox.warning(self, f"Invalid {module.display_name} inputs", "\n".join(report.summary_lines()))
             return
         label = "Self-Contained Base64 HTML" if embed else "Lightweight Relative HTML"
-        self._log(f"Exporting {label} + contact sheets ({module.module_id})...")
+        self._log(f"Exporting {label} ({module.module_id})...")
         self._start_worker("preview", lambda: module.build_previews(cfg, embed_images=embed))
 
     def _on_worker_success(self, task_name: str, result: object) -> None:
@@ -2002,7 +2080,16 @@ class QuriaMainWindow(QMainWindow):
         elif task_name == "run" and isinstance(result, RunResult):
             self._stale_galleries.discard(result.module_id)
             self.decisions = result.decisions
-            self.preview_meta_lbl.setText("Select a texture row to inspect JP vs EN transparency, glow, and metadata.")
+            if result.module_id == "caravan":
+                stats = Counter(d.mapping_status for d in self.decisions)
+                self._log(f"Caravan · {len(self.decisions)} JP names · {dict(stats)}")
+                self._log(f"Coverage: {result.reports['coverage_report']}")
+                for decision in self.decisions:
+                    if decision.mapping_status in {"CONFLICT", "UNMAPPED_JP_NAME", "SKIPPED"}:
+                        self._log(f"{decision.filename} · {decision.reason}")
+                self.search_input.clear()
+                self._set_bucket_filter("DRAFT_RENDERED" if stats["DRAFT"] else "ALL")
+            self.preview_meta_lbl.setText("Select a texture row to inspect JP and English previews.")
             self.name_gallery_path = Path(result.reports["gallery"])
             self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
             self._update_badges_and_table()
@@ -2016,6 +2103,11 @@ class QuriaMainWindow(QMainWindow):
             )
             if len(result.decisions) == 0 and result.calibration_summary:
                 self._log(f"[WARN] {result.calibration_summary}")
+            if result.module_id == "caravan":
+                if self.table.rowCount():
+                    self.table.setCurrentCell(0, 0)
+                self._on_row_selected()
+                return
             if result.unmapped_count > 0:
                 if is_serif:
                     QMessageBox.information(
@@ -2034,6 +2126,9 @@ class QuriaMainWindow(QMainWindow):
                         "'Add JP → EN Override…' to map them.",
                     )
         elif task_name == "validate" and isinstance(result, ValidationSummary):
+            if self.active_module_id == "caravan":
+                self._log(f"Caravan validation passed · {result.bucket_counts}")
+                return
             self._log(
                 f"QA PASSED — unique={result.unique_active_filenames}, va_parity={result.va_parity_checked}, "
                 f"exact={result.staged_exact_count}, recolor={result.staged_recolor_count}, "
@@ -2041,6 +2136,25 @@ class QuriaMainWindow(QMainWindow):
             )
             QMessageBox.information(self, "QA Validation Passed", "All Quria safety and QA checks passed!")
         elif task_name == "promote" and isinstance(result, PromoteResult):
+            if self.active_module_id == "caravan":
+                installed = {target.name: target for _, target in result.promoted_caravan}
+                skipped = {path.name: reason for path, reason in result.skipped}
+                for d in self.decisions:
+                    if d.filename in installed:
+                        d.active_en_path = installed[d.filename]
+                        d.mapping_status, d.bucket = "INSTALLED", BUCKET_EXISTING
+                        d.reason = f"Promoted to {d.active_en_path}"
+                    elif d.filename in skipped:
+                        d.mapping_status, d.bucket = "SKIPPED", BUCKET_SPECIAL_STYLE
+                        d.reason = skipped[d.filename]
+                    else:
+                        continue
+                    d.draft_rendered = False
+                    self._log(f"{d.filename} · {d.reason}")
+                self._log(f"Caravan · promoted {len(installed)} · skipped {len(skipped)}")
+                self._update_badges_and_table()
+                self.refresh_preflight()
+                return
             self._log(
                 f"Promote complete — Global(add-only)={len(result.promoted_global)}, "
                 f"Re_Color={len(result.promoted_recolor)}, Re_Fit={len(result.promoted_refit)}, "
@@ -2124,7 +2238,8 @@ class QuriaMainWindow(QMainWindow):
                 haystack = (
                     f"{dec.texture_id} {dec.unit_id or ''} {dec.variant} {dec.variant_label} "
                     f"{dec.unit_name} {dec.unit_name_jp} {dec.folder_name} {dec.voice_en} "
-                    f"{dec.source_text_jp} {dec.target_text_en} {dec.bucket} {dec.problem} {dec.dimension_action}"
+                    f"{dec.source_text_jp} {dec.target_text_en} {dec.bucket} {dec.problem} {dec.dimension_action} "
+                    f"{dec.mapping_status}"
                 ).lower()
                 if query not in haystack:
                     continue
@@ -2133,7 +2248,13 @@ class QuriaMainWindow(QMainWindow):
         self._filtered_decisions = filtered
         self.table.setRowCount(len(filtered))
         for row_idx, dec in enumerate(filtered):
-            if is_serif:
+            if self.active_module_id == "caravan":
+                vals = [
+                    f"{dec.texture_id:06d}", dec.mapping_status, dec.target_text_en, dec.unit_name_jp,
+                    dec.name_source, dec.jp_dimensions, dec.reason,
+                    str(dec.source_en_path or ""), str(dec.active_en_path or ""),
+                ]
+            elif is_serif:
                 uid_disp = str(dec.unit_id if dec.unit_id is not None else dec.texture_id)
                 var_disp = f"{dec.variant} ({dec.variant_label})" if dec.variant_label else dec.variant
                 char_disp = dec.unit_name or dec.unit_name_jp or "(Unknown)"
@@ -2162,7 +2283,9 @@ class QuriaMainWindow(QMainWindow):
                 ]
             for col_idx, val in enumerate(vals):
                 item = QTableWidgetItem(val)
-                if is_serif:
+                if self.active_module_id == "caravan":
+                    item.setToolTip(f"{val}\n{dec.reason}")
+                elif is_serif:
                     item.setToolTip(
                         f"{val}\nEN Source / Reference — {dec.en_source_label}"
                         f"\nActive in Patch — {dec.active_en_path or 'Not installed'}"
@@ -2202,7 +2325,7 @@ class QuriaMainWindow(QMainWindow):
         if self._closing or self._syncing_jp:
             return None
         path = local_drop_path(event)
-        if path and path.name.casefold().startswith(("chara_name_", "chara_serif_")):
+        if path and path.name.casefold().startswith(("chara_name_", "chara_serif_", "caravan_buddy_name_")):
             if path.suffix.casefold() == ".png" and path.is_file():
                 return path
         return None
@@ -2237,6 +2360,8 @@ class QuriaMainWindow(QMainWindow):
         match = next((dec for dec in self.decisions if dec.filename.casefold() == key), None)
         if match is None:
             mode = "Serif" if key.startswith("chara_serif_") else "Name"
+            if key.startswith("caravan_buddy_name_"):
+                mode = "Caravan"
             reason = f"{filename} is absent from the current results." if self.decisions else "No results loaded."
             message = f"{reason} Choose {mode} and Run Pipeline to locate this file."
             self._log(message)
@@ -2274,7 +2399,7 @@ class QuriaMainWindow(QMainWindow):
             return
 
         is_serif = self.active_module_id == "serif"
-        if not self.preview_jp.set_image_path(dec.jp_path) and dec.jp_path:
+        if not self.preview_jp.set_image_path(dec.jp_path) and dec.jp_path and self.active_module_id != "caravan":
             self.jp_bar.inspect_failure(self.config, dec.jp_path)
         out_path = getattr(dec, "output_path", None)
         out_exists = bool(out_path and out_path.is_file())
@@ -2327,6 +2452,14 @@ class QuriaMainWindow(QMainWindow):
             self.preview_existing.set_image_path(None)
             self.en_preview_slot.show()
             en_target = out_path if out_exists else dec.source_en_path
+            if self.active_module_id == "caravan":
+                en_target = en_target or dec.active_en_path
+                self.en_preview_title.setText(dec.target_text_en or dec.mapping_status.title())
+                self.preview_meta_lbl.setText(f"{dec.texture_id:06d} · {dec.reason}")
+                self.btn_approve_one.setText("Approve & Promote Selected")
+                self.btn_approve_one.setEnabled(bool(dec.draft_rendered and out_exists))
+                self.preview_en.set_image_path(en_target)
+                return
             self.preview_en.set_image_path(en_target)
 
         if (is_serif and dec.dimension_action in {
@@ -2405,6 +2538,9 @@ class QuriaMainWindow(QMainWindow):
     def _approve_selected_item(self) -> None:
         dec = self._selected_decision()
         if dec is None:
+            return
+        if self.active_module_id == "caravan":
+            self._promote_caravan([dec] if dec.draft_rendered else [])
             return
         module = self.registry.get(self.active_module_id)
         assert isinstance(module, (NameTextureModule, SerifTextureModule))

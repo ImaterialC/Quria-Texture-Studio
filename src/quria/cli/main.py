@@ -23,8 +23,9 @@ from quria.core.plugin import (
     BUCKET_NEEDS_RECOLOR,
     BUCKET_SPECIAL_STYLE,
     BUCKET_UNMAPPED_TEXT,
+    TextureModule,
 )
-from quria.modules import create_default_registry
+from quria.modules import CaravanTextureModule, create_default_registry
 
 
 def _parse_id_list(values: Optional[Iterable[str]]) -> list[int]:
@@ -82,6 +83,10 @@ def _load_and_override_config(args: argparse.Namespace) -> QuriaConfig:
         config.sources.serif_overrides = str(args.serif_overrides)
     if getattr(args, "font", None):
         config.sources.font_path = str(args.font)
+    if getattr(args, "caravan_db", None):
+        config.sources.caravan_db_path = args.caravan_db
+    if getattr(args, "caravan_font", None):
+        config.sources.caravan_font_path = args.caravan_font
     if getattr(args, "serif_font", None):
         config.sources.serif_font_path = str(args.serif_font)
     if getattr(args, "qc_samples", None):
@@ -183,6 +188,23 @@ def build_cli_command(
         if work_val:
             parts.extend(["--work-dir", work_val])
 
+    if config.active_module == "caravan":
+        for flag, value in (
+            ("--caravan-db", config.sources.caravan_db_path),
+            ("--caravan-font", config.sources.caravan_font_path),
+            ("--name-dict", config.sources.name_dictionary.local_path),
+            ("--unit-names", config.sources.unit_names_fallback.local_path),
+            ("--name-overrides", config.sources.name_overrides),
+        ):
+            if value:
+                parts.extend([flag, value])
+        if subcommand in {"run", "preview"}:
+            embed = config.options.embed_gallery_images if embed_images is None else embed_images
+            parts.append("--embed-images" if embed else "--no-embed-images")
+        if subcommand == "run" and render_drafts is False:
+            parts.append("--no-render-drafts")
+        return " ".join(shlex.quote(p) for p in parts)
+
     if is_serif and config.sources.serif_font_path:
         parts.extend(["--serif-font", config.sources.serif_font_path])
     elif config.config_path is None and config.sources.font_path:
@@ -240,7 +262,9 @@ def build_cli_command(
 
 def _add_common_source_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", type=Path, default=None, help="Path to config.json.")
-    parser.add_argument("--module", type=str, default=None, help="Texture module to run (name | serif).")
+    parser.add_argument("--module", type=str, default=None, help="Texture module to run (name | serif | caravan).")
+    parser.add_argument("--caravan-db", help="Local JP unit_data database for Caravan only.")
+    parser.add_argument("--caravan-font", help="Local bold TrueType/OpenType font for Caravan only.")
     parser.add_argument("--master-db", type=str, default=None, help="Override master.db local path or CDN URL.")
     parser.add_argument("--jp-dir", type=str, default=None, help="Shared datamine root (e.g. D:/CDN), legacy module folder or CDN zip URL.")
     parser.add_argument("--global-datamine-root", type=str, default=None, help="Read-only original Global EN datamine unit or Name folder; empty uses repository Global fallback.")
@@ -333,7 +357,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Stage 2D LUT Pink <-> Golden recolors in work_dir/Needs_Review_Recolored/ (also enables drafts unless --no-render-drafts).",
     )
-    run_p.add_argument("--render-drafts", action="store_true", help="Render Name or single-line Serif drafts into work_dir/reports/Draft_Rendered/.")
+    run_p.add_argument("--render-drafts", action="store_true", help="Render Name, single-line Serif or Caravan drafts into work_dir/reports/Draft_Rendered/.")
     run_p.add_argument("--no-render-drafts", action="store_true", help="Disable draft rendering even when --recolor is passed.")
     run_p.add_argument("--no-pad-canvas", action="store_true", help="Disable 256x128 -> 512x128 transparent canvas padding.")
     run_p.add_argument("--strict-palette", action="store_true", help="Route JP palette/rarity mismatches to SPECIAL_STYLE_REVIEW.")
@@ -362,6 +386,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Promote approved staged assets (Staged_Exact_Match->Global add-only, Recolor->Re_Color, Serif Review->Re_Fit, Drafts->Re_Image; Manual strictly read-only).",
     )
     _add_common_source_flags(promo_p)
+    promo_p.add_argument("--ids", help="Reviewed Caravan unit IDs, comma-separated. Required for Caravan --apply.")
     promo_p.add_argument("--from-exact-dir", type=Path, default=None, help="Override Staged_Exact_Match directory.")
     promo_p.add_argument("--from-recolor-dir", type=Path, default=None, help="Override Needs_Review_Recolored directory.")
     promo_p.add_argument("--from-refit-dir", type=Path, default=None, help="Override Serif Squeezed_Review / Unwrapped_Review directory.")
@@ -570,7 +595,25 @@ def main(argv: Optional[list[str]] = None) -> int:
         _safe_print(f"[quria] Configuration error: {err}", file=sys.stderr)
         return 2
 
+    if isinstance(module, CaravanTextureModule):
+        try:
+            return _dispatch(args, config, module)
+        except Exception as err:
+            _safe_print(f"[quria] Caravan: {err}", file=sys.stderr)
+            return 2
+    return _dispatch(args, config, module)
+
+
+def _dispatch(args: argparse.Namespace, config: QuriaConfig, module: TextureModule) -> int:
     allow_network = not getattr(args, "offline", False)
+
+    if isinstance(module, CaravanTextureModule):
+        for item in module.preflight(config).items:
+            if item.status == "WARNING":
+                _safe_print(f"[WARNING] {item.label}: {item.detail}")
+    elif args.command == "promote" and args.ids is not None:
+        _safe_print("[quria] promote --ids is only available for Caravan.", file=sys.stderr)
+        return 2
 
     if args.command == "qc":
         if module.module_id == "name":
@@ -667,6 +710,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             _safe_print(f"[quria] {err}", file=sys.stderr)
             return 3
 
+        if isinstance(module, CaravanTextureModule):
+            stats = Counter(d.mapping_status for d in res.decisions)
+            _safe_print(f"[quria] Caravan: {len(res.decisions)} JP names | {dict(stats)}")
+            for d in res.decisions:
+                if d.mapping_status in {"CONFLICT", "UNMAPPED_JP_NAME", "SKIPPED"}:
+                    _safe_print(f"{d.filename}: {d.reason}")
+            _safe_print(f"Coverage: {res.reports['coverage_report']}")
+            _safe_print(f"Preview: {res.reports['gallery']}")
+            return 0
         counts = Counter(d.bucket for d in res.decisions)
         mode = "SERIF-RUN" if module.module_id == "serif" else ("STAGE-EXACT" if args.apply else "DRY-RUN")
         _safe_print(f"[quria] {APP_BRANDING} -- {module.display_name} ({mode})")
@@ -716,6 +768,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         except NotImplementedError as err:
             _safe_print(f"[quria] {err}", file=sys.stderr)
             return 3
+        if isinstance(module, CaravanTextureModule):
+            _safe_print(f"[quria] Caravan preview: {res['gallery']}")
+            return 0
         mode = "Base64 self-contained" if res["embed_images"] else f"Relative links ({res['jp_ref_copied']} jp_ref)"
         total_sheets = sum(len(v) for v in res.get("sheets", {}).values())
         _safe_print(f"[quria] Built gallery ({mode}): {res['gallery']}")
@@ -732,6 +787,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         except NotImplementedError as err:
             _safe_print(f"[quria] {err}", file=sys.stderr)
             return 3
+        if isinstance(module, CaravanTextureModule):
+            _safe_print(f"[quria] Caravan validation passed: {summary.bucket_counts}")
+            return 0
         _safe_print("[quria] QA validation passed:")
         _safe_print(f"  - Unique active filenames : {summary.unique_active_filenames}")
         _safe_print(f"  - VA-parity pairs checked : {summary.va_parity_checked}")
@@ -744,8 +802,15 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.command == "promote":
         try:
+            selection = {}
+            if isinstance(module, CaravanTextureModule) and args.ids is not None:
+                ids = [value.strip() for value in args.ids.split(",")]
+                if not all(len(value) == 6 and value.isascii() and value.isdigit() for value in ids):
+                    raise ValueError("Expected comma-separated six-digit Caravan unit IDs")
+                selection["approved_ids"] = {int(value) for value in ids}
             res = module.promote(
                 config,
+                **selection,
                 apply_changes=args.apply,
                 fan_out=not args.no_fan_out,
                 move_files=args.move,
@@ -760,6 +825,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 3
         mode = "APPLY" if args.apply else "DRY-RUN"
         _safe_print(f"[quria] Promote ({mode}):")
+        if isinstance(module, CaravanTextureModule):
+            for _, target in res.promoted_caravan:
+                _safe_print(f"  {target}")
+            for path, reason in res.skipped:
+                _safe_print(f"  Skipped {path.name}: {reason}")
+            _safe_print(f"Caravan: {len(res.promoted_caravan)} | Skipped: {len(res.skipped)}")
+            return 0
         _safe_print(f"  - Global/ (add-only)   : {len(res.promoted_global)}")
         _safe_print(f"  - Re_Color/            : {len(res.promoted_recolor)}")
         _safe_print(f"  - Re_Fit/              : {len(res.promoted_refit)}")
