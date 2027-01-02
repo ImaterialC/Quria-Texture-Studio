@@ -23,7 +23,7 @@ This is the root entrypoint for coding agents and contributors working in `Imate
 - **Raw Cygames JP CDN `master.db` Compatibility:** Keep SQLite read-only (`mode=ro&immutable=1`) with defensive `PRAGMA table_info` probing. Never silently render unmapped Japanese script onto an English nameplate.
 - **Round 6A Visual & Naming Guarantees:** Preserve non-condensed Bold + 20 px `VA:` + wide white halo, empirical Crunchyroll GOLDEN/PINK gradients, macron VA standard (`Ō/ō/Ū/ū`), `M・A・O` protection, homonym-only `(GuP)` on `1393 Maho`, data-driven duo detection (`&`/`＆`), and `1185` Karin draft exclusion.
 - **Dependency Hygiene:** Core + CLI depend only on Python 3.10+ stdlib and `Pillow>=10.0.0`; `PySide6>=6.6.0` remains an optional `[gui]` extra.
-- **Report Routing:** Keep plans, walkthroughs, and audit reports under `docs/reports/` when writing repo-local documentation (do not commit `_work/` or local `config.json`).
+- **Report & Reference Routing:** Store plans, walkthroughs, references, and temp/audit docs in `https://github.com/ImaterialC/A` (`D:\A\Quria\`). **`main` only:** commit/push directly to `main`; no branches, PRs, extra clones, or worktrees for `A`. Do not commit `_work/` or local `config.json`. Delete temp files before finishing.
 
 ## 4. Standard Verification Commands
 
