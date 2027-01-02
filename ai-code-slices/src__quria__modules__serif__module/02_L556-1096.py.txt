@@ -1,0 +1,541 @@
+    def _resolve_inputs(
+        self,
+        config: QuriaConfig,
+        allow_network: bool = True,
+        *,
+        require_jp: bool = True,
+        require_db: bool = True,
+    ) -> dict[str, Optional[Path]]:
+        work_dir = config.work_path_for("serif")
+        active = config.active_en_path_for("serif")
+        external = config.global_serif_reference_path
+        serif_ref_raw = config.resolve_path(config.sources.serif_reference_root)
+        jp = config.jp_source_for("serif").resolved_local_path(config.base_dir)
+        for root in (active, external, serif_ref_raw, jp):
+            if root and (root == work_dir or root in work_dir.parents or work_dir in root.parents):
+                raise ProtectedPathError(f"Serif staging overlaps an input folder: {root}")
+        for ext_candidate in (external, serif_ref_raw):
+            if active and ext_candidate and (
+                active == ext_candidate or active in ext_candidate.parents or ext_candidate in active.parents
+            ):
+                raise ProtectedPathError("External Serif references must be separate from active EN.")
+        fetcher = AssetFetcher(cache_dir=work_dir / "cache")
+        base_dir = config.base_dir
+
+        db_spec = config.sources.master_db
+        has_db_cfg = bool((db_spec.local_path or "").strip() or (db_spec.cdn_url or "").strip())
+        db_res = fetcher.resolve_file(
+            db_spec, base_dir, "master.db", required=require_db, allow_network=allow_network
+        ) if (require_db or has_db_cfg) else None
+
+        jp_spec = config.jp_source_for("serif")
+        has_jp_cfg = bool((jp_spec.local_path or "").strip() or (jp_spec.cdn_url or "").strip())
+        jp_res = fetcher.resolve_directory(
+            jp_spec, base_dir, "jp_serif_textures", required=require_jp, allow_network=allow_network
+        ) if (require_jp or has_jp_cfg) else None
+
+        names_res = fetcher.resolve_file(
+            config.sources.name_dictionary, base_dir, "1_Names.txt", required=False, allow_network=allow_network
+        )
+        va_res = fetcher.resolve_file(
+            config.sources.va_dictionary, base_dir, "2_Voice Actress.txt", required=False, allow_network=allow_network
+        )
+        unit_fb_res = fetcher.resolve_file(
+            config.sources.unit_names_fallback, base_dir, "unit_names.txt", required=False, allow_network=allow_network
+        )
+        spec = config.sources.serif_dictionary
+        serif_dict = config.serif_dictionary_path
+        if spec.local_path.strip() or spec.cdn_url.strip():
+            result = fetcher.resolve_file(
+                spec, base_dir, "serif_dictionary.csv", required=False, allow_network=allow_network
+            )
+            serif_dict = result.path if result else None
+        if require_db:
+            assert db_res is not None
+        if require_jp:
+            assert jp_res is not None
+        name_dict_path = names_res.path if names_res else None
+        return {
+            "master_db": db_res.path if db_res else None,
+            "jp_dir": jp_res.path if jp_res else None,
+            "name_dict": name_dict_path,
+            "va_dict": va_res.path if va_res else None,
+            "unit_names": unit_fb_res.path if unit_fb_res else None,
+            "serif_dict": serif_dict,
+            "char_text_dir": resolve_character_text_dir(config, name_dict_path),
+        }
+
+    def run(
+        self,
+        config: QuriaConfig,
+        *,
+        apply_stage: bool = False,
+        recolor: bool = False,
+        render_drafts: Optional[bool] = None,
+        embed_images: Optional[bool] = None,
+        allow_network: bool = True,
+    ) -> RunResult:
+        del apply_stage, recolor  # Serif always stages eligible matches inside its isolated workspace.
+        en_dir = config.active_en_path_for("serif")
+        if en_dir is None or not en_dir.is_dir():
+            raise FileNotFoundError(
+                f"Active EN Serif directory not configured or moved/missing: {en_dir}. "
+                "Update outputs.active_en_dir in config.json."
+            )
+
+        out_cfg = config.outputs
+        ensure_safe_subdirs(
+            en_dir,
+            (
+                out_cfg.global_subdir,
+                out_cfg.manual_subdir,
+                out_cfg.recolor_subdir,
+                out_cfg.refit_subdir,
+                out_cfg.reimage_subdir,
+            ),
+        )
+        guard = ProtectedFolderGuard(
+            en_dir,
+            global_subdir=out_cfg.global_subdir,
+            manual_subdir=out_cfg.manual_subdir,
+            readonly_fallback_subdirs=("Crunchyroll",),
+        )
+        pre_snapshots = guard.capture_protected_snapshots()
+
+        resolved = self._resolve_inputs(config, allow_network=allow_network)
+        master_db = resolved["master_db"]
+        jp_dir = resolved["jp_dir"]
+        assert master_db is not None and jp_dir is not None
+
+        work_dir = config.work_path_for("serif")
+        reports_dir = work_dir / "reports"
+        missing_masters_root = reports_dir / "Missing_Masters"
+        draft_root = reports_dir / "Draft_Rendered"
+
+        effective_render_drafts = True if render_drafts is None else bool(render_drafts)
+        effective_embed = (
+            config.options.embed_gallery_images if embed_images is None else bool(embed_images)
+        )
+
+        resolved_font: Optional[Path] = None
+        if effective_render_drafts:
+            if not PIL_AVAILABLE:
+                raise RuntimeError("--render-drafts requires Pillow. Install with: pip install Pillow")
+            resolved_font = resolve_serif_font(config.serif_font_file_path)
+            if resolved_font is None:
+                raise FileNotFoundError(
+                    "Could not locate Georgia Bold, DejaVuSerif-Bold, LiberationSerif-Bold, or fallback Bold font. "
+                    "Specify a font explicitly via sources.font_path or --font."
+                )
+
+        exact_root = work_dir / "Staged_Exact_Match"
+        squeeze_root = reports_dir / "Squeezed_Review"
+        unwrap_root = reports_dir / "Unwrapped_Review"
+        for p in (missing_masters_root, draft_root, exact_root, squeeze_root, unwrap_root):
+            guard.assert_run_writable(p)
+            if p.resolve() != p:
+                raise ProtectedPathError(f"Unexpected stage location: {p}")
+            _clean_directory(p)
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        external = external_references(config.global_serif_reference_path)
+        audit = []
+
+        active_by_key, excluded_keys, preferred_folder_map = scan_en_serif_tree(
+            en_root=en_dir,
+            global_subdir=out_cfg.global_subdir,
+            manual_subdir=out_cfg.manual_subdir,
+            recolor_subdir=out_cfg.recolor_subdir,
+            refit_subdir=out_cfg.refit_subdir,
+            reimage_subdir=out_cfg.reimage_subdir,
+            excluded_release_dirs=config.options.excluded_release_dirs,
+            include_excluded=config.options.include_excluded_dirs,
+        )
+
+        name_resolver = NameResolver(
+            overrides_path=config.name_overrides_path,
+            names_dict_path=resolved["name_dict"],
+            unit_names_path=resolved["unit_names"],
+        )
+        identity_fn = make_identity_resolver(name_resolver)
+        db_records, _, schema_info = load_master_db(
+            db_path=master_db,
+            resolver=name_resolver,
+            known_collab_names=set(),
+            preferred_folder_map=preferred_folder_map,
+            identity_fn=identity_fn,
+        )
+        va_map = load_va_translation_map(resolved["va_dict"])
+
+        serif_resolver = SerifTextResolver(
+            overrides_path=config.serif_overrides_path,
+            dictionary_path=resolved["serif_dict"],
+            character_text_dir=resolved["char_text_dir"],
+        )
+
+        jp_files: list[tuple[int, str, Path]] = []
+        for path in discover_jp_textures(jp_dir, CHARA_SERIF_RE):
+            parsed = parse_serif_filename(path.name)
+            if parsed is not None:
+                uid, var_int = parsed
+                jp_files.append((uid, format_variant_key(var_int), path))
+        jp_files.sort(key=lambda item: (item[0], 0 if item[1] == "base" else 1, item[1]))
+
+        is_reference_audit = config.reference_audit_for("serif")
+        decisions: list[TriageDecision] = []
+
+        for unit_id, var_key, jp_path in jp_files:
+            tex_id = unit_id // 100
+            var_label = variant_display_label(var_key)
+            ident = (unit_id, var_key)
+            in_excl = ident in excluded_keys
+
+            try:
+                jp_w, jp_h = read_png_dimensions(jp_path)
+            except Exception as err:
+                decisions.append(
+                    TriageDecision(
+                        texture_id=tex_id,
+                        unit_id=unit_id,
+                        variant=var_key,
+                        variant_label=var_label,
+                        filename=jp_path.name,
+                        jp_path=jp_path,
+                        jp_dimensions="0x0",
+                        jp_palette=STYLE_UNKNOWN,
+                        jp_sha256=sha256_file(jp_path),
+                        unit_name="",
+                        unit_name_jp="",
+                        base_character="",
+                        folder_name="Unknown",
+                        rarity=None,
+                        target_style=STYLE_PINK,
+                        mapping_status="INVALID_PNG",
+                        profile_status="NOT_CHECKED",
+                        bucket=BUCKET_SPECIAL_STYLE,
+                        reason=f"Unreadable JP Serif PNG: {err}",
+                        in_excluded_dir=in_excl,
+                    )
+                )
+                continue
+
+            jp_dims = f"{jp_w}x{jp_h}"
+            jp_sha = sha256_file(jp_path)
+            target = (jp_w, jp_h)
+            active_assets = active_by_key.get(ident, [])
+            candidates = [(a.provenance, a.path) for a in active_assets]
+            candidates.extend(("External", path) for path in external.get(ident, []))
+            paths = {}
+            fits = {}
+            for kind, path in candidates:
+                paths.setdefault(kind, path)
+                image = read_rgba(path)
+                fit = measure(image, target)
+                fits[path] = fit
+                transform = review_transform_details(image, target) if fit.action not in {"EXACT", "PAD", "REFRAME"} else None
+                canvas = ("EXACT" if image.size == target else
+                          "SMALLER" if image.width <= jp_w and image.height <= jp_h else "LARGER")
+                audit.append({
+                    "filename": jp_path.name, "source": kind, "path": path, "jp_dimensions": jp_dims,
+                    "en_dimensions": f"{image.width}x{image.height}", "canvas": canvas, "ink_bbox": fit.box,
+                    "dimension_action": fit.action, "suspected_two_line": fit.two_line,
+                    "scale_x": transform.scale_x if transform and transform.image is not None else fit.scale,
+                    "resize_scale": transform.resize_scale if transform and transform.image is not None else 1.0,
+                    "height_ratio": transform.height_ratio if transform and transform.image is not None else 1.0,
+                    "limit_exceeded": transform.limit_exceeded if transform and transform.image is not None else False,
+                    "visible_ink_bbox": str(visible_box(image)),
+                })
+            active_asset = next((a for a in active_assets if a.provenance in ORGANIZED), None)
+            active = active_asset.path if active_asset else None
+            active_label = _serif_source_label(active_asset.provenance) if active_asset else ""
+            active_dims = f"{active_asset.width}x{active_asset.height}" if active_asset else ""
+            ref_kind = next((k for k in ("External", "Crunchyroll", "Global") if k in paths), "")
+            ref = paths.get(ref_kind) if ref_kind else None
+            ref_label = _serif_source_label(ref_kind) if ref_kind else ""
+            ref_dims = f"{fits[ref].size[0]}x{fits[ref].size[1]}" if ref is not None else ""
+            origin = ("EXTERNAL_GLOBAL" if ref_kind == "External" else "REPO_GLOBAL_FALLBACK") if ref else ""
+            record = db_records.get(tex_id)
+
+            human_source = paths.get("Manual") or paths.get("Root")
+            if active and not is_reference_audit:
+                source = active
+                source_kind = active_asset.provenance if active_asset else ""
+            elif ref is not None:
+                source = ref
+                source_kind = ref_kind
+            else:
+                source = human_source
+                source_kind = "Manual" if "Manual" in paths else ("Root" if "Root" in paths else "")
+            if record is None and source is None:
+                decisions.append(
+                    TriageDecision(
+                        texture_id=tex_id,
+                        unit_id=unit_id,
+                        variant=var_key,
+                        variant_label=var_label,
+                        filename=jp_path.name,
+                        jp_path=jp_path,
+                        jp_dimensions=jp_dims,
+                        jp_palette=STYLE_PINK,
+                        jp_sha256=jp_sha,
+                        unit_name="",
+                        unit_name_jp="",
+                        base_character="",
+                        folder_name="Unknown",
+                        rarity=None,
+                        target_style=STYLE_PINK,
+                        mapping_status="NO_METADATA",
+                        profile_status="NOT_CHECKED",
+                        bucket=BUCKET_SPECIAL_STYLE,
+                        reason=f"Unit ID {unit_id} (texture {tex_id}) not found in master.db unit_data.",
+                        in_excluded_dir=in_excl,
+                    )
+                )
+                continue
+
+            voice_jp = record.voice_jp if record else ""
+            voice_en = translate_va_name(voice_jp, va_map)
+            folder_name = (record.folder_name if record and record.folder_name and record.folder_name != "Unmapped"
+                           else f"unit_{unit_id}")
+
+            # Resolve serif text metadata (also useful to display on EXISTING rows when known)
+            text_res = serif_resolver.resolve(unit_id, var_key)
+
+            dec = TriageDecision(
+                texture_id=tex_id, unit_id=unit_id, variant=var_key, variant_label=var_label,
+                filename=jp_path.name, jp_path=jp_path, jp_dimensions=jp_dims, jp_palette=STYLE_PINK,
+                jp_sha256=jp_sha, unit_name=record.unit_name if record else "",
+                unit_name_jp=record.unit_name_jp if record else "",
+                base_character=record.base_character if record else "", folder_name=folder_name,
+                rarity=record.rarity if record else None,
+                target_style=STYLE_PINK, profile_status=record.profile_status if record else "NO_METADATA", voice_jp=voice_jp,
+                voice_en=voice_en, in_excluded_dir=in_excl, name_source=record.name_source if record else "",
+                source_text_jp=text_res.jp_text, target_text_en=text_res.en_text,
+                text_source=text_res.source if text_res.resolved else "",
+                active_en_path=active, active_en_label=active_label, active_en_dimensions=active_dims,
+                reference_path=ref, reference_origin=origin, reference_label=ref_label, reference_dimensions=ref_dims,
+                mapping_status="MAPPED" if text_res.resolved else "UNMAPPED_TEXT",
+                bucket=BUCKET_MISSING_MASTER if text_res.resolved else BUCKET_UNMAPPED_TEXT,
+                reason=text_res.reason,
+            )
+            decisions.append(dec)
+            dec.problem = "MISSING_EN_ASSET"
+            dec.proposal = "Supply verified EN Serif text and rerun to create a Re_Image draft."
+            if source:
+                fit = fits[source]
+                kind = source_kind or next(k for k, path in candidates if path == source)
+                is_official_source = kind in {"External", "Crunchyroll", "Global"}
+                dec.en_source_label = _serif_source_label(kind)
+                dec.source_sha256 = sha256_file(source)
+                dec.visible_ink_bbox = str(visible_box(read_rgba(source)))
+                dec.source_en_path = source
+                dec.en_dimensions = f"{fit.size[0]}x{fit.size[1]}"
+                dec.ink_bbox = str(fit.box)
+                dec.dimension_action = fit.action
+                dec.suspected_two_line = fit.two_line
+                dec.mapping_status = "MAPPED" if text_res.resolved else "IMAGE_ONLY"
+                dec.reason = f"{fit.action} from {source.parent.name}/{source.name}."
+                dec.problem = {
+                    "EXACT": "EXACT_MATCH", "PAD": "LOSSLESS_PAD", "REFRAME": "LOSSLESS_PAD",
+                    "SQUEEZE": "WIDTH_SQUEEZE", "DIMENSION_MISMATCH": "DIMENSION_MISMATCH",
+                }.get(fit.action, fit.action)
+                override = text_res.source == "serif_override" and text_res.resolved
+                if override:
+                    if fit.action == "DIMENSION_MISMATCH":
+                        dec.mapping_status = fit.action
+                    dec.bucket = BUCKET_SPECIAL_STYLE
+                    dec.proposal = "Review the explicit correction as a Re_Image draft."
+                elif not is_official_source:
+                    # Human-authored (Manual/, Root) or already-derived (Re_Fit/, Re_Image/, Re_Color/)
+                    # assets must NEVER enter Staged_Exact_Match/ (-> Global/) or Re_Fit/.
+                    if kind == "Root":
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.mapping_status = (
+                            "ROOT_MANUAL"
+                            if (fit.size == target and not fit.two_line)
+                            else (fit.action if not fit.two_line or fit.action == "DIMENSION_MISMATCH" else "TWO_LINE")
+                        )
+                        dec.problem = "UNORGANIZED_ROOT_MANUAL"
+                        dec.proposal = "Move loose fan-made PNG into Manual/ (never Global/ or Re_Fit/)."
+                        dec.reason = f"Loose root PNG ({source.name}) cannot enter Global/ or Re_Fit/; move to Manual/."
+                        continue
+                    if kind == "Manual":
+                        if fit.size == target and not fit.two_line:
+                            dec.bucket = BUCKET_EXISTING
+                            dec.problem = "EXISTING_MANUAL"
+                            dec.proposal = "Preserved in Manual/ (strictly read-only)."
+                            dec.reason = f"Existing human-authored asset in Manual/ ({source.name})."
+                            continue
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.mapping_status = fit.action if not fit.two_line or fit.action == "DIMENSION_MISMATCH" else "TWO_LINE"
+                        dec.problem = "TWO_LINE_NEEDS_RERENDER" if fit.two_line else "MANUAL_DIMENSION_MISMATCH"
+                        dec.proposal = "Manual/ asset is strictly read-only; inspect or supply serif_overrides.json for a Re_Image draft."
+                        if fit.two_line:
+                            dec.reason += " Suspected two-line Manual asset held for review."
+                    elif fit.action == "EXACT" and not fit.two_line and source == active and not is_reference_audit:
+                        dec.bucket = BUCKET_EXISTING
+                        continue
+                    else:
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.mapping_status = fit.action if not fit.two_line or fit.action == "DIMENSION_MISMATCH" else "TWO_LINE"
+                        dec.problem = "TWO_LINE_NEEDS_RERENDER" if fit.two_line else dec.problem
+                        dec.proposal = "Installed derived asset does not match JP dimensions; inspect or re-render via serif_overrides.json."
+                else:
+                    reviewed = review_transform_details(read_rgba(source), target)
+                    if not fit.two_line and fit.action in {"EXACT", "PAD", "REFRAME"}:
+                        reviewed = None  # Lossless Global candidates always take priority over cleanup.
+                    if reviewed is not None and reviewed.image is not None:
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.dimension_action = reviewed.action
+                        dec.problem = "OVER_LIMIT_PROPOSAL" if reviewed.limit_exceeded else reviewed.action
+                        dec.scale_x = reviewed.scale_x
+                        dec.resize_scale = reviewed.resize_scale
+                        dec.height_ratio = reviewed.height_ratio
+                        dec.limit_exceeded = reviewed.limit_exceeded
+                        dec.proposal = (
+                            "Visual proposal is below the automatic fit floor; inspect manually. Bulk promotion is held."
+                            if reviewed.limit_exceeded else
+                            "Review transformed artwork for Re_Fit promotion."
+                        )
+                        dec.reason = {
+                            "TWO_LINE_UNWRAPPED": "Separated two-line artwork staged as a single line for Re_Fit review.",
+                            "WIDTH_SQUEEZE": "Width-only squash staged for Re_Fit review.",
+                            "EDGE_CLEANED": "Isolated edge residue cleaned and staged for Re_Fit review.",
+                            "ENLARGED": "EN ink enlarged proportionally to the full JP canvas height for Re_Fit review.",
+                            "RESIZED": "EN ink resized proportionally to the full JP canvas height for Re_Fit review.",
+                            "OVER_LIMIT_PROPOSAL": "Fit exceeds the 10% width / 50% height floor; visual proposal retained for manual Re_Fit review.",
+                        }.get(reviewed.action, "Transformed EN artwork staged for Re_Fit review.")
+                        dest_root = unwrap_root if reviewed.action == "TWO_LINE_UNWRAPPED" else squeeze_root
+                        dest = dest_root / folder_name / jp_path.name
+                        guard.assert_run_writable(dest)
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        reviewed.image.save(dest)
+                        dec.output_path = dest
+                        continue
+                    elif fit.two_line or fit.action in {"EMPTY", "DIMENSION_MISMATCH"}:
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.mapping_status = fit.action if not fit.two_line or fit.action == "DIMENSION_MISMATCH" else "TWO_LINE"
+                        dec.problem = "TWO_LINE_NEEDS_RERENDER" if fit.two_line else dec.problem
+                        dec.proposal = "Supply verified EN text to render a single-line Re_Image draft."
+                        if fit.two_line:
+                            dec.reason += " Suspected two-line original held for review."
+                    elif not record:
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.mapping_status = "NO_METADATA"
+                        dec.reason += " Unit missing from master.db."
+                        continue
+                    elif fit.action == "EXACT" and source == active and not is_reference_audit:
+                        dec.bucket = BUCKET_EXISTING
+                        continue
+                    elif fit.action in {"PAD", "REFRAME"} and not config.options.pad_canvas:
+                        dec.bucket = BUCKET_SPECIAL_STYLE
+                        dec.reason += " Canvas padding disabled."
+                        continue
+                    else:
+                        dec.bucket = BUCKET_EXACT_MATCH
+                        dest = exact_root / folder_name / jp_path.name
+                        guard.assert_run_writable(dest)
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        if fit.action == "EXACT":
+                            shutil.copyfile(source, dest)
+                        else:
+                            centered(read_rgba(source), fit, target).save(dest)
+                            dec.padded = True
+                            dec.padding_offset = str(fit.offset(target))
+                        dec.scale_x = 1.0
+                        dec.resize_scale = 1.0
+                        dec.height_ratio = 1.0
+                        dec.output_path = dest
+                        continue
+            else:
+                missing_dest = missing_masters_root / folder_name / jp_path.name
+                guard.assert_run_writable(missing_dest)
+                missing_dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(jp_path, missing_dest)
+                dec.missing_master_path = missing_dest
+
+            if not record:
+                continue
+            if source and text_res.source not in {"serif_override", "serif_dictionary"}:
+                continue
+            if text_res.resolved and resolved_font:
+                draft_path = draft_root / folder_name / jp_path.name
+                guard.assert_run_writable(draft_path)
+                try:
+                    meta = render_serif_png(text_res.en_text, jp_w, jp_h, resolved_font, draft_path)
+                except SerifFitError as err:
+                    dec.reason += f" {err}"
+                    dec.bucket = BUCKET_SPECIAL_STYLE
+                    dec.mapping_status = "EMPTY_DRAFT"
+                    dec.problem = "EMPTY_DRAFT"
+                    dec.proposal = "No visible glyphs were rendered; verify the selected font and source text."
+                    continue
+                dec.target_text_en = meta["lines"][0]
+                dec.scale_x = meta["scale_x"]
+                dec.resize_scale = meta["resize_scale"]
+                dec.height_ratio = meta["height_ratio"]
+                dec.limit_exceeded = meta["limit_exceeded"]
+                dec.dimension_action = meta["action"]
+                dec.font_size = meta["font_size"]
+                dec.font_path = str(resolved_font)
+                dec.fallback_fonts = ", ".join(meta.get("fallback_fonts") or [])
+                dec.missing_glyphs = "".join(meta.get("missing_glyphs") or [])
+                dec.output_path = draft_path
+                dec.draft_rendered = True
+                dec.problem = "OVER_LIMIT_PROPOSAL" if meta["limit_exceeded"] else dec.problem
+                dec.proposal = (
+                    "Visual proposal is below the automatic fit floor; inspect manually. Bulk promotion is held."
+                    if meta["limit_exceeded"] else
+                    "Review the verified single-line draft for Re_Image promotion."
+                )
+                dec.reason += f" Single-line draft from {text_res.source}."
+
+        with (reports_dir / "dimension_audit.csv").open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=(
+                "filename", "source", "path", "jp_dimensions", "en_dimensions", "canvas", "ink_bbox",
+                "dimension_action", "suspected_two_line", "scale_x", "resize_scale",
+                "height_ratio", "limit_exceeded", "visible_ink_bbox",
+            ))
+            writer.writeheader()
+            writer.writerows(audit)
+
+        # Post-run protected folder verification (Global/, Manual/, legacy Crunchyroll/)
+        violations = guard.verify_snapshots_unchanged(pre_snapshots, allow_global_additions=False)
+        if violations:
+            raise ProtectedPathError("Protected folders were modified during Serif run(): " + "; ".join(violations))
+
+        actions = Counter(row["dimension_action"] for row in audit)
+        audit_summary = (
+            f"{len(audit)} pairs, {len({row['filename'] for row in audit})} matched variants. "
+            + ", ".join(f"{action}={actions[action]}" for action in (
+                "EXACT", "PAD", "REFRAME", "SQUEEZE", "DIMENSION_MISMATCH", "EMPTY"
+            ))
+            + f". Suspected two-line={sum(row['suspected_two_line'] for row in audit)}."
+        )
+        reports = _write_serif_reports(
+            audit_summary=audit_summary,
+            decisions=decisions,
+            work_dir=work_dir,
+            schema_info=schema_info,
+            embed_images=effective_embed,
+            serif_font_used=resolved_font,
+            reference_audit=is_reference_audit,
+        )
+        unmapped_count = sum(1 for d in decisions if d.bucket == BUCKET_UNMAPPED_TEXT)
+        cal_summary = (
+            f"Serif scanned={len(decisions)}, unmapped_text={unmapped_count}, "
+            f"drafts={sum(1 for d in decisions if d.draft_rendered)}. {audit_summary}"
+        )
+        if not jp_files:
+            cal_summary = (
+                f"WARNING: 0 files matching {self.filename_pattern} found under {jp_dir} (checked recursively)."
+            )
+
+        return RunResult(
+            module_id=self.module_id,
+            decisions=decisions,
+            reports=reports,
+            schema_kind=schema_info.schema_kind,
+            unmapped_count=unmapped_count,
+            calibration_summary=cal_summary,
+        )
+

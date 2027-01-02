@@ -1,0 +1,394 @@
+"""Read-only Crunchyroll/Global vs freshly rendered Quria Serif QC.
+
+All generated assets, contact sheets, and review choices live under
+`_work/quria_serif/reports/QC/`. Active provenance folders (`Global/`,
+`Crunchyroll/`, `Manual/`, `Re_Color/`, `Re_Image/`) remain strictly untouched.
+"""
+
+from __future__ import annotations
+
+import csv
+import html
+import json
+import re
+import shutil
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Optional, Sequence
+
+from quria import APP_BRANDING, __version__
+from quria.core.config import QuriaConfig, discover_jp_textures, read_packaged_default
+from quria.core.database import detect_known_collab_names, load_master_db
+from quria.core.gallery import _load_ui_font, _make_checkerboard, _rel_url, encode_png_data_uri
+from quria.core.guards import ProtectedFolderGuard, ProtectedPathError, sha256_file
+from quria.core.name_resolver import NameResolver, contains_japanese_script
+from quria.core.recolor import PIL_AVAILABLE, read_png_dimensions
+from quria.core import typography
+from quria.modules.name.identity import make_identity_resolver
+from quria.modules.name.qc import measure_qc_pair
+from quria.modules.serif import layout as serif_layout
+from quria.modules.serif.assets import (
+    CHARA_SERIF_RE,
+    ORGANIZED,
+    external_references,
+    format_variant_key,
+    parse_serif_filename,
+    scan_en_serif_tree,
+    serif_override_key,
+    variant_display_label,
+)
+from quria.modules.serif.dimensions import read_rgba, suspected_two_line
+from quria.modules.serif.layout import SerifFitError, render_serif_png, resolve_serif_font
+from quria.modules.serif.text_resolver import SerifTextResolver, normalize_multiline_text
+
+if PIL_AVAILABLE:
+    from PIL import Image, ImageDraw
+
+
+ENTRY_PAIRED = "PAIRED_OFFICIAL"
+ENTRY_SYNTHETIC = "SYNTHETIC_PROBE"
+ENTRY_UNPAIRED = "UNPAIRED_OFFICIAL"
+CHOICES = ("KEEP", "PROPOSE_QURIA")
+
+SERIF_QC_FIELDS = (
+    "qc_key",
+    "entry_kind",
+    "unit_id",
+    "variant",
+    "variant_label",
+    "filename",
+    "character",
+    "target_style",
+    "dimensions",
+    "reference_dimensions",
+    "text_source",
+    "en_text",
+    "jp_text",
+    "jp_path",
+    "jp_snapshot",
+    "reference_path",
+    "reference_origin",
+    "reference_snapshot",
+    "active_en_path",
+    "candidate_path",
+    "status",
+    "selection",
+    "run_id",
+    "reference_sha256",
+    "candidate_sha256",
+    "font_path",
+    "font_size",
+    "scale_x",
+    "height_ratio",
+    "ink_fill_pct",
+    "ref_ink_fill_pct",
+    "jp_ink_fill_pct",
+    "fallback_fonts",
+    "fallback_glyphs",
+    "missing_glyphs",
+    "alpha_iou_pct",
+    "pixel_mae_pct",
+    "reference_bounds",
+    "candidate_bounds",
+    "metrics_note",
+)
+
+
+@dataclass(frozen=True)
+class _SampleSpec:
+    qc_key: str
+    ident: Optional[tuple[int, str]]
+    character: str
+    width: int
+    height: int
+    en_text: str
+    jp_text: str
+    source_label: str
+
+
+def _serif_qc_root(config: QuriaConfig) -> Path:
+    """Resolve isolated Serif QC root and verify zero overlap with active/source folders."""
+    work_dir = config.work_path_for("serif").resolve()
+    active = config.active_en_path_for("serif")
+    external = config.global_serif_reference_path
+    jp = config.jp_source_for("serif").resolved_local_path(config.base_dir)
+
+    def _overlaps(left: Optional[Path], right: Optional[Path]) -> bool:
+        if left is None or right is None:
+            return False
+        lr, rr = left.resolve(), right.resolve()
+        return lr == rr or lr in rr.parents or rr in lr.parents
+
+    for root in (active, external, jp):
+        if _overlaps(root, work_dir):
+            raise ProtectedPathError(f"Serif QC work directory overlaps protected/input path: {root}")
+    if _overlaps(active, external):
+        raise ProtectedPathError("External Serif references must be separate from active EN.")
+
+    qc_root = (work_dir / "reports" / "QC").resolve()
+    if active is not None:
+        for folder in (
+            config.outputs.global_subdir,
+            "Crunchyroll",
+            config.outputs.manual_subdir,
+            config.outputs.recolor_subdir,
+            config.outputs.reimage_subdir,
+        ):
+            protected = (active / folder).resolve()
+            if qc_root == protected or protected in qc_root.parents:
+                raise ProtectedPathError(f"Serif QC output must not be inside protected folder: {protected}")
+    return qc_root
+
+
+def _read_serif_choices(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    with path.open("r", newline="", encoding="utf-8-sig") as stream:
+        out: dict[str, str] = {}
+        for row in csv.DictReader(stream):
+            key = (row.get("qc_key") or row.get("texture_id") or "").strip()
+            sel = (row.get("selection") or "").strip()
+            if key and sel in CHOICES:
+                out[key] = sel
+        return out
+
+
+def _image_source(path: Path, html_path: Path, embed_images: bool) -> str:
+    if embed_images:
+        return encode_png_data_uri(path)
+    return _rel_url(path, html_path.parent)
+
+
+def _measure_ink_fill_pct(path: Optional[Path]) -> str:
+    """Measure opaque (>=128 alpha) pixel density inside the visible (>8 alpha) ink bounding box."""
+    if path is None or not path.is_file() or not PIL_AVAILABLE:
+        return ""
+    with Image.open(path) as im:
+        alpha = im.convert("RGBA").getchannel("A")
+        vis = alpha.point(lambda a: 255 if a > 8 else 0).getbbox()
+        if not vis:
+            return "0.0"
+        crop = alpha.crop(vis)
+        area = max(1, crop.width * crop.height)
+        solid = sum(1 for val in crop.tobytes() if val >= 128)
+        return f"{100.0 * solid / area:.1f}"
+
+
+def _parse_qc_token(raw: str) -> tuple[Optional[int], Optional[str], str]:
+    """Parse `--ids` token into (unit_id, variant_or_none, raw_lower)."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None, None, ""
+    if cleaned.lower().startswith("chara_serif_"):
+        fname = cleaned if cleaned.lower().endswith(".png") else f"{cleaned}.png"
+        parsed = parse_serif_filename(fname)
+        if parsed is not None:
+            return parsed[0], format_variant_key(parsed[1]), cleaned.casefold()
+    m_full = re.fullmatch(r"(\d+)_(base|\d{1,2})", cleaned, re.IGNORECASE)
+    if m_full:
+        uid = int(m_full.group(1))
+        raw_var = m_full.group(2)
+        var = "base" if raw_var.lower() == "base" else format_variant_key(int(raw_var))
+        return uid, var, cleaned.casefold()
+    if cleaned.isdigit():
+        return int(cleaned), None, cleaned.casefold()
+    return None, None, cleaned.casefold()
+
+
+def parse_serif_qc_filters(raw_ids: str | Iterable[str] | None) -> list[str]:
+    if raw_ids is None:
+        return []
+    if isinstance(raw_ids, str):
+        tokens = [t.strip() for t in re.split(r"[\s,;]+", raw_ids.strip()) if t.strip()]
+    else:
+        tokens = []
+        for item in raw_ids:
+            tokens.extend(t.strip() for t in re.split(r"[\s,;]+", str(item).strip()) if t.strip())
+    return tokens
+
+
+def _matches_qc_filter(
+    tokens: list[str],
+    *,
+    qc_key: str,
+    ident: Optional[tuple[int, str]],
+    filename: str,
+) -> bool:
+    if not tokens:
+        return True
+    key_cf = qc_key.casefold()
+    fname_cf = filename.casefold()
+    for tok in tokens:
+        uid, var, tok_cf = _parse_qc_token(tok)
+        if tok_cf == key_cf or (fname_cf and tok_cf == fname_cf):
+            return True
+        if ident is not None and uid is not None and ident[0] == uid:
+            if var is None or ident[1] == var:
+                return True
+    return False
+
+
+def _load_qc_samples_from_payload(
+    payload: Any,
+    *,
+    source_label: str,
+) -> tuple[dict[tuple[int, str], _SampleSpec], list[_SampleSpec]]:
+    real_map: dict[tuple[int, str], _SampleSpec] = {}
+    probes: list[_SampleSpec] = []
+
+    def _ingest_item(item: dict[str, Any], default_key: str = "") -> None:
+        en_text = normalize_multiline_text(str(item.get("en_text") or item.get("en") or ""))
+        jp_text = normalize_multiline_text(str(item.get("jp_text") or item.get("jp") or ""))
+        if not en_text or contains_japanese_script(en_text):
+            return
+        raw_id = str(item.get("sample_id") or item.get("qc_key") or item.get("filename") or default_key).strip()
+        uid_val = item.get("unit_id")
+        var_val = item.get("variant")
+        ident: Optional[tuple[int, str]] = None
+        if raw_id.lower().startswith("chara_serif_"):
+            fname = raw_id if raw_id.lower().endswith(".png") else f"{raw_id}.png"
+            parsed = parse_serif_filename(fname)
+            if parsed is not None:
+                ident = (parsed[0], format_variant_key(parsed[1]))
+        elif uid_val is not None and str(uid_val).strip().isdigit():
+            raw_v = str(var_val or "base").strip()
+            var_norm = "base" if raw_v.lower() == "base" else format_variant_key(int(raw_v))
+            ident = (int(str(uid_val).strip()), var_norm)
+        else:
+            parsed_uid, parsed_var, _ = _parse_qc_token(raw_id)
+            if parsed_uid is not None:
+                ident = (parsed_uid, parsed_var or "base")
+
+        width = int(item.get("width") or 512)
+        height = int(item.get("height") or 64)
+        char_label = str(item.get("character") or item.get("character_en") or "").strip()
+        if ident is not None:
+            key = serif_override_key(*ident)
+            real_map[ident] = _SampleSpec(
+                qc_key=key,
+                ident=ident,
+                character=char_label,
+                width=width,
+                height=height,
+                en_text=en_text,
+                jp_text=jp_text,
+                source_label=source_label,
+            )
+        elif raw_id:
+            probes.append(
+                _SampleSpec(
+                    qc_key=raw_id,
+                    ident=None,
+                    character=char_label or raw_id,
+                    width=width,
+                    height=height,
+                    en_text=en_text,
+                    jp_text=jp_text,
+                    source_label=source_label,
+                )
+            )
+
+    if isinstance(payload, dict):
+        for item in payload.get("synthetic_probes") or []:
+            if isinstance(item, dict):
+                _ingest_item(item)
+        real_raw = payload.get("real_references") or payload.get("entries")
+        if isinstance(real_raw, dict):
+            for k, v in real_raw.items():
+                if isinstance(v, str):
+                    _ingest_item({"qc_key": str(k), "en_text": v}, default_key=str(k))
+                elif isinstance(v, dict):
+                    merged = dict(v)
+                    merged.setdefault("qc_key", str(k))
+                    _ingest_item(merged, default_key=str(k))
+        elif isinstance(real_raw, list):
+            for item in real_raw:
+                if isinstance(item, dict):
+                    _ingest_item(item)
+    elif isinstance(payload, list):
+        for item in payload:
+            if isinstance(item, dict):
+                _ingest_item(item)
+    return real_map, probes
+
+
+def _load_qc_samples_file(path: Path, *, source_label: str) -> tuple[dict[tuple[int, str], _SampleSpec], list[_SampleSpec]]:
+    if path.suffix.lower() == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        return _load_qc_samples_from_payload(payload, source_label=source_label)
+
+    delimiter = "\t" if path.suffix.lower() == ".tsv" else ","
+    real_map: dict[tuple[int, str], _SampleSpec] = {}
+    probes: list[_SampleSpec] = []
+    with path.open("r", encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream, delimiter=delimiter):
+            if not row:
+                continue
+            norm = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+            dims_raw = norm.get("dimensions") or norm.get("en_dimensions") or ""
+            w, h = 512, 64
+            if "x" in dims_raw.lower():
+                parts = dims_raw.lower().split("x", 1)
+                if parts[0].isdigit() and parts[1].isdigit():
+                    w, h = int(parts[0]), int(parts[1])
+            item = {
+                "sample_id": norm.get("sample_id") or norm.get("qc_key") or norm.get("filename") or "",
+                "filename": norm.get("filename") or "",
+                "unit_id": norm.get("unit_id") or "",
+                "variant": norm.get("variant") or "base",
+                "character": norm.get("character") or norm.get("character_en") or "",
+                "en_text": norm.get("en_text") or norm.get("target_text_en") or norm.get("en") or "",
+                "jp_text": norm.get("jp_text") or norm.get("source_text_jp") or norm.get("jp") or "",
+                "width": int(norm["width"]) if (norm.get("width") or "").isdigit() else w,
+                "height": int(norm["height"]) if (norm.get("height") or "").isdigit() else h,
+            }
+            r_map, p_list = _load_qc_samples_from_payload([item], source_label=source_label)
+            real_map.update(r_map)
+            probes.extend(p_list)
+    return real_map, probes
+
+
+def _collect_official_serif_references(
+    config: QuriaConfig,
+) -> tuple[dict[tuple[int, str], tuple[Path, str, tuple[int, int]]], dict[tuple[int, str], Path], dict[str, str]]:
+    """Collect read-only official Serif references in priority: External > Crunchyroll/ > Global/."""
+    refs: dict[tuple[int, str], tuple[Path, str, tuple[int, int]]] = {}
+    active_paths: dict[tuple[int, str], Path] = {}
+    preferred_folders: dict[str, str] = {}
+
+    en_dir = config.active_en_path_for("serif")
+    if en_dir is not None and en_dir.is_dir():
+        active_by_key, _, preferred_folders = scan_en_serif_tree(
+            en_root=en_dir,
+            global_subdir=config.outputs.global_subdir,
+            manual_subdir=config.outputs.manual_subdir,
+            recolor_subdir=config.outputs.recolor_subdir,
+            refit_subdir=config.outputs.refit_subdir,
+            reimage_subdir=config.outputs.reimage_subdir,
+            excluded_release_dirs=config.options.excluded_release_dirs,
+            include_excluded=config.options.include_excluded_dirs,
+        )
+        for ident, assets in active_by_key.items():
+            org = next((a for a in assets if a.provenance in ORGANIZED), None)
+            if org is not None:
+                active_paths[ident] = org.path
+            crunchy = [a for a in assets if a.provenance == "Crunchyroll"]
+            if crunchy:
+                refs[ident] = (crunchy[0].path, "REPO_CRUNCHYROLL_FALLBACK", (crunchy[0].width, crunchy[0].height))
+            else:
+                glob = [a for a in assets if a.provenance == "Global"]
+                if glob:
+                    refs[ident] = (glob[0].path, "REPO_GLOBAL_FALLBACK", (glob[0].width, glob[0].height))
+
+    ext_root = config.global_serif_reference_path
+    if ext_root is not None and ext_root.is_dir():
+        for ident, paths in external_references(ext_root).items():
+            if paths:
+                w, h = read_png_dimensions(paths[0])
+                refs[ident] = (paths[0], "EXTERNAL_GLOBAL", (w, h))
+
+    return refs, active_paths, preferred_folders
+
+

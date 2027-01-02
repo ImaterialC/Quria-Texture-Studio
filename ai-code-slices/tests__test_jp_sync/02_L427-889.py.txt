@@ -1,0 +1,463 @@
+class TestJpSyncRepair(JpSyncFixture):
+    def test_corrupt_png_is_untouched_without_repair_flag(self) -> None:
+        self.respond_ok()
+        target = self.write_png("unit_chara_serif_100101_01.unity3d", b"\x89PNG\r\n\x1a\n" + b"bad" * 50)
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.repaired, [])
+        self.assertEqual(target.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertIn(b"bad", target.read_bytes())
+
+    def test_corrupt_png_is_replaced_with_repair_flag(self) -> None:
+        self.respond_ok()
+        target = self.write_png("unit_chara_serif_100101_01.unity3d", b"\x89PNG\r\n\x1a\n" + b"bad" * 50)
+        result = sync_jp(self.config(), [target])
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.repaired, ["unit_chara_serif_100101_01.unity3d"])
+        self.assertNotIn(b"bad", target.read_bytes())
+
+    def test_healthy_png_repair_is_noop(self) -> None:
+        self.respond_ok()
+        target = self.write_png("unit_chara_name_1001.unity3d")
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        result = sync_jp(self.config(), [target])
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.repaired, [])
+        self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), digest)
+
+    def test_repair_rejects_paths_outside_canonical_inventory(self) -> None:
+        self.respond_ok()
+        outside = self.root / "elsewhere.png"
+        outside.write_bytes(TINY_PNG)
+        for bad in (outside, self.kroot / "master.db", self.jp / "a" / "unit" / "serif" / "nope.png"):
+            with self.subTest(path=str(bad)):
+                result = sync_jp(self.config(), [bad])
+                self.assertEqual(result.status, "error")
+                self.assertTrue(any("repair target" in w for w in result.warnings))
+
+    def test_repair_aborts_when_destination_changes_during_extraction(self) -> None:
+        self.respond_ok()
+        target = self.write_png("unit_chara_serif_100101_01.unity3d", b"corrupt")
+        self.write_json("sync_spec.json", {
+            "auto_rows": True,
+            "tamper": {"path": str(target.resolve()), "action": "append"},
+        })
+        result = sync_jp(self.config(), [target])
+        self.assertEqual(result.status, "partial")
+        self.assertIn("unit_chara_serif_100101_01.unity3d", result.failed)
+        self.assertTrue(any("changed during extraction" in v for v in result.failed.values()))
+
+    def test_repair_records_failure_when_destination_disappears(self) -> None:
+        self.respond_ok()
+        target = self.write_png("unit_chara_serif_100101_01.unity3d", b"corrupt")
+        self.write_json("sync_spec.json", {
+            "auto_rows": True,
+            "tamper": {"path": str(target.resolve()), "action": "delete"},
+        })
+        result = sync_jp(self.config(), [target])
+        self.assertEqual(result.status, "partial")
+        self.assertIn("unit_chara_serif_100101_01.unity3d", result.failed)
+
+
+class TestJpSyncPreflight(JpSyncFixture):
+    def test_version_pin_blocks_sync(self) -> None:
+        self.respond_ok()
+        result = sync_jp(self.config(pin=7))
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("version pin" in w for w in result.warnings))
+
+    def test_incompatible_kyouka_settings_block_sync(self) -> None:
+        cases = {
+            "flatten": {"flatten_extracted_output": True},
+            "prefix": {"prefix_extracted_filenames": True},
+            "no_png": {"convert_images": False},
+            "webp": {"image_format": ".webp"},
+            "strict_cache": {"skip_unindexed_content_bundles": True},
+        }
+        for label, override in cases.items():
+            with self.subTest(case=label):
+                (self.kroot / "kyouka_config.json").write_text(json.dumps(override), encoding="utf-8")
+                result = sync_jp(self.config())
+                self.assertEqual(result.status, "error")
+                self.assertTrue(any("kyouka_config" in w for w in result.warnings), result.warnings)
+                (self.kroot / "kyouka_config.json").unlink()
+
+    def test_old_kyouka_application_version_blocked(self) -> None:
+        self.respond_ok(app="1.0.147")
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("1.0.148 or newer" in w for w in result.warnings))
+
+    def test_offline_fallback_blocked(self) -> None:
+        self.respond_ok(status="offline_fallback", remote=None)
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("JP service unavailable" in w for w in result.warnings))
+
+    def test_ambiguous_update_available_with_warnings_blocked(self) -> None:
+        self.respond_ok(
+            status="update_available",
+            remote="10073000",
+            active=VERSION,
+            warnings=["CDN unreachable; using cached index"],
+        )
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("Cannot confirm latest JP version" in w for w in result.warnings))
+
+    def test_mismatched_db_path_blocked(self) -> None:
+        other = self.root / "other.db"
+        other.write_bytes(b"SQLite format 3\x00")
+        self.respond_ok(db_path=other)
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("different Master DB paths" in w for w in result.warnings))
+        self.assertEqual(result.kyouka_db_path, str(other.resolve()))
+
+    def test_empty_inventory_blocked(self) -> None:
+        self.respond_ok(bundles=[], present=[])
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("Empty JP inventory" in w for w in result.warnings))
+
+    def test_inventory_mismatch_blocked(self) -> None:
+        self.respond_ok()
+        payload = inventory_payload(VERSION, FULL_BUNDLES)
+        payload["count"] = 999
+        self.write_json("inventory_response.json", payload)
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(result.warnings)
+
+
+class TestJpSyncDbUpdate(JpSyncFixture):
+    def respond_update_available(self, **kw) -> None:
+        self.respond_ok(
+            status="update_available",
+            remote=VERSION,
+            active="10071000",
+            **kw,
+        )
+        self.write_json(
+            "update_response.json",
+            update_payload(self.kroot, remote=VERSION),
+        )
+
+    def test_successful_update_reprobes_and_completes(self) -> None:
+        self.respond_update_available(present=[b for b in FULL_BUNDLES if b != "unit_chara_name_1001.unity3d"])
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.db_status, "up_to_date")
+        self.assertEqual(result.active_version, VERSION)
+        self.assertEqual(result.added, ["unit_chara_name_1001.unity3d"])
+        # check-only probe ran before and after the update.
+        self.assertEqual((self.kroot / "probe_count.txt").read_text(), "2")
+
+    def test_failed_update_is_reprobed(self) -> None:
+        self.respond_update_available()
+        (self.kroot / "stub_mode_update.txt").write_text("errjson", encoding="utf-8")
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("update-master-db" in w for w in result.warnings))
+        # The finally-block re-probe still ran and saw the unchanged check payload.
+        self.assertEqual(result.db_status, "update_available")
+        self.assertEqual((self.kroot / "probe_count.txt").read_text(), "2")
+
+    def test_update_with_wrong_provider_rejected(self) -> None:
+        self.respond_update_available()
+        self.write_json(
+            "update_response.json",
+            update_payload(self.kroot, provider="robo_ninon"),
+        )
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("Unexpected DB update result" in w for w in result.warnings))
+
+    def test_update_with_stale_truth_version_rejected(self) -> None:
+        self.respond_update_available()
+        self.write_json(
+            "update_response.json",
+            update_payload(self.kroot, remote="99999999"),
+        )
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+
+    def test_shared_readers_block_exclusive_replacement(self) -> None:
+        self.respond_update_available()
+        lock_a = source_lock(self.db, shared=True)
+        lock_b = source_lock(self.db, shared=True)
+        try:
+            result = sync_jp(self.config())
+        finally:
+            lock_a.close()
+            lock_b.close()
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("Cannot lock" in w for w in result.warnings))
+        # Locks released: a retry reaches the update path.
+        self.write_json(
+            "update_response.json",
+            update_payload(self.kroot, remote=VERSION),
+        )
+        # check-only still reports update_available; update now succeeds.
+        retry = sync_jp(self.config())
+        self.assertEqual(retry.status, "ok")
+
+    def test_concurrent_sync_rejected_by_kyouka_lock(self) -> None:
+        self.respond_ok(present=[b for b in FULL_BUNDLES if b != "unit_chara_name_1002.unity3d"])
+        with source_lock(self.kroot.resolve(), scope="kyouka"):
+            result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("Cannot lock" in w for w in result.warnings))
+        # After release the same sync succeeds.
+        self.assertEqual(sync_jp(self.config()).status, "ok")
+
+
+class TestJpSyncExtraction(JpSyncFixture):
+    def test_transport_error_is_partial_not_fatal(self) -> None:
+        self.respond_ok(present=[b for b in FULL_BUNDLES if b != "unit_chara_name_1002.unity3d"])
+        self.write_json("sync_spec.json", {
+            "auto_rows": True,
+            "rows": [{
+                "name": "unit_chara_name_1002.unity3d",
+                "error": {
+                    "stage": "download",
+                    "cause_code": "transport_error",
+                    "retryable": True,
+                    "message": "connection reset",
+                },
+                "download_status": "failed",
+                "conversion_status": "skipped",
+                "output_paths": [],
+            }],
+        })
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "partial")
+        self.assertIn("unit_chara_name_1002.unity3d", result.failed)
+        self.assertIn("connectivity", result.failed["unit_chara_name_1002.unity3d"])
+        self.assertEqual(result.coverage, "missing")
+
+    def test_retryable_conversion_failure_is_retried_once(self) -> None:
+        self.respond_ok(present=[b for b in FULL_BUNDLES if b != "unit_chara_serif_100101_01.unity3d"])
+        self.write_json("sync_spec.json", {
+            "auto_rows": True,
+            "retryable_first": "unit_chara_serif_100101_01.unity3d",
+        })
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.failed, {})
+        self.assertEqual(result.added, ["unit_chara_serif_100101_01.unity3d"])
+        # First call failed, recursive retry call succeeded.
+        self.assertEqual((self.kroot / "sync_calls.txt").read_text(), "2")
+
+    def test_duplicate_result_row_rejected(self) -> None:
+        self.respond_ok(present=[b for b in FULL_BUNDLES if b != "unit_chara_name_1001.unity3d"])
+        self.write_json("sync_spec.json", {"auto_rows": True, "duplicate_first": True})
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("duplicate" in w for w in result.warnings))
+
+    def test_wrong_output_dir_rejected(self) -> None:
+        self.respond_ok(present=[b for b in FULL_BUNDLES if b != "unit_chara_name_1001.unity3d"])
+        self.write_json("sync_spec.json", {"auto_rows": True, "bad_output_dir": True})
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("output directory" in w for w in result.warnings))
+
+    def test_wrong_effective_settings_rejected(self) -> None:
+        self.respond_ok(present=[b for b in FULL_BUNDLES if b != "unit_chara_name_1001.unity3d"])
+        self.write_json("sync_spec.json", {
+            "auto_rows": True,
+            "effective_settings": {"flatten_extracted_output": True},
+        })
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("conversion settings" in w for w in result.warnings))
+
+    def test_missing_result_row_reported_as_failed(self) -> None:
+        bundles = ["unit_chara_name_1001.unity3d", "unit_chara_name_1002.unity3d"]
+        self.respond_ok(bundles=bundles, present=[])
+        # auto_rows False: only the templated row is emitted; name_1002 has no result.
+        self.write_json("sync_spec.json", {
+            "auto_rows": False,
+            "rows": [{
+                "name": "unit_chara_name_1001.unity3d",
+                "manifest": "unit2_assetmanifest",
+                "kind": "asset_bundle",
+                "error": None,
+                "integrity_checks": {"passed": True},
+                "download_status": "downloaded",
+                "conversion_status": "written",
+                "output_paths": ["a/unit/name/chara_name_1001.png"],
+            }],
+        })
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "partial")
+        self.assertIn("unit_chara_name_1002.unity3d", result.failed)
+        self.assertIn("No result", result.failed["unit_chara_name_1002.unity3d"])
+
+    def test_cancelled_sync_reports_cancelled(self) -> None:
+        self.respond_ok(present=[b for b in FULL_BUNDLES if b != "unit_chara_name_1001.unity3d"])
+        (self.kroot / "stub_mode_sync.txt").write_text("cancel_after_first", encoding="utf-8")
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "cancelled")
+        # The partial direct write remains on disk for resume.
+        self.assertTrue(self.png_path("unit_chara_name_1001.unity3d").is_file())
+        (self.kroot / "stub_mode_sync.txt").unlink()
+        resumed = sync_jp(self.config())
+        self.assertEqual(resumed.status, "ok")
+        self.assertEqual(resumed.added, [])
+
+    def test_keyboard_interrupt_reports_cancelled(self) -> None:
+        self.respond_ok(present=[b for b in FULL_BUNDLES if b != "unit_chara_name_1001.unity3d"])
+        with patch(
+            "quria.core.kyouka.subprocess.run",
+            side_effect=KeyboardInterrupt,
+        ):
+            result = sync_jp(self.config())
+        self.assertEqual(result.status, "cancelled")
+
+    def test_malformed_kyouka_json_is_sanitized_error(self) -> None:
+        self.respond_ok(present=[b for b in FULL_BUNDLES if b != "unit_chara_name_1001.unity3d"])
+        (self.kroot / "stub_mode_sync.txt").write_text("garbage", encoding="utf-8")
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("Invalid Kyouka JSON" in w for w in result.warnings))
+
+    def test_bundle_selection_limit_enforced(self) -> None:
+        names = [f"unit_chara_name_{1000 + i}.unity3d" for i in range(10001)]
+        self.respond_ok(bundles=names, present=[])
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+        self.assertTrue(any("10,000" in w for w in result.warnings))
+
+    def test_policy_skip_in_kyouka_config_rejected(self) -> None:
+        self.respond_ok()
+        (self.kroot / "kyouka_config.json").write_text(
+            json.dumps({"skip_unindexed_content_bundles": True}), encoding="utf-8"
+        )
+        result = sync_jp(self.config())
+        self.assertEqual(result.status, "error")
+
+
+class TestJpSyncCli(JpSyncFixture):
+    def write_config_file(self) -> Path:
+        path = self.root / "config.json"
+        path.write_text(json.dumps({
+            "schema_version": 1,
+            "kyouka_sync": {
+                "root": str(self.kroot),
+                "python": sys.executable,
+                "python_args": [],
+            },
+            "sources": {
+                "master_db": {"local_path": str(self.db), "prefer": "local_only"},
+                "jp_textures": {"local_path": str(self.jp), "prefer": "local_only"},
+            },
+        }), encoding="utf-8")
+        return path
+
+    def test_cli_text_and_json_and_exit_codes(self) -> None:
+        self.respond_ok(present=[b for b in FULL_BUNDLES if b != "unit_chara_serif_100101_01.unity3d"])
+        cfg = self.write_config_file()
+
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = cli_main(["jp", "sync", "--config", str(cfg)])
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        self.assertIn("Sync: ok", text)
+        self.assertIn("Added: 1", text)
+
+        # Force a fresh gap so the JSON run also reports an addition.
+        self.png_path("unit_chara_name_1002.unity3d").unlink()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = cli_main(["jp", "sync", "--config", str(cfg), "--json"])
+        self.assertEqual(rc, 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["added"], ["unit_chara_name_1002.unity3d"])
+
+        # Missing coverage is still status ok for sync (exit 0) when nothing failed.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = cli_main(["jp", "sync", "--config", str(cfg)])
+        self.assertEqual(rc, 0)
+
+        # Cancelled -> exit 130.
+        (self.kroot / "stub_mode_sync.txt").write_text("cancel_after_first", encoding="utf-8")
+        # Force a gap so extraction runs.
+        self.png_path("unit_chara_name_1002.unity3d").unlink()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = cli_main(["jp", "sync", "--config", str(cfg), "--json"])
+        self.assertEqual(rc, 130)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["status"], "cancelled")
+        (self.kroot / "stub_mode_sync.txt").unlink()
+
+        # Error -> exit 1.
+        bad = self.root / "bad.json"
+        bad.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = cli_main(["jp", "sync", "--config", str(bad), "--json"])
+        self.assertEqual(rc, 1)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["status"], "error")
+
+    def test_cli_repair_flag_round_trip(self) -> None:
+        self.respond_ok()
+        target = self.write_png("unit_chara_serif_100101_01.unity3d", b"corrupt")
+        cfg = self.write_config_file()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = cli_main([
+                "jp", "sync", "--config", str(cfg), "--json",
+                "--repair", str(target),
+            ])
+        self.assertEqual(rc, 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["repaired"], ["unit_chara_serif_100101_01.unity3d"])
+
+
+class TestConfigRoundTrip(JpSyncFixture):
+    def test_kyouka_sync_and_sources_survive_save_load(self) -> None:
+        raw = {
+            "schema_version": 1,
+            "active_module": "serif",
+            "kyouka_sync": {
+                "root": "D:/kyouka install",
+                "python": "py",
+                "python_args": ["-3.12", "-X", "utf8"],
+            },
+            "sources": {
+                "master_db": {"local_path": "D:/db/master.db", "prefer": "local_only"},
+                "jp_textures": {"local_path": "D:/cdn", "prefer": "local_only"},
+            },
+            "outputs": {"active_en_dir": "D:/en", "work_dir": "_work/x"},
+            "options": {"pad_canvas": False, "reference_mode": "reference"},
+        }
+        config = config_from_dict(raw)
+        payload = config.to_dict()
+        self.assertEqual(payload["kyouka_sync"]["root"], "D:/kyouka install")
+        self.assertEqual(payload["kyouka_sync"]["python_args"], ["-3.12", "-X", "utf8"])
+
+        target = self.root / "roundtrip.json"
+        save_config(config, target)
+        loaded = load_config(target)
+        self.assertEqual(loaded.kyouka_sync.root, "D:/kyouka install")
+        self.assertEqual(loaded.kyouka_sync.python, "py")
+        self.assertEqual(loaded.kyouka_sync.python_args, ["-3.12", "-X", "utf8"])
+        self.assertEqual(loaded.sources.master_db.local_path, "D:/db/master.db")
+        self.assertEqual(loaded.sources.jp_textures.local_path, "D:/cdn")
+        self.assertEqual(loaded.to_dict(), payload)
+
+    def test_default_config_has_empty_kyouka_sync(self) -> None:
+        config = config_from_dict({"schema_version": 1})
+        self.assertEqual(config.kyouka_sync.root, "")
+        self.assertEqual(config.kyouka_sync.python_args, ["-3.12"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,569 @@
+    def _set_qc_choice(self, choice: str) -> None:
+        if self._worker is not None:
+            return
+        row = self.qc_table.currentRow()
+        if not (0 <= row < len(self.qc_rows)):
+            return
+        record = self.qc_rows[row]
+        if self.active_module_id == "serif":
+            qc_key = record["qc_key"]
+            try:
+                path = set_serif_qc_selection(
+                    self.config,
+                    qc_key,
+                    choice,
+                    embed_images=self.chk_embed_html.isChecked(),
+                )
+            except Exception as err:
+                QMessageBox.critical(self, "QC decision failed", str(err))
+                return
+            record["selection"] = choice
+            self.qc_table.item(row, 9).setText(choice)
+            self._log(f"Serif QC {qc_key}: {choice} recorded at {path} (no active files touched).")
+            return
+
+        try:
+            path = set_qc_selection(self.config, int(record["texture_id"]), choice)
+        except Exception as err:
+            QMessageBox.critical(self, "QC decision failed", str(err))
+            return
+        record["selection"] = choice
+        self.qc_table.item(row, 5).setText(choice)
+        self._log(f"QC {record['texture_id']}: {choice} recorded at {path} (no active files touched).")
+
+    def _apply_mode_ui(self) -> None:
+        is_serif = self.active_module_id == "serif"
+        is_caravan = self.active_module_id == "caravan"
+        is_name = self.active_module_id == "name"
+
+        self.btn_mode_caravan.setObjectName("ModeActive" if is_caravan else "ModeInactive")
+        self.btn_mode_name.setObjectName("ModeActive" if is_name else "ModeInactive")
+        self.btn_mode_serif.setObjectName("ModeActive" if is_serif else "ModeInactive")
+        for btn in (self.btn_mode_name, self.btn_mode_serif, self.btn_mode_caravan):
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+        # Show module-relevant source rows
+        self.row_va_dict.setVisible(is_name)
+        self.row_unit_fb.setVisible(not is_serif)
+        self.row_overrides.setVisible(not is_serif)
+        self.row_caravan_db.setVisible(is_caravan)
+        self.row_caravan_font.setVisible(is_caravan)
+        for widget in (self.jp_bar, self.kyouka_settings, self.row_master_db, self.row_font,
+                       self.row_global_datamine, self.lock_global_lbl, self.chk_pad, self.chk_drafts,
+                       self.mode_label, self.reference_mode_combo, self.btn_reject_one, self.btn_add_override):
+            widget.setVisible(not is_caravan)
+        self.btn_promote_all.setText("Promote Visible Drafts…" if is_caravan else "Promote All Approved")
+        self.row_serif_dict.setVisible(is_serif)
+        self.row_serif_overrides.setVisible(is_serif)
+        self.row_char_text_dir.setVisible(is_serif)
+        self.row_serif_font.setVisible(is_serif)
+        self.row_serif_qc_samples.setVisible(is_serif)
+
+        # Show module-relevant pipeline options
+        self.chk_apply_stage.setVisible(is_name)
+        self.chk_recolor.setVisible(is_name)
+        self.chk_drafts.setText(
+            "Render Calibrated Serif Drafts (reports/Draft_Rendered/)"
+            if is_serif
+            else "Render Round 6A Two-Line Drafts (excl. 1185)"
+        )
+
+        self.name_tabs.setCurrentIndex(0)
+        self.name_tabs.setTabText(0, f"{self.active_module_id.title()} Pipeline")
+        self.name_tabs.setTabVisible(1, not is_caravan)
+        self.btn_serif_ocr.setVisible(is_serif)
+        self.tl_settings.setVisible(is_serif)
+        self.tl_bar.setVisible(is_serif)
+        self.btn_run_quality_control.setVisible(not is_caravan)
+        self.btn_run_quality_control.setToolTip(
+            "Render paired official EN and synthetic Serif QC probes + 1:1 stacked contact sheets."
+            if is_serif
+            else "Render every original Global Name + VA from scratch and generate comparison HTML."
+        )
+        self.qc_notice_lbl.setText(
+            "SERIF CALIBRATION BENCHMARK: compare JP Datamine, Official Crunchyroll/Global EN (when paired), "
+            "and Quria synthetic Serif renders at 1:1 native width with ink density & symbol fallback telemetry. "
+            "No active assets are modified."
+            if is_serif
+            else "RENDERER BENCHMARK: independently generate Name + VA for the same original Global IDs "
+            "and compare at identical dimensions. No exact-copy or recolor, no pipeline required. "
+            "Repeat after renderer changes; each completed run is saved for comparison. "
+            "Repository Global is used only as a labelled fallback. No active assets are modified."
+        )
+        self.qc_id_filter.setPlaceholderText(
+            "Optional IDs/keys, e.g. 114301,114301_04,111801_03,sample_512_short; blank = paired + probes"
+            if is_serif
+            else "Optional IDs, e.g. 1070,1182; blank = all official"
+        )
+        self.btn_qc_open_sheets.setVisible(is_serif)
+        self.qc_preview_layout.setDirection(
+            QBoxLayout.Direction.TopToBottom if is_serif else QBoxLayout.Direction.LeftToRight
+        )
+        self.qc_previews_group.setTitle(
+            "Stacked Serif QC Comparison (JP Datamine -> Official EN -> Quria Candidate)"
+            if is_serif
+            else "Same-ID comparison (transparent checkerboard)"
+        )
+        self.qc_jp_preview.setMinimumSize(220, 48 if is_serif else 128)
+        self.qc_official_preview.setMinimumSize(220, 48 if is_serif else 128)
+        self.qc_candidate_preview.setMinimumSize(220, 48 if is_serif else 128)
+        self.qc_table.setColumnCount(11 if is_serif else 8)
+        self.qc_table.setHorizontalHeaderLabels(
+            ["Key", "Kind", "Character", "Size", "Source", "Squash", "Height", "Glyphs", "Status", "Decision", "IoU / MAE"]
+            if is_serif
+            else ["ID", "Name", "VA", "Style", "Status", "Decision", "Alpha IoU %", "Pixel MAE %"]
+        )
+        qc_state = self._qc_cache["serif" if is_serif else "name"]
+        self.qc_rows = list(qc_state["rows"])
+        self.qc_gallery_path = qc_state["gallery"]
+        self.qc_sheets_dir = qc_state["sheets_dir"]
+        self.btn_qc_open_html.setEnabled(bool(self.qc_gallery_path and self.qc_gallery_path.is_file()))
+        self.btn_qc_open_sheets.setEnabled(bool(self.qc_sheets_dir and self.qc_sheets_dir.is_dir()))
+        self._fill_qc_table()
+
+        self.name_gallery_path = (
+            None if self.active_module_id in self._stale_galleries
+            else self.config.work_path / "reports/gallery.html"
+        )
+        self.btn_open_name_html.setEnabled(bool(self.name_gallery_path and self.name_gallery_path.is_file()))
+        self.table.setColumnCount(20 if is_serif else 9)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive if is_serif else QHeaderView.ResizeMode.Stretch)
+        for col in ((0, 2, 4, 5, 6, 7, 8) if is_serif else (0, 4, 5)):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self.badge_buttons[BUCKET_SPECIAL_STYLE]._label = "Special Review" if is_serif else "None / skipped"
+        visible_keys = [
+            key for key in self.badge_buttons
+            if (key != BUCKET_NEEDS_RECOLOR if is_serif else key not in self._serif_filters)
+        ]
+        if is_caravan:
+            visible_keys = ["ALL", "DRAFT_RENDERED", BUCKET_EXISTING, "UNMAPPED_JP", BUCKET_SPECIAL_STYLE]
+        columns = 6 if is_serif else (5 if is_caravan else 4)
+        for btn in self.badge_buttons.values():
+            self.badges_row.removeWidget(btn)
+            btn.hide()
+        for i, key in enumerate(visible_keys):
+            self.badges_row.addWidget(self.badge_buttons[key], i // columns, i % columns)
+            self.badge_buttons[key].show()
+        self.badge_buttons["UNMAPPED_JP"]._label = "Unmapped Text" if is_serif else "Unmapped JP"
+
+        # Table headers & search hint
+        if is_serif:
+            header.setSectionResizeMode(9, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(19, QHeaderView.ResizeMode.ResizeToContents)
+            self.table.setColumnWidth(10, 240)
+            self.table.setColumnWidth(1, 110)
+            self.table.setColumnWidth(3, 105)
+            self.table.setHorizontalHeaderLabels(
+                ["Unit ID", "Variant", "Bucket", "Character", "JP Size", "EN Size", "Fit", "Review", "Squash", "EN Serif", "JP Text", "Folder", "EN Source / Reference", "Active in Patch", "Raw / Visible Ink", "Proposal / Next Step", "Source Path", "Resize", "Height", "Limit"]
+            )
+            self.search_input.setPlaceholderText("Filter unit ID, variant, character, JP/EN serif...")
+            self.preview_group.setTitle("Live Stacked Checkerboard Preview (JP → Global Datamine → Existing → Product)")
+            self.compare_layout.setDirection(QBoxLayout.Direction.TopToBottom)
+            self.jp_preview_title.setText("JP Datamine")
+            self.preview_jp.setMinimumSize(220, 48)
+            self.preview_ref.setMinimumSize(220, 48)
+            self.preview_existing.setMinimumSize(220, 48)
+            self.preview_en.setMinimumSize(220, 48)
+            self.btn_add_override.setText("Add / Edit EN Serif Text…")
+        else:
+            self.table.setHorizontalHeaderLabels(
+                ["ID", "Recipe", "EN Name", "JP Name", "Style", "Size", "VA (EN)", "Folder", "Active EN"]
+            )
+            self.search_input.setPlaceholderText("Filter ID, EN/JP name, VA, folder...")
+            self.preview_group.setTitle("Live Side-by-Side Checkerboard Preview (JP vs EN)")
+            self.compare_layout.setDirection(QBoxLayout.Direction.LeftToRight)
+            self.jp_preview_title.setText("JP Datamine Source")
+            self.ref_preview_slot.hide()
+            self.existing_preview_slot.hide()
+            self.en_preview_slot.show()
+            self.preview_jp.setMinimumSize(220, 128)
+            self.preview_en.setMinimumSize(220, 128)
+            self.btn_add_override.setText("Add JP → EN Override…")
+            if is_caravan:
+                self.table.setHorizontalHeaderLabels(
+                    ["Unit ID", "Status", "English", "JP Name", "Source", "Size", "Details", "Manual", "Installed"]
+                )
+                self.search_input.setPlaceholderText("Filter unit ID, English, JP name or status…")
+                self.preview_group.setTitle("Caravan Preview · JP / English")
+
+    def _switch_mode(self, module_id: str) -> None:
+        key = module_id if module_id in {"serif", "caravan"} else "name"
+        if key != self.config.active_module:
+            self._sync_config_from_fields()
+            self.config.active_module = key
+            self.decisions = []
+            self._active_filter = "ALL"
+            self.search_input.clear()
+        else:
+            self.config.active_module = key
+
+        self._apply_mode_ui()
+        for key, badge in self.badge_buttons.items():
+            badge.set_active(key == self._active_filter)
+        self._update_badges_and_table()
+        self.preview_jp.set_image_path(None)
+        self.preview_ref.set_image_path(None)
+        self.preview_existing.set_image_path(None)
+        self.preview_en.set_image_path(None)
+        self.ref_preview_slot.hide()
+        self.existing_preview_slot.hide()
+        self.en_preview_slot.show()
+        self.refresh_preflight()
+        self._refresh_cli_strip()
+
+    def _populate_fields_from_config(self) -> None:
+        # A newly opened config can already carry a different active module.
+        self.decisions = []
+        self._filtered_decisions = []
+        self._active_filter = "ALL"
+        self._saved_config = deepcopy(self.config)
+        self._syncing_fields = True
+        try:
+            self._populate_sources()
+        finally:
+            self._syncing_fields = False
+
+    def _populate_sources(self) -> None:
+        self.kyouka_settings.populate(self.config.kyouka_sync)
+        self.tl_settings.populate(self.config.github_tl)
+        s = self.config.sources
+        o = self.config.outputs
+        opt = self.config.options
+        self.row_caravan_db.set_values(s.caravan_db_path)
+        self.row_caravan_font.set_values(s.caravan_font_path)
+        self.row_master_db.set_values(s.master_db.local_path, s.master_db.cdn_url)
+        self.row_jp_dir.set_values(s.jp_textures.local_path, s.jp_textures.cdn_url)
+        self.row_global_datamine.set_values(s.global_datamine_root)
+        self.reference_mode_combo.blockSignals(True)
+        mode_index = self.reference_mode_combo.findData(opt.reference_mode)
+        self.reference_mode_combo.setCurrentIndex(max(0, mode_index))
+        self.reference_mode_combo.blockSignals(False)
+        self.row_name_dict.set_values(s.name_dictionary.local_path, s.name_dictionary.cdn_url)
+        self.row_va_dict.set_values(s.va_dictionary.local_path, s.va_dictionary.cdn_url)
+        self.row_unit_fb.set_values(s.unit_names_fallback.local_path, s.unit_names_fallback.cdn_url)
+        self.row_overrides.set_values(s.name_overrides)
+        self.row_serif_dict.set_values(s.serif_dictionary.local_path, s.serif_dictionary.cdn_url)
+        self.row_serif_overrides.set_values(s.serif_overrides)
+        self.row_char_text_dir.set_values(s.character_text_dir.local_path)
+        self.row_font.set_values(s.font_path)
+        self.row_serif_font.set_values(s.serif_font_path)
+        self.row_serif_qc_samples.set_values(s.serif_qc_samples)
+        self.row_en_dir.set_values(o.active_en_dir)
+        self.row_work_dir.set_values(o.work_dir)
+        self.chk_pad.setChecked(opt.pad_canvas)
+        self.chk_embed_html.setChecked(opt.embed_gallery_images)
+
+    def _sync_config_from_fields(self) -> None:
+        if self._syncing_fields:
+            return
+        self.kyouka_settings.apply(self.config.kyouka_sync)
+        self.tl_settings.apply(self.config.github_tl)
+        s = self.config.sources
+        s.caravan_db_path = self.row_caravan_db.local_value()
+        s.caravan_font_path = self.row_caravan_font.local_value()
+        s.master_db.local_path = self.row_master_db.local_value()
+        s.master_db.cdn_url = self.row_master_db.cdn_value()
+        s.jp_textures.local_path = self.row_jp_dir.local_value()
+        s.jp_textures.cdn_url = self.row_jp_dir.cdn_value()
+        s.global_datamine_root = self.row_global_datamine.local_value()
+        self.config.options.reference_mode = self.reference_mode_combo.currentData() or "auto"
+        s.name_dictionary.local_path = self.row_name_dict.local_value()
+        s.name_dictionary.cdn_url = self.row_name_dict.cdn_value()
+        s.va_dictionary.local_path = self.row_va_dict.local_value()
+        s.va_dictionary.cdn_url = self.row_va_dict.cdn_value()
+        s.unit_names_fallback.local_path = self.row_unit_fb.local_value()
+        s.unit_names_fallback.cdn_url = self.row_unit_fb.cdn_value()
+        s.name_overrides = self.row_overrides.local_value()
+        s.serif_dictionary.local_path = self.row_serif_dict.local_value()
+        s.serif_dictionary.cdn_url = self.row_serif_dict.cdn_value()
+        s.serif_overrides = self.row_serif_overrides.local_value()
+        s.character_text_dir.local_path = self.row_char_text_dir.local_value()
+        s.font_path = self.row_font.local_value()
+        s.serif_font_path = self.row_serif_font.local_value()
+        s.serif_qc_samples = self.row_serif_qc_samples.local_value()
+
+        self.config.outputs.active_en_dir = self.row_en_dir.local_value()
+        self.config.outputs.work_dir = self.row_work_dir.local_value() or "_work/quria_name"
+
+        self.config.options.pad_canvas = self.chk_pad.isChecked()
+        self.config.options.embed_gallery_images = self.chk_embed_html.isChecked()
+        self.btn_save_cfg.setText("Save config.json *" if self.config != self._saved_config else "Save config.json")
+        self._invalidate_changed_sources()
+        old = self._tl_snapshot
+        if (not old or old.config_path != self.config.config_path or old.sources != self.config.sources
+                or old.outputs != self.config.outputs or old.github_tl != self.config.github_tl
+                or old.options != self.config.options or old.kyouka_sync != self.config.kyouka_sync):
+            self._invalidate_tl()
+
+    def _on_config_edited(self) -> None:
+        if self._syncing_fields or self._syncing_jp:
+            return
+        self._sync_config_from_fields()
+        self.refresh_preflight()
+        self._refresh_cli_strip()
+
+    def refresh_preflight(self) -> None:
+        if self._syncing_jp:
+            return
+        self._sync_config_from_fields()
+        module = self.registry.get(self.active_module_id)
+        report = module.preflight(self.config)
+        by_key = {item.key: item for item in report.items}
+        jp_spec = self.config.jp_source_for(self.config.active_module)
+        jp_path = jp_spec.local_path or jp_spec.cdn_url or "(not configured)"
+        self.resolved_paths_lbl.setText(
+            f"{self.config.active_module.title()} resolved paths:\n"
+            f"JP: {jp_path}\nEN: {self.config.active_en_path or '(not configured)'}\n"
+            f"Work: {self.config.work_path}"
+        )
+
+        mapping = {
+            "master_db": self.row_master_db,
+            "caravan_db_path": self.row_caravan_db,
+            "caravan_font_path": self.row_caravan_font,
+            "jp_textures": self.row_jp_dir,
+            "global_datamine_root": self.row_global_datamine,
+            "name_dictionary": self.row_name_dict,
+            "va_dictionary": self.row_va_dict,
+            "unit_names_fallback": self.row_unit_fb,
+            "name_overrides": self.row_overrides,
+            "serif_dictionary": self.row_serif_dict,
+            "serif_overrides": self.row_serif_overrides,
+            "character_text_dir": self.row_char_text_dir,
+            "font_path": self.row_font,
+            "serif_font_path": self.row_serif_font,
+            "serif_qc_samples": self.row_serif_qc_samples,
+            "active_en_dir": self.row_en_dir,
+            "work_dir": self.row_work_dir,
+        }
+        for key, widget in mapping.items():
+            item = by_key.get(key)
+            if item is not None:
+                widget.set_status(item.status, item.detail)
+
+        # Surface 0-match JP texture warning on the JP Source row tooltip/status
+        jp_match = by_key.get("jp_texture_matches")
+        if jp_match is not None and jp_match.status == "WARNING":
+            self.row_jp_dir.set_status("WARNING", jp_match.detail)
+
+        if self.active_module_id == "caravan":
+            info = by_key.get("alphaswap") or by_key.get("inputs")
+            if info:
+                self.reference_status_lbl.setText(f"[{info.status}] {info.label} · {info.detail}")
+                self.reference_status_lbl.setToolTip(info.detail)
+            db = by_key.get("caravan_db_path")
+            if db:
+                self.resolved_paths_lbl.setText(self.resolved_paths_lbl.text() + f"\nJP DB: {db.detail}")
+        if "global_datamine_root" in by_key:
+            item = by_key["global_datamine_root"]
+            mode = "Reference audit" if self.config.reference_audit_for(self.active_module_id) else "Incremental"
+            if self.active_module_id == "serif":
+                if item.status == "OK":
+                    source = "External → Crunchyroll/ (RO) → Global/"
+                elif self.config.has_crunchyroll_serif_reference:
+                    source = "Crunchyroll/ (RO) → Global/ fallback"
+                else:
+                    source = "Repository Global/ fallback (may be edited)"
+            else:
+                source = "External Global originals" if item.status == "OK" else "Repository Global fallback (may be edited)"
+            self.reference_status_lbl.setText(f"{mode} | {source}")
+            self.reference_status_lbl.setToolTip(item.detail)
+        if "global_guard" in by_key:
+            self.lock_global_lbl.setText(f"🔒 {by_key['global_guard'].label} — {by_key['global_guard'].detail}")
+        if "manual_guard" in by_key:
+            self.lock_manual_lbl.setText(f"🔒 {by_key['manual_guard'].label} — {by_key['manual_guard'].detail}")
+
+        self.preflight_pill.setToolTip("\n".join(report.summary_lines()))
+        if report.ok:
+            if "alphaswap" in by_key and by_key["alphaswap"].status == "WARNING":
+                self.preflight_pill.setText("AlphaSwap warning")
+                self.preflight_pill.setStyleSheet(f"color: {COLOR_GOLD}; font-weight: 600;")
+            elif jp_match is not None and jp_match.status == "WARNING":
+                self.preflight_pill.setText(f"Preflight: 0 {self.active_module_id.title()} PNGs")
+                self.preflight_pill.setStyleSheet(
+                    f"padding: 4px 10px; border-radius: 10px; background: #4A3514; color: {COLOR_GOLD}; font-weight: 600;"
+                )
+            else:
+                self.preflight_pill.setText("Preflight: Ready")
+                self.preflight_pill.setStyleSheet(
+                    f"padding: 4px 10px; border-radius: 10px; background: #143627; color: {COLOR_GREEN}; font-weight: 600;"
+                )
+        else:
+            missing_n = len(report.missing_required)
+            self.preflight_pill.setText(f"Preflight: {missing_n} Input Issue(s)")
+            self.preflight_pill.setStyleSheet(
+                f"padding: 4px 10px; border-radius: 10px; background: #4A1920; color: {COLOR_RED}; font-weight: 600;"
+            )
+
+    def _refresh_cli_strip(self) -> None:
+        self._sync_config_from_fields()
+        if self.name_tabs.currentIndex() == 1:
+            cmd = build_cli_command(
+                self.config,
+                subcommand="qc",
+                embed_images=self.chk_embed_html.isChecked(),
+                qc_ids=self.qc_id_filter.text().strip(),
+            )
+        else:
+            cmd = build_cli_command(
+                self.config,
+                subcommand="run",
+                apply_stage=self.chk_apply_stage.isChecked(),
+                recolor=self.chk_recolor.isChecked(),
+                render_drafts=self.active_module_id == "caravan" or self.chk_drafts.isChecked(),
+                embed_images=self.chk_embed_html.isChecked(),
+            )
+        self.cli_strip.setText(cmd)
+
+    def _copy_cli_to_clipboard(self) -> None:
+        QApplication.clipboard().setText(self.cli_strip.text())
+        self._log("Copied equivalent CLI command to clipboard.")
+
+    def _log(self, message: str) -> None:
+        self.log_console.appendPlainText(message)
+
+    def _open_config_dialog(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(self, "Open config.json", str(Path.cwd()), "JSON (*.json)")
+        if not chosen:
+            return
+        try:
+            self.config = load_config(Path(chosen))
+            self._populate_fields_from_config()
+            self._switch_mode(self.config.active_module)
+            self._log(f"Loaded config: {chosen}")
+        except Exception as err:
+            QMessageBox.critical(self, "Config Load Error", str(err))
+
+    def _save_config_dialog(self) -> None:
+        self._sync_config_from_fields()
+        default_dest = str(self.config.config_path or (Path.cwd() / "config.json"))
+        chosen, _ = QFileDialog.getSaveFileName(self, "Save config.json", default_dest, "JSON (*.json)")
+        if not chosen:
+            return
+        self._save_config_to(Path(chosen))
+
+    def _save_config_to(self, path: Path, *, automatic: bool = False) -> None:
+        try:
+            candidate = deepcopy(self.config)
+            candidate.normalize_shared_roots()
+            if automatic:
+                dest = path.resolve()
+                repo = candidate.resolve_path(candidate.outputs.active_en_dir)
+                protected = {"manual", "global", "priconnere-tl"}
+                if (repo and dest.is_relative_to(repo)) or any(p.name.casefold() in protected for p in dest.parents):
+                    raise PermissionError("Use Save config.json to choose a location outside the translation tree.")
+            saved = save_config(candidate, path)
+        except (OSError, ValueError, RuntimeError) as exc:
+            QMessageBox.warning(self, "Config not saved", f"Current settings remain in memory.\n{exc}")
+            return
+        self.config = candidate
+        self._populate_fields_from_config()
+        self.refresh_preflight()
+        self._refresh_cli_strip()
+        self._log(f"Saved config: {saved}")
+
+    def _init_config_dialog(self) -> None:
+        chosen, _ = QFileDialog.getSaveFileName(
+            self, "Initialize Starter config.json", str(Path.cwd() / "config.json"), "JSON (*.json)"
+        )
+        if not chosen:
+            return
+        try:
+            cfg_p, ovr_p = init_default_config(Path(chosen), force=True)
+            self.config = load_config(cfg_p)
+            self._populate_fields_from_config()
+            self._switch_mode(self.config.active_module)
+            self._log(f"Initialized starter config ({cfg_p}) and overrides ({ovr_p}).")
+        except Exception as err:
+            QMessageBox.critical(self, "Init Config Error", str(err))
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if self._startup_pending:
+            self._startup_pending = False
+            if self.active_module_id == "caravan":
+                return
+            QTimer.singleShot(0, self._check_jp)
+            if self.config.github_tl.enabled:
+                QTimer.singleShot(0, self._check_tl)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        self._closing = True
+        if self._tl_worker:
+            self._tl_worker.requestInterruption()
+        if self._worker or self._jp_check_worker or self._tl_worker:
+            # Never destroy a running QThread or interrupt a DB replacement.
+            event.ignore()
+            self.centralWidget().setEnabled(False)
+            self.jp_bar.status.setText("Closing when background work finishes…")
+            return
+        super().closeEvent(event)
+
+    @property
+    def _syncing_jp(self) -> bool:
+        return self._worker is not None and self._worker.task_name == "jp_sync"
+
+    def _invalidate_changed_sources(self) -> None:
+        old = self._jp_snapshot
+        cfg = self.config
+        if (
+            old and old.config_path == cfg.config_path and old.sources == cfg.sources
+            and old.outputs == cfg.outputs and old.kyouka_sync == cfg.kyouka_sync
+            and old.options == cfg.options
+        ):
+            return
+        # Replace the snapshot even if a subsequent edit restores the original text.
+        self._jp_snapshot = deepcopy(cfg)
+        self.jp_bar.refresh_discovery(cfg)
+        if old and old.config_path == cfg.config_path and old.sources.jp_textures == cfg.sources.jp_textures:
+            self.jp_bar.reset("JP sources unchecked • Settings changed", keep_issue=True)
+        else:
+            self.jp_bar.reset("JP sources unchecked")
+
+    def _use_detected_kyouka(self) -> None:
+        if self._closing or self._worker or self._jp_check_worker:
+            return
+        root = self.jp_bar.detected_root(self.config)
+        if root is None:
+            self.jp_bar.refresh_discovery(self.config)
+            return
+        self.kyouka_settings.root.local_edit.setText(str(root))
+        self.jp_bar.show_message("Kyouka folder selected. Choose Check JP sources to verify it.")
+
+    def _switch_to_kyouka_db(self) -> None:
+        if self._closing or self._worker or self._jp_check_worker:
+            return
+        self._sync_config_from_fields()
+        report = self.jp_bar.report
+        if not report or not report.kyouka_db_path:
+            return
+        target = Path(report.kyouka_db_path)
+        if not target.is_absolute() or not target.is_file():
+            QMessageBox.warning(self, "Master DB unavailable", f"Check the Kyouka installation. Cannot find:\n{target}")
+            return
+        # Normal editing refreshes preflight and invalidates the old JP check.
+        self.row_master_db.local_edit.setText(str(target))
+        self._invalidate_reviews()
+        if self.config.config_path:
+            self._save_config_to(self.config.config_path, automatic=True)
+        self._check_jp()
+
+    def _check_jp(self) -> None:
+        if self._closing or self._syncing_jp or self._jp_check_worker:
+            return
+        self._sync_config_from_fields()
+        cfg = self._jp_snapshot
+        if not cfg or not cfg.kyouka_sync.root:
+            self.jp_bar.show_message("Set the Kyouka installation folder in Sources to check JP versions.")
+            return
+        self._checking_config = cfg
+        checker = self._jp_checker
+        self.jp_bar.reset("Checking JP Master DB and Name / Serif coverage…", keep_issue=True)
+        self.jp_bar.setEnabled(False)
+        worker = TaskWorker("jp_check", lambda: checker.check(cfg), parent=self)
+        self._jp_check_worker = worker
+        worker.finished.connect(self._jp_checked)
+        worker.start()
+

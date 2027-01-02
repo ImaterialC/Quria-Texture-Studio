@@ -1,0 +1,216 @@
+    def promote(
+        self,
+        config: QuriaConfig,
+        *,
+        apply_changes: bool = False,
+        fan_out: bool = False,
+        move_files: bool = False,
+        from_exact_dir: Optional[Path] = None,
+        from_recolor_dir: Optional[Path] = None,
+        from_refit_dir: Optional[Path] = None,
+        from_draft_dir: Optional[Path] = None,
+        allow_network: bool = True,
+        include_over_limit: bool = False,
+        _selected: Optional[Path] = None,
+    ) -> PromoteResult:
+        """Promote approved Serif PNGs into pure provenance folders (strictly ZERO fan-out)."""
+        del fan_out, from_recolor_dir  # Serif never clones or recolors.
+        en_dir = config.active_en_path_for("serif")
+        if en_dir is None or not en_dir.is_dir():
+            raise FileNotFoundError(f"Active EN Serif directory not found: {en_dir}")
+
+        out_cfg = config.outputs
+        ensure_safe_subdirs(
+            en_dir,
+            (
+                out_cfg.global_subdir,
+                out_cfg.manual_subdir,
+                out_cfg.recolor_subdir,
+                out_cfg.refit_subdir,
+                out_cfg.reimage_subdir,
+            ),
+        )
+        guard = ProtectedFolderGuard(
+            en_dir,
+            global_subdir=out_cfg.global_subdir,
+            manual_subdir=out_cfg.manual_subdir,
+            readonly_fallback_subdirs=("Crunchyroll",),
+        )
+        pre_snapshots = guard.capture_protected_snapshots()
+
+        resolved = self._resolve_inputs(config, allow_network=allow_network)
+        work_dir = config.work_path_for("serif")
+        jp_root = resolved["jp_dir"]
+        assert jp_root is not None
+        jp_paths = {p.name.casefold(): p for p in discover_jp_textures(jp_root, CHARA_SERIF_RE)}
+        rows = read_manifest(work_dir / "reports/manifest.csv")
+        active, excluded, _ = scan_en_serif_tree(
+            en_root=en_dir,
+            global_subdir=out_cfg.global_subdir,
+            manual_subdir=out_cfg.manual_subdir,
+            recolor_subdir=out_cfg.recolor_subdir,
+            refit_subdir=out_cfg.refit_subdir,
+            reimage_subdir=out_cfg.reimage_subdir,
+            excluded_release_dirs=config.options.excluded_release_dirs,
+            include_excluded=config.options.include_excluded_dirs,
+        )
+        claimed = {key for key, assets in active.items() if any(a.provenance in ORGANIZED for a in assets)}
+        result = PromoteResult()
+        pending = []
+        current_text = SerifTextResolver(overrides_path=config.serif_overrides_path,
+                                         dictionary_path=resolved["serif_dict"],
+                                         character_text_dir=resolved["char_text_dir"])
+        for row in rows:
+            if not row["output_path"]:
+                continue
+            path = Path(row["output_path"])
+            if _selected and path != _selected:
+                continue
+            if not path.is_file():
+                result.skipped.append((path, "Missing or rejected stage"))
+                continue
+            if str(row.get("limit_exceeded", "")).strip().lower() in {"true", "1", "yes"} and not include_over_limit:
+                result.skipped.append((path, "OVER_LIMIT_PROPOSAL held from automatic bulk promotion"))
+                continue
+            parsed = parse_serif_filename(path.name)
+            if parsed is None:
+                raise ValueError(f"Invalid Serif filename: {path}")
+            key = parsed[0], format_variant_key(parsed[1])
+            correction = current_text.resolve(*key)
+            if (key in current_text.override_entries and
+                    (not correction.resolved or not row.get("draft_rendered", "").lower() == "true"
+                     or " ".join(correction.en_text.split()) != row["target_text_en"])):
+                raise RuntimeError(f"Serif override changed or requires correction. Rerun before promotion: {path.name}")
+            if key in claimed or key in excluded:
+                result.skipped.append((path, "Organized or excluded Serif variant already exists"))
+                continue
+            exact = row["bucket"] == BUCKET_EXACT_MATCH
+            is_draft = row.get("draft_rendered", "").strip().lower() in {"true", "1", "yes"}
+            if exact:
+                requested = from_exact_dir
+                subdir = out_cfg.global_subdir
+                promoted = result.promoted_global
+            elif is_draft:
+                requested = from_draft_dir
+                subdir = out_cfg.reimage_subdir
+                promoted = result.promoted_reimage
+            else:
+                requested = from_refit_dir
+                subdir = out_cfg.refit_subdir
+                promoted = result.promoted_refit
+            if requested and not path.resolve().is_relative_to(requested.resolve()):
+                continue
+            jp = jp_paths[path.name.casefold()]
+            verify_serif_output(
+                row,
+                work_dir,
+                read_png_dimensions(jp),
+                tuple(p for p in (en_dir, config.global_serif_reference_path) if p),
+                active_en_dir=en_dir,
+                manual_subdir=out_cfg.manual_subdir,
+            )
+            dest = en_dir / subdir / path.parent.name / path.name
+            guard.assert_promote_writable(dest, allow_global_add_only=exact)
+            if dest.exists():
+                result.skipped.append((path, "Destination already exists"))
+                continue
+            claimed.add(key)
+            promoted.append((path, dest))
+            pending.append((path, dest))
+
+        # Finish validating every eligible file before the first active-tree write.
+        if apply_changes:
+            for path, dest in pending:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("rb") as source, dest.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+                if move_files:
+                    path.unlink()
+
+        violations = guard.verify_snapshots_unchanged(pre_snapshots, allow_global_additions=apply_changes)
+        if violations:
+            raise ProtectedPathError("Protected folder violation during Serif promote(): " + "; ".join(violations))
+
+        return result
+
+    def approve_single(
+        self,
+        config: QuriaConfig,
+        decision: TriageDecision,
+        *,
+        move_file: bool = False,
+    ) -> Path:
+        """Apply the same manifest and collision checks as bulk promotion."""
+        if not decision.output_path or not decision.output_path.is_file():
+            raise FileNotFoundError(f"No staged output for {decision.filename}")
+        result = self.promote(
+            config, apply_changes=True, move_files=move_file,
+            include_over_limit=True, _selected=decision.output_path,
+        )
+        for _, dest in result.promoted_global + result.promoted_refit + result.promoted_reimage:
+            return dest
+        raise ValueError(f"Stale, excluded or already installed Serif: {decision.filename}")
+
+    def reject_staged(self, config: QuriaConfig, staged_path: Path) -> None:
+        """Remove a staged Serif file from serif work_dir (protected folders blocked)."""
+        en_dir = config.active_en_path_for("serif")
+        if en_dir is not None:
+            guard = ProtectedFolderGuard(
+                en_dir,
+                global_subdir=config.outputs.global_subdir,
+                manual_subdir=config.outputs.manual_subdir,
+                readonly_fallback_subdirs=("Crunchyroll",),
+            )
+            guard.assert_deletable(staged_path)
+        resolved = staged_path.resolve()
+        work_root = config.work_path_for("serif").resolve()
+        if work_root not in resolved.parents:
+            raise ProtectedPathError(f"Refusing to delete file outside Serif work_dir: {resolved}")
+        if resolved.is_file():
+            resolved.unlink()
+
+    def build_previews(
+        self,
+        config: QuriaConfig,
+        *,
+        embed_images: Optional[bool] = None,
+        output_html: Optional[Path] = None,
+        allow_network: bool = True,
+    ) -> dict[str, Any]:
+        resolved = self._resolve_inputs(config, allow_network=allow_network)
+        jp_dir = resolved["jp_dir"]
+        assert jp_dir is not None
+        effective_embed = (
+            config.options.embed_gallery_images if embed_images is None else bool(embed_images)
+        )
+        return build_previews_from_manifest(
+            work_dir=config.work_path_for("serif"),
+            jp_dir=jp_dir,
+            embed_images=effective_embed,
+            output_html=output_html,
+            module_label="Serif",
+        )
+
+    def validate(
+        self,
+        config: QuriaConfig,
+        *,
+        check_git_clean: bool = True,
+        allow_network: bool = True,
+    ) -> ValidationSummary:
+        en_dir = config.active_en_path_for("serif")
+        if en_dir is None or not en_dir.is_dir():
+            raise FileNotFoundError(f"Active EN Serif directory not found: {en_dir}")
+        resolved = self._resolve_inputs(config, allow_network=allow_network)
+        jp_dir = resolved["jp_dir"]
+        assert jp_dir is not None
+        return validate_serif_run(
+            active_en_dir=en_dir,
+            work_dir=config.work_path_for("serif"),
+            jp_dir=jp_dir,
+            global_subdir=config.outputs.global_subdir,
+            manual_subdir=config.outputs.manual_subdir,
+            excluded_release_dirs=config.options.excluded_release_dirs,
+            check_git_clean=check_git_clean,
+            reference_root=config.global_serif_reference_path,
+        )

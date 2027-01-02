@@ -1,0 +1,396 @@
+def _run_serif_ocr(args: argparse.Namespace) -> int:
+    from quria.modules.serif.ocr import run_serif_ocr
+
+    try:
+        ids = set(_parse_id_list(args.ids)) if args.ids is not None else None
+        if ids is not None and (not ids or min(ids) <= 0):
+            raise ValueError("--ids requires positive unit IDs")
+        with redirect_stdout(sys.stderr):
+            result = run_serif_ocr(load_config(args.config), ids=ids, overwrite_jp=args.overwrite_jp)
+    except Exception as exc:
+        if args.json:
+            _safe_print(json.dumps({"schema_version": 1, "error": str(exc)}))
+        else:
+            _safe_print(f"Serif OCR failed: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        _safe_print(json.dumps(asdict(result)))
+    else:
+        _safe_print(result.summary())
+        for label, issues in (("Suspect", result.suspects), ("Failed", result.failures)):
+            for name, reason in issues.items():
+                _safe_print(f"{label} {name}: {reason}")
+    return int(bool(result.failures))
+
+
+def _run_serif_tl(args: argparse.Namespace) -> int:
+    from quria.modules.serif.tl_sync import (
+        TranslationRequest,
+        check_github_serif_tl,
+        export_serif_tl_batch,
+        import_local_serif_csv,
+        sync_github_serif_tl,
+    )
+
+    try:
+        cfg = load_config(args.config)
+        if args.serif_command == "tl-export":
+            ids = set(_parse_id_list(args.ids)) if args.ids is not None else None
+            if ids is not None and (not ids or min(ids) <= 0):
+                raise ValueError("--ids requires positive unit IDs")
+            result = export_serif_tl_batch(cfg, ids=ids, push=args.push)
+        elif args.serif_command == "tl-check":
+            result = check_github_serif_tl(cfg).result
+        elif args.file is not None:
+            result = import_local_serif_csv(cfg, args.file, apply=args.apply, force=args.force)
+        else:
+            result = sync_github_serif_tl(cfg, apply=args.apply, force=args.force)
+    except Exception as exc:
+        if args.json:
+            _safe_print(json.dumps({"schema_version": 1, "error": str(exc)}))
+        else:
+            _safe_print(f"Serif translation failed: {exc}", file=sys.stderr)
+        return 1
+    dry_run = args.serif_command == "tl-sync" and not args.apply
+    if args.json:
+        _safe_print(json.dumps({"schema_version": 1, "dry_run": dry_run, **asdict(result)}))
+    else:
+        summary = ("Dry run • " if dry_run else "") + result.summary()
+        if isinstance(result, TranslationRequest):
+            text = f"{summary}\n{result.local_path}\n{result.prompt}" if result.prompt else summary
+            # Redirected Windows stdout can default to a code page that loses JP and symbols.
+            if hasattr(sys.stdout, "buffer") and not sys.stdout.isatty():
+                sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+            else:
+                _safe_print(text)
+        else:
+            _safe_print(summary)
+            for reason in result.rejected_rows:
+                _safe_print(reason)
+    return int(not isinstance(result, TranslationRequest) and bool(result.rejected_rows))
+
+
+def _run_jp(args: argparse.Namespace) -> int:
+    from quria.core.jp_check import JPCheck, JPChecker
+    from quria.core.jp_sync import JPSync, sync_jp
+
+    sync = args.jp_command == "sync"
+
+    try:
+        config = _load_and_override_config(args)
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        result = (JPSync if sync else JPCheck)(warnings=[f"Configuration error: {exc}"])
+    else:
+        result = sync_jp(config, args.repair) if sync else JPChecker().check(config)
+
+    if args.json:
+        _safe_print(json.dumps({"schema_version": 1, **asdict(result)}))
+    else:
+        _safe_print(f"Master DB: {result.db_status}  Installed: {result.active_version or '?'}"
+                    f"  Remote: {result.remote_version or '?'}")
+        _safe_print(f"JP texture coverage: {result.coverage}")
+        if isinstance(result, JPSync):
+            _safe_print(f"Sync: {result.status}  Added: {len(result.added)}  Repaired: {len(result.repaired)}")
+            for bundle, reason in result.failed.items():
+                _safe_print(f"{bundle}: {reason}", file=sys.stderr)
+        for family, missing in result.missing.items():
+            _safe_print(f"{family.title()} missing: {len(missing)}")
+            for name in missing:
+                _safe_print(f"  {name}")
+        for name in result.unresolved:
+            _safe_print(f"Unresolved bundle: {name}")
+        for warning in result.warnings:
+            _safe_print(f"Warning: {warning}", file=sys.stderr)
+    if isinstance(result, JPSync):
+        return 130 if result.status == "cancelled" else int(result.status != "ok")
+    return int(result.coverage == "unknown" or result.remote_version is None)
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    _configure_safe_stdio()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "serif":
+        return _run_serif_ocr(args) if args.serif_command == "ocr" else _run_serif_tl(args)
+
+    if args.command == "jp":
+        return _run_jp(args)
+
+    if args.command == "init-config":
+        try:
+            cfg_path, ovr_path = init_default_config(
+                config_path=args.output,
+                overrides_path=args.overrides,
+                force=args.force,
+            )
+        except FileExistsError as err:
+            _safe_print(f"[quria] {err}", file=sys.stderr)
+            return 2
+        _safe_print(f"[quria] Created config template : {cfg_path}")
+        _safe_print(f"[quria] Created name overrides  : {ovr_path}")
+        return 0
+
+    if args.command == "gui":
+        from quria.gui.main_window import launch_gui
+
+        return launch_gui(config_path=args.config)
+
+    registry = create_default_registry()
+    try:
+        config = _load_and_override_config(args)
+        module = registry.get(config.active_module)
+    except Exception as err:
+        _safe_print(f"[quria] Configuration error: {err}", file=sys.stderr)
+        return 2
+
+    if isinstance(module, CaravanTextureModule):
+        try:
+            return _dispatch(args, config, module)
+        except Exception as err:
+            _safe_print(f"[quria] Caravan: {err}", file=sys.stderr)
+            return 2
+    return _dispatch(args, config, module)
+
+
+def _dispatch(args: argparse.Namespace, config: QuriaConfig, module: TextureModule) -> int:
+    allow_network = not getattr(args, "offline", False)
+
+    if isinstance(module, CaravanTextureModule):
+        for item in module.preflight(config).items:
+            if item.status == "WARNING":
+                _safe_print(f"[WARNING] {item.label}: {item.detail}")
+    elif args.command == "promote" and args.ids is not None:
+        _safe_print("[quria] promote --ids is only available for Caravan.", file=sys.stderr)
+        return 2
+
+    if args.command == "qc":
+        if module.module_id == "name":
+            try:
+                from quria.modules.name.qc import build_name_qc
+
+                raw_ids = (args.ids or "").strip()
+                ids = {int(part.strip()) for part in raw_ids.split(",")} if raw_ids else None
+                if ids is not None and (not ids or any(item <= 0 for item in ids)):
+                    raise ValueError("--ids must contain positive numeric texture IDs")
+                effective_embed = True if args.embed_images is None else bool(args.embed_images)
+                res = build_name_qc(
+                    config,
+                    module._resolve_inputs(config, allow_network=allow_network, require_jp=False),
+                    texture_ids=ids,
+                    embed_images=effective_embed,
+                )
+            except (ValueError, FileNotFoundError, RuntimeError) as err:
+                _safe_print(f"[quria] Name QC failed: {err}", file=sys.stderr)
+                return 2
+            _safe_print(f"[quria] Name QC: {res['rendered']}/{res['total']} candidates rendered")
+            _safe_print(f"[quria] QC HTML: {res['gallery']}")
+            _safe_print(f"[quria] QC manifest: {res['manifest']}")
+            _safe_print("[quria] Active official assets unchanged; choices are proposals only.")
+            return 0
+
+        if module.module_id == "serif":
+            try:
+                from quria.modules.serif.qc import (
+                    build_serif_qc,
+                    parse_serif_qc_filters,
+                )
+
+                tokens = parse_serif_qc_filters(args.ids)
+                effective_embed = False if args.embed_images is None else bool(args.embed_images)
+                res = build_serif_qc(
+                    config,
+                    module._resolve_inputs(
+                        config,
+                        allow_network=allow_network,
+                        require_jp=False,
+                        require_db=False,
+                    ),
+                    qc_ids=tokens or None,
+                    qc_samples_path=args.qc_samples,
+                    include_builtin_samples=not args.no_builtin_samples,
+                    include_unpaired=args.include_unpaired,
+                    generate_contact_sheets=not args.no_contact_sheets,
+                    embed_images=effective_embed,
+                )
+            except (ValueError, FileNotFoundError, RuntimeError) as err:
+                _safe_print(f"[quria] Serif QC failed: {err}", file=sys.stderr)
+                return 2
+            _safe_print(f"[quria] Serif QC: {res['rendered']}/{res['total']} candidates rendered")
+            _safe_print(f"[quria] Missing-glyph items : {res['missing_glyph_items']}")
+            _safe_print(f"[quria] QC HTML             : {res['gallery']}")
+            _safe_print(f"[quria] QC manifest         : {res['manifest']}")
+            _safe_print(f"[quria] Contact sheets ({len(res['sheets'])}) : {res['sheets_dir']}")
+            _safe_print(
+                f"[quria] Unpaired template   : {res['template']} "
+                f"({res['unpaired_official_count']} unpaired official PNGs)"
+            )
+            _safe_print("[quria] Active official assets unchanged; choices are proposals only.")
+            return 0
+
+        _safe_print(f"[quria] QC is not available for module '{module.module_id}'.", file=sys.stderr)
+        return 2
+
+    if args.command == "run":
+        report = module.preflight(config)
+        if not report.ok:
+            _safe_print(f"[quria] Preflight check failed for module '{module.module_id}':", file=sys.stderr)
+            for line in report.summary_lines():
+                _safe_print(f"  {line}", file=sys.stderr)
+            return 2
+
+        if args.no_render_drafts:
+            render_drafts_opt: Optional[bool] = False
+        elif args.render_drafts:
+            render_drafts_opt = True
+        else:
+            render_drafts_opt = None
+
+        try:
+            res = module.run(
+                config,
+                apply_stage=args.apply,
+                recolor=args.recolor,
+                render_drafts=render_drafts_opt,
+                embed_images=args.embed_images,
+                allow_network=allow_network,
+            )
+        except NotImplementedError as err:
+            _safe_print(f"[quria] {err}", file=sys.stderr)
+            return 3
+
+        if isinstance(module, CaravanTextureModule):
+            stats = Counter(d.mapping_status for d in res.decisions)
+            _safe_print(f"[quria] Caravan: {len(res.decisions)} JP names | {dict(stats)}")
+            for d in res.decisions:
+                if d.mapping_status in {"CONFLICT", "UNMAPPED_JP_NAME", "SKIPPED"}:
+                    _safe_print(f"{d.filename}: {d.reason}")
+            _safe_print(f"Coverage: {res.reports['coverage_report']}")
+            _safe_print(f"Preview: {res.reports['gallery']}")
+            return 0
+        counts = Counter(d.bucket for d in res.decisions)
+        mode = "SERIF-RUN" if module.module_id == "serif" else ("STAGE-EXACT" if args.apply else "DRY-RUN")
+        _safe_print(f"[quria] {APP_BRANDING} -- {module.display_name} ({mode})")
+        _safe_print(f"  - DB Schema Detected   : {res.schema_kind}")
+        _safe_print(f"  - Total JP Textures    : {len(res.decisions)}")
+        if len(res.decisions) == 0 and res.calibration_summary:
+            _safe_print(f"  ! {res.calibration_summary}")
+        buckets_to_show = (
+            (BUCKET_EXISTING, BUCKET_EXACT_MATCH, BUCKET_MISSING_MASTER, BUCKET_UNMAPPED_TEXT, BUCKET_SPECIAL_STYLE)
+            if module.module_id == "serif"
+            else (
+                BUCKET_EXISTING,
+                BUCKET_EXACT_MATCH,
+                BUCKET_NEEDS_RECOLOR,
+                BUCKET_MISSING_MASTER,
+                BUCKET_SPECIAL_STYLE,
+            )
+        )
+        for bucket in buckets_to_show:
+            _safe_print(f"  - {bucket:22s}: {counts[bucket]}")
+        if module.module_id == "serif":
+            _safe_print(f"  - Dimension Audit      : {res.reports['dimension_audit']}")
+            _safe_print(f"  - {res.calibration_summary}")
+        if res.unmapped_count > 0:
+            if module.module_id == "serif":
+                _safe_print(
+                    f"  ! WARNING: {res.unmapped_count} unmapped Serif line(s) detected -- "
+                    f"fill {res.reports.get('unmapped_serifs')} or serif_overrides.json"
+                )
+            else:
+                _safe_print(
+                    f"  ! WARNING: {res.unmapped_count} unmapped JP character name(s) detected -- "
+                    f"see {res.reports.get('unmapped_names')}"
+                )
+        _safe_print(f"  - Coverage Report      : {res.reports['coverage_report']}")
+        _safe_print(f"  - Visual Gallery       : {res.reports['gallery']}")
+        return 0
+
+    if args.command == "preview":
+        try:
+            res = module.build_previews(
+                config,
+                embed_images=args.embed_images,
+                output_html=args.output_html,
+                allow_network=allow_network,
+            )
+        except NotImplementedError as err:
+            _safe_print(f"[quria] {err}", file=sys.stderr)
+            return 3
+        if isinstance(module, CaravanTextureModule):
+            _safe_print(f"[quria] Caravan preview: {res['gallery']}")
+            return 0
+        mode = "Base64 self-contained" if res["embed_images"] else f"Relative links ({res['jp_ref_copied']} jp_ref)"
+        total_sheets = sum(len(v) for v in res.get("sheets", {}).values())
+        _safe_print(f"[quria] Built gallery ({mode}): {res['gallery']}")
+        _safe_print(f"[quria] Generated {total_sheets} PNG contact sheet(s).")
+        return 0
+
+    if args.command == "validate":
+        try:
+            summary = module.validate(
+                config,
+                check_git_clean=not args.no_git_check,
+                allow_network=allow_network,
+            )
+        except NotImplementedError as err:
+            _safe_print(f"[quria] {err}", file=sys.stderr)
+            return 3
+        if isinstance(module, CaravanTextureModule):
+            _safe_print(f"[quria] Caravan validation passed: {summary.bucket_counts}")
+            return 0
+        _safe_print("[quria] QA validation passed:")
+        _safe_print(f"  - Unique active filenames : {summary.unique_active_filenames}")
+        _safe_print(f"  - VA-parity pairs checked : {summary.va_parity_checked}")
+        _safe_print(f"  - Staged exact clones     : {summary.staged_exact_count} ({summary.staged_exact_padded} padded)")
+        _safe_print(f"  - Staged recolors         : {summary.staged_recolor_count} ({summary.staged_recolor_padded} padded)")
+        _safe_print(f"  - Missing-master copies   : {summary.missing_master_count}")
+        _safe_print(f"  - Draft-rendered PNGs     : {summary.draft_rendered_count}")
+        _safe_print(f"  - Unmapped JP guardrail   : {summary.unmapped_jp_count}")
+        return 0
+
+    if args.command == "promote":
+        try:
+            selection = {}
+            if isinstance(module, CaravanTextureModule) and args.ids is not None:
+                ids = [value.strip() for value in args.ids.split(",")]
+                if not all(len(value) == 6 and value.isascii() and value.isdigit() for value in ids):
+                    raise ValueError("Expected comma-separated six-digit Caravan unit IDs")
+                selection["approved_ids"] = {int(value) for value in ids}
+            res = module.promote(
+                config,
+                **selection,
+                apply_changes=args.apply,
+                fan_out=not args.no_fan_out,
+                move_files=args.move,
+                from_exact_dir=args.from_exact_dir,
+                from_recolor_dir=args.from_recolor_dir,
+                from_refit_dir=args.from_refit_dir,
+                from_draft_dir=args.from_draft_dir,
+                allow_network=allow_network,
+            )
+        except NotImplementedError as err:
+            _safe_print(f"[quria] {err}", file=sys.stderr)
+            return 3
+        mode = "APPLY" if args.apply else "DRY-RUN"
+        _safe_print(f"[quria] Promote ({mode}):")
+        if isinstance(module, CaravanTextureModule):
+            for _, target in res.promoted_caravan:
+                _safe_print(f"  {target}")
+            for path, reason in res.skipped:
+                _safe_print(f"  Skipped {path.name}: {reason}")
+            _safe_print(f"Caravan: {len(res.promoted_caravan)} | Skipped: {len(res.skipped)}")
+            return 0
+        _safe_print(f"  - Global/ (add-only)   : {len(res.promoted_global)}")
+        _safe_print(f"  - Re_Color/            : {len(res.promoted_recolor)}")
+        _safe_print(f"  - Re_Fit/              : {len(res.promoted_refit)}")
+        _safe_print(f"  - Re_Image/            : {len(res.promoted_reimage)}")
+        _safe_print(f"  - Alt fan-out          : {len(res.fanned_out)}")
+        _safe_print(f"  - Skipped              : {len(res.skipped)}")
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

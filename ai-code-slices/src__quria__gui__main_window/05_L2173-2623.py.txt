@@ -1,0 +1,451 @@
+    def _on_worker_error(self, task_name: str, error_msg: str) -> None:
+        self.progress_bar.setRange(0, 1)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat(f"Failed: {task_name}")
+        self._set_action_buttons_enabled(True)
+        self._log(f"[ERROR] {task_name}: {error_msg}")
+        QMessageBox.critical(self, f"{task_name.title()} Failed", error_msg)
+
+    def _update_badges_and_table(self) -> None:
+        counts = Counter(d.bucket for d in self.decisions)
+        draft_n = sum(1 for d in self.decisions if d.draft_rendered)
+        unmapped_n = sum(
+            1
+            for d in self.decisions
+            if d.mapping_status in {"UNMAPPED_JP_NAME", "UNMAPPED_TEXT"} or d.bucket == BUCKET_UNMAPPED_TEXT
+        )
+
+        for key, predicate in self._serif_filters.items():
+            self.badge_buttons[key].set_count(sum(predicate(d) for d in self.decisions))
+        self.badge_buttons["ALL"].set_count(len(self.decisions))
+        self.badge_buttons[BUCKET_EXACT_MATCH].set_count(counts[BUCKET_EXACT_MATCH])
+        self.badge_buttons[BUCKET_NEEDS_RECOLOR].set_count(counts[BUCKET_NEEDS_RECOLOR])
+        self.badge_buttons["DRAFT_RENDERED"].set_count(draft_n)
+        self.badge_buttons[BUCKET_MISSING_MASTER].set_count(counts[BUCKET_MISSING_MASTER])
+        self.badge_buttons["UNMAPPED_JP"].set_count(unmapped_n)
+        self.badge_buttons[BUCKET_SPECIAL_STYLE].set_count(counts[BUCKET_SPECIAL_STYLE])
+        existing_n = sum(1 for d in self.decisions if d.bucket == BUCKET_EXISTING or d.active_en_path is not None)
+        self.badge_buttons[BUCKET_EXISTING].set_count(existing_n)
+        self._apply_table_filter()
+
+    def _set_bucket_filter(self, key: str) -> None:
+        self._active_filter = key
+        for k, btn in self.badge_buttons.items():
+            btn.set_active(k == key)
+        self._apply_table_filter()
+
+    _serif_filters = {
+        "PADDED": lambda d: d.padded,
+        "DIMENSION_MISMATCH": lambda d: d.mapping_status == "DIMENSION_MISMATCH",
+        "TWO_LINE": lambda d: d.suspected_two_line,
+        "SQUEEZE": lambda d: d.scale_x < 1,
+        "OVER_LIMIT_PROPOSAL": lambda d: bool(getattr(d, "limit_exceeded", False)),
+    }
+
+    def _apply_table_filter(self) -> None:
+        query = self.search_input.text().strip().lower()
+        is_serif = self.active_module_id == "serif"
+        filtered: list[TriageDecision] = []
+        for dec in self.decisions:
+            if self._active_filter in self._serif_filters:
+                if not self._serif_filters[self._active_filter](dec):
+                    continue
+            elif self._active_filter == "DRAFT_RENDERED":
+                if not dec.draft_rendered:
+                    continue
+            elif self._active_filter == "UNMAPPED_JP":
+                if not (dec.mapping_status in {"UNMAPPED_JP_NAME", "UNMAPPED_TEXT"} or dec.bucket == BUCKET_UNMAPPED_TEXT):
+                    continue
+            elif self._active_filter == BUCKET_EXISTING:
+                if not (dec.bucket == BUCKET_EXISTING or dec.active_en_path is not None):
+                    continue
+            elif self._active_filter != "ALL" and dec.bucket != self._active_filter:
+                continue
+
+            if query:
+                haystack = (
+                    f"{dec.texture_id} {dec.unit_id or ''} {dec.variant} {dec.variant_label} "
+                    f"{dec.unit_name} {dec.unit_name_jp} {dec.folder_name} {dec.voice_en} "
+                    f"{dec.source_text_jp} {dec.target_text_en} {dec.bucket} {dec.problem} {dec.dimension_action} "
+                    f"{dec.mapping_status}"
+                ).lower()
+                if query not in haystack:
+                    continue
+            filtered.append(dec)
+
+        self._filtered_decisions = filtered
+        self.table.setRowCount(len(filtered))
+        for row_idx, dec in enumerate(filtered):
+            if self.active_module_id == "caravan":
+                vals = [
+                    f"{dec.texture_id:06d}", dec.mapping_status, dec.target_text_en, dec.unit_name_jp,
+                    dec.name_source, dec.jp_dimensions, dec.reason,
+                    str(dec.source_en_path or ""), str(dec.active_en_path or ""),
+                ]
+            elif is_serif:
+                uid_disp = str(dec.unit_id if dec.unit_id is not None else dec.texture_id)
+                var_disp = f"{dec.variant} ({dec.variant_label})" if dec.variant_label else dec.variant
+                char_disp = dec.unit_name or dec.unit_name_jp or "(Unknown)"
+                vals = [
+                    uid_disp, var_disp, dec.bucket, char_disp, dec.jp_dimensions, dec.en_dimensions,
+                    dec.problem or dec.dimension_action, "Two-line?" if dec.suspected_two_line else "",
+                    ("! " if dec.scale_x < .70 or getattr(dec, "height_ratio", 1.0) < 1.0 else "") + f"{dec.scale_x * 100:.1f}%",
+                    dec.target_text_en, dec.source_text_jp, dec.folder_name, dec.en_source_label, str(dec.active_en_path or "Not installed"),
+                    f"{dec.ink_bbox} / {dec.visible_ink_bbox}", dec.proposal, str(dec.source_en_path or ""),
+                    f"{getattr(dec, 'resize_scale', 1.0) * 100:.1f}%",
+                    f"{getattr(dec, 'height_ratio', 1.0) * 100:.1f}%",
+                    "OVER_LIMIT_PROPOSAL" if getattr(dec, "limit_exceeded", False) else "",
+                ]
+            else:
+                en_disp = dec.unit_name or (f"(UNMAPPED: {dec.unit_name_jp})" if dec.unit_name_jp else "(Unmapped)")
+                vals = [
+                    str(dec.texture_id),
+                    "NONE" if dec.bucket == BUCKET_SPECIAL_STYLE else dec.bucket,
+                    en_disp,
+                    dec.unit_name_jp,
+                    dec.target_style,
+                    dec.jp_dimensions,
+                    dec.voice_en,
+                    dec.folder_name,
+                    "Present" if dec.active_en_path else "Missing",
+                ]
+            for col_idx, val in enumerate(vals):
+                item = QTableWidgetItem(val)
+                if self.active_module_id == "caravan":
+                    item.setToolTip(f"{val}\n{dec.reason}")
+                elif is_serif:
+                    item.setToolTip(
+                        f"{val}\nEN Source / Reference — {dec.en_source_label}"
+                        f"\nActive in Patch — {dec.active_en_path or 'Not installed'}"
+                        f"\nProblem / Diagnosis — {dec.problem}"
+                        f"\nSquash — {dec.scale_x * 100:.1f}%"
+                        f"\nResize — {getattr(dec, 'resize_scale', 1.0) * 100:.1f}%"
+                        f"\nHeight ratio — {getattr(dec, 'height_ratio', 1.0) * 100:.1f}%"
+                        f"\nLimit exceeded — {getattr(dec, 'limit_exceeded', False)}"
+                        f"\nRaw ink — {dec.ink_bbox}\nVisible ink — {dec.visible_ink_bbox}"
+                        f"\nProposal / Next Step — {dec.proposal}\n{dec.reason}"
+                    )
+                    if getattr(dec, "limit_exceeded", False) and col_idx == 19:
+                        item.setBackground(QColor("#991b1b"))
+                        item.setForeground(QColor("#ffffff"))
+                elif col_idx == 8 and dec.active_en_path:
+                    item.setToolTip(str(dec.active_en_path))
+                self.table.setItem(row_idx, col_idx, item)
+        self._on_row_selected()
+
+    def _pipeline_menu(self, pos: QPoint) -> None:
+        row = self.table.rowAt(pos.y())
+        if not 0 <= row < len(self._filtered_decisions):
+            return
+        dec = self._filtered_decisions[row]
+        paths = [
+            ("JP Source", dec.jp_path),
+            ("Staged / Product", dec.output_path),
+            ("Active EN", dec.active_en_path),
+            ("Global Reference", dec.reference_path),
+        ]
+        if dec.source_en_path and all(dec.source_en_path != path for _, path in paths):
+            paths.append(("EN Source", dec.source_en_path))
+        menu = file_menu(self.table, paths)
+        show_file_menu(menu, self.table.viewport().mapToGlobal(pos))
+
+    def _dropped_png(self, event: QDropEvent) -> Path | None:
+        if self._closing or self._syncing_jp:
+            return None
+        path = local_drop_path(event)
+        if path and path.name.casefold().startswith(("chara_name_", "chara_serif_", "caravan_buddy_name_")):
+            if path.suffix.casefold() == ".png" and path.is_file():
+                return path
+        return None
+
+    def _dropped_tl_csv(self, event: QDropEvent) -> Path | None:
+        if self._closing or self._worker or self.active_module_id != "serif":
+            return None
+        path = local_drop_path(event)
+        return path if path and path.suffix.casefold() == ".csv" and path.is_file() else None
+
+    def dragEnterEvent(self, event) -> None:
+        if self._dropped_png(event) or self._dropped_tl_csv(event):
+            accept_path_drop(event)
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:
+        csv_path = self._dropped_tl_csv(event)
+        if csv_path:
+            accept_path_drop(event)
+            self._preview_tl_csv(csv_path)
+            return
+        path = self._dropped_png(event)
+        if path is None:
+            event.ignore()
+            return
+        accept_path_drop(event)
+        self._locate_png(path.name)
+
+    def _locate_png(self, filename: str) -> None:
+        key = filename.casefold()
+        match = next((dec for dec in self.decisions if dec.filename.casefold() == key), None)
+        if match is None:
+            mode = "Serif" if key.startswith("chara_serif_") else "Name"
+            if key.startswith("caravan_buddy_name_"):
+                mode = "Caravan"
+            reason = f"{filename} is absent from the current results." if self.decisions else "No results loaded."
+            message = f"{reason} Choose {mode} and Run Pipeline to locate this file."
+            self._log(message)
+            self.statusBar().showMessage(message, 7000)
+            return
+        if match not in self._filtered_decisions:
+            with QSignalBlocker(self.search_input):
+                self.search_input.clear()
+            self._set_bucket_filter("ALL")
+        row = self._filtered_decisions.index(match)
+        self.name_tabs.setCurrentIndex(0)
+        self.table.setCurrentCell(row, 0)
+        self.table.scrollToItem(self.table.item(row, 0))
+        self.table.setFocus()
+
+    def _selected_decision(self) -> Optional[TriageDecision]:
+        row = self.table.currentRow()
+        if 0 <= row < len(self._filtered_decisions):
+            return self._filtered_decisions[row]
+        return None
+
+    def _on_row_selected(self) -> None:
+        dec = self._selected_decision()
+        if dec is None:
+            self.preview_jp.set_image_path(None)
+            self.preview_ref.set_image_path(None)
+            self.preview_existing.set_image_path(None)
+            self.preview_en.set_image_path(None)
+            self.ref_preview_slot.hide()
+            self.existing_preview_slot.hide()
+            self.en_preview_slot.show()
+            self.btn_approve_one.setEnabled(False)
+            self.btn_reject_one.setEnabled(False)
+            self.btn_add_override.setEnabled(False)
+            return
+
+        is_serif = self.active_module_id == "serif"
+        if not self.preview_jp.set_image_path(dec.jp_path) and dec.jp_path and self.active_module_id != "caravan":
+            self.jp_bar.inspect_failure(self.config, dec.jp_path)
+        out_path = getattr(dec, "output_path", None)
+        out_exists = bool(out_path and out_path.is_file())
+        out_res = out_path.resolve() if out_exists and out_path is not None else None
+        if is_serif:
+            self.jp_preview_title.setText(f"JP Datamine ({dec.jp_dimensions})")
+            active_path = getattr(dec, "active_en_path", None)
+            active_exists = bool(active_path and active_path.is_file())
+            active_res = active_path.resolve() if active_exists and active_path is not None else None
+            ref_path = getattr(dec, "reference_path", None)
+            src_path = getattr(dec, "source_en_path", None)
+
+            if ref_path and ref_path.is_file() and ref_path.resolve() not in {active_res, out_res}:
+                ref_label = getattr(dec, "reference_label", "") or getattr(dec, "en_source_label", "") or "Original"
+                ref_dims = getattr(dec, "reference_dimensions", "") or getattr(dec, "en_dimensions", "") or "—"
+                self.ref_preview_title.setText(f"Global Datamine — {ref_label} ({ref_dims})")
+                self.preview_ref.set_image_path(ref_path)
+                self.ref_preview_slot.show()
+            elif src_path and src_path.is_file() and src_path.resolve() not in {active_res, out_res}:
+                src_label = getattr(dec, "en_source_label", "") or "EN Reference"
+                src_dims = getattr(dec, "en_dimensions", "") or "—"
+                self.ref_preview_title.setText(f"EN Reference — {src_label} ({src_dims})")
+                self.preview_ref.set_image_path(src_path)
+                self.ref_preview_slot.show()
+            else:
+                self.preview_ref.set_image_path(None)
+                self.ref_preview_slot.hide()
+
+            if active_exists and active_path is not None and active_res != out_res:
+                act_label = getattr(dec, "active_en_label", "") or "Installed"
+                act_dims = getattr(dec, "active_en_dimensions", "") or "—"
+                self.existing_preview_title.setText(f"Existing — {act_label} ({act_dims})")
+                self.preview_existing.set_image_path(active_path)
+                self.existing_preview_slot.show()
+            else:
+                self.preview_existing.set_image_path(None)
+                self.existing_preview_slot.hide()
+
+            self.preview_en.set_image_path(out_path if out_exists else None)
+            if out_exists:
+                self.en_preview_slot.show()
+            elif self.ref_preview_slot.isVisible() or self.existing_preview_slot.isVisible():
+                self.en_preview_slot.hide()
+            else:
+                self.en_preview_slot.show()
+        else:
+            self.ref_preview_slot.hide()
+            self.existing_preview_slot.hide()
+            self.preview_ref.set_image_path(None)
+            self.preview_existing.set_image_path(None)
+            self.en_preview_slot.show()
+            en_target = out_path if out_exists else dec.source_en_path
+            if self.active_module_id == "caravan":
+                en_target = en_target or dec.active_en_path
+                self.en_preview_title.setText(dec.target_text_en or dec.mapping_status.title())
+                self.preview_meta_lbl.setText(f"{dec.texture_id:06d} · {dec.reason}")
+                self.btn_approve_one.setText("Approve & Promote Selected")
+                self.btn_approve_one.setEnabled(bool(dec.draft_rendered and out_exists))
+                self.preview_en.set_image_path(en_target)
+                return
+            self.preview_en.set_image_path(en_target)
+
+        if (is_serif and dec.dimension_action in {
+                "SQUEEZE", "WIDTH_SQUEEZE", "TWO_LINE_UNWRAPPED", "EDGE_CLEANED",
+                "ENLARGED", "RESIZED", "REFRAME_REVIEW", "OVER_LIMIT_PROPOSAL",
+            } and not dec.draft_rendered and dec.output_path and dec.output_path.is_file()):
+            if getattr(dec, "limit_exceeded", False):
+                self.en_preview_title.setText(
+                    f"Product — OVER_LIMIT_PROPOSAL · Squash {dec.scale_x * 100:.1f}% · "
+                    f"Resize {getattr(dec, 'resize_scale', 1.0) * 100:.1f}% · manual review (→ Re_Fit/)"
+                )
+                self.btn_approve_one.setText("Approve Proposal → Re_Fit/")
+            else:
+                self.en_preview_title.setText(
+                    f"Product — EN Squash {dec.scale_x * 100:.1f}% · Resize "
+                    f"{getattr(dec, 'resize_scale', 1.0) * 100:.1f}% (→ Re_Fit/)"
+                )
+                self.btn_approve_one.setText("Approve → Re_Fit/")
+            can_approve = True
+        elif dec.draft_rendered and dec.output_path and dec.output_path.is_file():
+            if getattr(dec, "limit_exceeded", False):
+                self.en_preview_title.setText(
+                    "Product — OVER_LIMIT_PROPOSAL — draft · manual review (→ Re_Image/)"
+                    if is_serif else "OVER_LIMIT_PROPOSAL — draft · manual review (→ Re_Image/)"
+                )
+                self.btn_approve_one.setText("Approve Proposal → Re_Image/")
+            else:
+                self.en_preview_title.setText(
+                    f"Product — Draft Rendered ({dec.jp_dimensions}) (→ Re_Image/)"
+                    if is_serif else "EN Draft Rendered (→ Re_Image/)"
+                )
+                self.btn_approve_one.setText("Approve → Re_Image/")
+            can_approve = True
+        elif dec.bucket == BUCKET_NEEDS_RECOLOR and dec.output_path and dec.output_path.is_file():
+            self.en_preview_title.setText("EN 2D LUT Recolored (→ Re_Color/)")
+            self.btn_approve_one.setText("Approve → Re_Color/")
+            can_approve = True
+        elif dec.bucket == BUCKET_EXACT_MATCH and dec.output_path and dec.output_path.is_file():
+            self.en_preview_title.setText(
+                f"Product — Staged Exact Match ({dec.jp_dimensions}) (→ Global/ Add-Only)"
+                if is_serif else "EN Staged Exact Match (→ Global/ Add-Only)"
+            )
+            self.btn_approve_one.setText("Approve → Global/ (Add-Only)")
+            can_approve = True
+        else:
+            self.en_preview_title.setText("Product" if is_serif else "EN Active Reference")
+            self.btn_approve_one.setText("Approve & Promote Selected")
+            can_approve = False
+
+        if dec.active_en_path:
+            self.btn_approve_one.setText("Already installed (review only)")
+        self.btn_approve_one.setEnabled(can_approve and not dec.active_en_path)
+        self.btn_reject_one.setEnabled(bool(dec.output_path and dec.output_path.is_file()))
+        if is_serif:
+            self.btn_add_override.setEnabled(dec.unit_id is not None)
+            uid = dec.unit_id if dec.unit_id is not None else dec.texture_id
+            var_tag = f"_{dec.variant}" if dec.variant and dec.variant != "base" else "base"
+            self.preview_meta_lbl.setText(
+                f"Unit {uid} ({var_tag} • {dec.variant_label}) | {dec.unit_name or '(Unknown)'} | "
+                f"{dec.jp_dimensions} | {dec.reason}"
+            )
+        else:
+            self.btn_add_override.setEnabled(dec.mapping_status == "UNMAPPED_JP_NAME" or bool(dec.unit_name_jp))
+            pad_note = f" | Padded {dec.padding_offset}" if dec.padded else ""
+            self.preview_meta_lbl.setText(
+                f"ID {dec.texture_id} | {dec.unit_name or '(Unmapped)'} | {dec.target_style} | "
+                f"{dec.jp_dimensions}{pad_note} | {dec.reason}"
+            )
+
+    def _set_preview_zoom(self, mode: str) -> None:
+        self.preview_jp.set_zoom_mode(mode)
+        self.preview_ref.set_zoom_mode(mode)
+        self.preview_existing.set_zoom_mode(mode)
+        self.preview_en.set_zoom_mode(mode)
+
+    def _approve_selected_item(self) -> None:
+        dec = self._selected_decision()
+        if dec is None:
+            return
+        if self.active_module_id == "caravan":
+            self._promote_caravan([dec] if dec.draft_rendered else [])
+            return
+        module = self.registry.get(self.active_module_id)
+        assert isinstance(module, (NameTextureModule, SerifTextureModule))
+        try:
+            dest = module.approve_single(self.config, dec)
+            self._log(f"Approved {dec.filename} -> {dest}")
+            self.refresh_preflight()
+        except Exception as err:
+            QMessageBox.critical(self, "Approve Failed", str(err))
+
+    def _reject_selected_item(self) -> None:
+        dec = self._selected_decision()
+        if dec is None or dec.output_path is None:
+            return
+        module = self.registry.get(self.active_module_id)
+        assert isinstance(module, (NameTextureModule, SerifTextureModule))
+        try:
+            module.reject_staged(self.config, dec.output_path)
+            self._log(f"Rejected & removed staged file: {dec.output_path}")
+            self.preview_en.set_image_path(None)
+            self.btn_approve_one.setEnabled(False)
+            self.btn_reject_one.setEnabled(False)
+        except Exception as err:
+            QMessageBox.critical(self, "Reject Failed", str(err))
+
+    def _add_override_for_selected(self) -> None:
+        dec = self._selected_decision()
+        if dec is None:
+            return
+        if self.active_module_id == "serif":
+            if dec.mapping_status == "NO_METADATA":
+                uid = dec.unit_id if dec.unit_id is not None else dec.texture_id
+                QMessageBox.information(
+                    self, "Missing Serif metadata",
+                    f"Unit {uid} was missing from the Master DB used for this run. "
+                    "Quria cannot apply an English override to this row.\n\n"
+                    "Check JP sources, then choose Switch to Kyouka DB or Update JP sources if offered. "
+                    "Choose Run Pipeline with the updated Master DB before editing the text.",
+                )
+                return
+            if dec.unit_id is None:
+                return
+            dlg = SerifOverrideDialog(dec, parent=self, config=self.config)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            en_val, jp_val = dlg.values()
+            if not en_val:
+                return
+            ovr_path = self.config.serif_overrides_path or (self.config.base_dir / "serif_overrides.json")
+            saved = add_serif_override(ovr_path, dec.unit_id, dec.variant or "base", en_val, jp_val)
+            self.row_serif_overrides.local_edit.setText(str(saved))
+            self._invalidate_tl()
+            self._log(
+                f"Saved Serif override {dec.unit_id} ({dec.variant or 'base'}) -> {en_val!r} in {saved}. "
+                "Re-run Serif pipeline to render draft."
+            )
+            return
+
+        jp_token = dec.unmapped_tokens[0] if dec.unmapped_tokens else dec.unit_name_jp
+        if not jp_token:
+            return
+        en_val, ok = QInputDialog.getText(
+            self,
+            "Add JP → EN Character Override",
+            f"Enter canonical English spelling for JP name '{jp_token}':",
+        )
+        if not ok or not en_val.strip():
+            return
+        ovr_path = self.config.name_overrides_path or (self.config.base_dir / "name_overrides.json")
+        saved = add_jp_override(ovr_path, jp_token, en_val.strip())
+        self.row_overrides.local_edit.setText(str(saved))
+        self._log(f"Saved override '{jp_token}' -> '{en_val.strip()}' in {saved}. Re-run pipeline to apply.")
+
+
+def launch_gui(config_path: Optional[Path] = None) -> int:
+    """Entry point for `quria gui` / `quria-gui`."""
+    app = QApplication.instance() or QApplication(sys.argv)
+    window = QuriaMainWindow(config_path=config_path)
+    window.show()
+    return int(app.exec())

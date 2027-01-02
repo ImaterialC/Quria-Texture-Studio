@@ -1,0 +1,552 @@
+    @Slot()
+    def _jp_checked(self) -> None:
+        worker = self._jp_check_worker
+        assert worker is not None
+        snapshot = self._checking_config
+        self._checking_config = None
+        self._jp_check_worker = None
+        worker.deleteLater()
+        if self._closing:
+            self.close()
+            return
+        self.jp_bar.setEnabled(True)
+        self._invalidate_changed_sources()
+        if snapshot is not self._jp_snapshot:
+            return
+        report = worker.result or JPCheck(warnings=[str(worker.error or "Check interrupted")])
+        self.jp_bar.present(report)
+        self._log(self.jp_bar.status.text())
+
+    def _update_jp(self) -> None:
+        if self._closing or self._worker or self._jp_check_worker:
+            return
+        self._sync_config_from_fields()
+        if not self.jp_bar.actionable:
+            return
+        if not self.config.kyouka_sync.root:
+            self.jp_bar.show_message("Set the Kyouka installation folder in Sources before updating.")
+            return
+        cfg = deepcopy(self.config)
+        repair = self.jp_bar.repair
+        self._start_worker("jp_sync", lambda: sync_jp(cfg, repair_paths=[repair] if repair else None))
+
+    def _start_worker(self, task_name: str, fn) -> None:
+        if self._closing or self._worker is not None:
+            return
+        worker = TaskWorker(task_name, fn, parent=self)
+        self._worker = worker
+        worker.finished.connect(self._worker_finished)
+        self.progress_bar.setRange(0, 0)
+        self.progress_bar.setFormat(f"Running: {task_name}...")
+        self._set_action_buttons_enabled(False)
+        if self.active_module_id == "caravan" or task_name == "serif_ocr" or task_name.startswith("tl_"):
+            self.centralWidget().setEnabled(False)
+        if self._syncing_jp:
+            self.jp_bar.show_message("Updating JP sources…")
+            self.centralWidget().setEnabled(False)
+        worker.start()
+
+    @Slot()
+    def _worker_finished(self) -> None:
+        worker = self._worker
+        assert worker is not None
+        self._worker = None
+        worker.deleteLater()
+        if self._closing:
+            self.close()
+            return
+        if self.active_module_id == "caravan" or worker.task_name in {"jp_sync", "serif_ocr"} or worker.task_name.startswith("tl_"):
+            self.centralWidget().setEnabled(True)
+        if worker.task_name == "jp_sync":
+            self._set_action_buttons_enabled(True)
+            self._finish_jp_sync(worker.result, worker.error)
+        elif worker.error:
+            if isinstance(worker.error, InvalidPNGHeader):
+                self.jp_bar.inspect_failure(self.config, worker.error.path)
+            self._on_worker_error(worker.task_name, str(worker.error))
+        else:
+            self._on_worker_success(worker.task_name, worker.result)
+
+    def _finish_jp_sync(self, result: JPSync | None, error: Exception | None) -> None:
+        # Failure or cancellation can follow a successful DB replacement or partial extraction.
+        if result is None:
+            result = JPSync(warnings=[str(error or "Sync interrupted. Check JP sources again.")])
+        summary = sync_summary(result)
+        self.progress_bar.setRange(0, 1)
+        self.progress_bar.setValue(int(result.status == "ok"))
+        self.progress_bar.setFormat(summary)
+        self._log(summary)
+        for warning in result.warnings:
+            self._log(warning)
+        for bundle, reason in result.failed.items():
+            self._log(f"{bundle}: {reason}")
+        repair = self.jp_bar.repair
+        self.jp_bar.reset(summary)
+        self.jp_bar.present(result)
+        if repair and result.status != "ok" and f"unit_{repair.stem}.unity3d" not in result.repaired:
+            self.jp_bar.inspect_failure(self.config, repair)
+        self._invalidate_reviews()
+        try:
+            self.refresh_preflight()
+        except Exception as exc:
+            self.preflight_pill.setText("Preflight failed")
+            self.preflight_pill.setToolTip(str(exc))
+            self._log(f"Preflight failed after JP sync: {exc}")
+
+    def _invalidate_reviews(self, *, serif_only: bool = False) -> None:
+        self.decisions = []
+        self._update_badges_and_table()
+        self.jp_preview_title.setText("JP Datamine")
+        self.en_preview_title.setText("EN Staged / Reference")
+        self.preview_meta_lbl.setText("Previous results are stale. Choose Run Pipeline to refresh.")
+        modules = ("serif",) if serif_only else tuple(self._qc_cache)
+        self._stale_galleries.update(modules)
+        self._on_row_selected()
+        self.name_gallery_path = None
+        self.btn_open_name_html.setEnabled(False)
+        for module in modules:
+            self._qc_cache[module].update(rows=[], gallery=None, sheets_dir=None)
+        self.qc_rows = []
+        self.qc_gallery_path = self.qc_sheets_dir = None
+        self.btn_qc_open_html.setEnabled(False)
+        self.btn_qc_open_sheets.setEnabled(False)
+        self._fill_qc_table()
+        self.qc_reference_label.setText("Official EN")
+        self.qc_candidate_label.setText("Candidate")
+        self._on_qc_row_selected()
+        reason = "Serif translations changed." if serif_only else "JP sources may have changed."
+        self.qc_status_lbl.setText(f"{reason} Generate QC again to refresh.")
+        self._log("Previous reviews are stale. Use Run Pipeline or Generate QC when ready.")
+
+    def _set_action_buttons_enabled(self, enabled: bool) -> None:
+        self.tl_bar.setEnabled(enabled)
+        self.btn_tl_check.setEnabled(enabled and self._tl_worker is None)
+        for btn in (
+            self.jp_bar.switch_db,
+            self.jp_bar.use_detected,
+            self.jp_bar.update_sources,
+            self.btn_preflight,
+            self.btn_run,
+            self.btn_serif_ocr,
+            self.btn_validate,
+            self.btn_promote_all,
+            self.btn_export_html,
+            self.btn_export_light_html,
+            self.btn_qc_generate,
+            self.btn_run_quality_control,
+            self.btn_mode_name,
+            self.btn_mode_serif,
+            self.btn_mode_caravan,
+        ):
+            btn.setEnabled(enabled)
+
+    def _invalidate_tl(self) -> None:
+        if self._tl_worker:
+            self._tl_worker.requestInterruption()
+        self._tl_snapshot = deepcopy(self.config)
+        self._tl_checked = None
+        self.btn_tl_import.hide()
+        self.tl_status.setText("TL unchecked")
+        self.tl_status.setToolTip("")
+
+    def _check_tl(self) -> None:
+        if self._closing or self._tl_worker:
+            return
+        self._sync_config_from_fields()
+        self._invalidate_tl()
+        cfg = self._tl_snapshot
+        self._tl_checking = cfg
+        self.tl_status.setText("Checking GitHub…")
+        self.btn_tl_check.setEnabled(False)
+
+        def check() -> TranslationCheck:
+            return check_github_serif_tl(cfg, cancelled=QThread.currentThread().isInterruptionRequested)
+
+        worker = TaskWorker("tl_check", check, parent=self)
+        self._tl_worker = worker
+        worker.finished.connect(self._finish_tl_check)
+        worker.start()
+
+    @Slot()
+    def _finish_tl_check(self) -> None:
+        worker = self._tl_worker
+        assert worker is not None
+        self._tl_worker = None
+        worker.deleteLater()
+        if self._closing:
+            self.close()
+            return
+        self.btn_tl_check.setEnabled(self._worker is None)
+        if self._tl_checking is not self._tl_snapshot:
+            return
+        if worker.error:
+            self.tl_status.setText("Check failed")
+            self._log(f"GitHub TL check failed: {worker.error}")
+            return
+        self._tl_checked = worker.result
+        result = self._tl_checked.result
+        self._log_tl_result(result)
+        self.tl_status.setText(f"{result.actionable} new • {len(result.rejected_rows)} rejected")
+        self.tl_status.setToolTip(result.summary())
+        self.btn_tl_import.setText(f"Import {result.actionable} Translation{'s' if result.actionable != 1 else ''}")
+        self.btn_tl_import.setVisible(result.actionable > 0)
+
+    def _log_tl_result(self, result: ImportResult) -> None:
+        self._log(f"Serif TL • {result.summary()}")
+        for issue in result.rejected_rows:
+            self._log(f"Rejected {issue}")
+
+    def _request_tl(self, *, offer_ocr: bool = True) -> None:
+        if self._closing or self._worker or self.active_module_id != "serif":
+            return
+        self._sync_config_from_fields()
+        cfg = deepcopy(self.config)
+        rows = list(self.decisions) or None
+        if offer_ocr and rows and any(
+            d.bucket == BUCKET_UNMAPPED_TEXT and not d.source_text_jp for d in rows
+        ):
+            choice = QMessageBox.question(
+                self, "Missing JP text", "Run Local OCR before export? Choose No to export only transcribed rows.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
+            )
+            if choice == QMessageBox.StandardButton.Cancel:
+                return
+            if choice == QMessageBox.StandardButton.Yes:
+                self._start_worker("tl_ocr", lambda: run_serif_ocr(cfg, decisions=rows))
+                return
+        target = cfg.github_tl
+        choice = QMessageBox.question(
+            self, "Request Translation (GitHub MCP)",
+            f"Upload the JP input CSV to {target.repo} on {target.branch} using local GitHub credentials?\n"
+            "Choose No to include the CSV directly in the prompt. Missing credentials also use inline CSV.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.No,
+        )
+        if choice != QMessageBox.StandardButton.Cancel:
+            push = choice == QMessageBox.StandardButton.Yes
+            self._start_worker("tl_export", lambda: export_serif_tl_batch(cfg, decisions=rows, push=push))
+
+    def _import_tl(self) -> None:
+        self._sync_config_from_fields()
+        checked = self._tl_checked
+        if checked and checked.result.actionable and self.active_module_id == "serif":
+            cfg = deepcopy(self.config)
+            self._start_worker("tl_import", lambda: sync_github_serif_tl(cfg, apply=True, checked=checked))
+
+    def _pick_tl_csv(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(self, "Import translated Serif CSV", "", "CSV (*.csv)")
+        if chosen:
+            self._preview_tl_csv(Path(chosen))
+
+    def _preview_tl_csv(self, path: Path) -> None:
+        self._sync_config_from_fields()
+        cfg = deepcopy(self.config)
+
+        def preview():
+            data = path.read_bytes()
+            return path, data, import_local_serif_csv(cfg, path, expected=data)
+
+        self._start_worker("tl_preview", preview)
+
+    def _confirm_tl_csv(self, path: Path, data: bytes, result: ImportResult) -> None:
+        self._log_tl_result(result)
+        summary = f"{path.name}\n{result.summary()}"
+        if not result.actionable:
+            QMessageBox.information(self, "Serif CSV", summary + "\nNothing to import. See the log for details.")
+            return
+        cfg = deepcopy(self.config)
+        answer = QMessageBox.question(self, "Import Serif CSV", summary + "\nImport new translations only?")
+        if answer == QMessageBox.StandardButton.Yes:
+            self._start_worker("tl_import", lambda: import_local_serif_csv(cfg, path, apply=True, expected=data))
+
+    def _finish_tl_import(self, result: ImportResult) -> None:
+        self._invalidate_tl()
+        self._log_tl_result(result)
+        self.tl_status.setText(f"{result.imported} imported")
+        if result.imported:
+            self._invalidate_reviews(serif_only=True)
+            self._log("Serif translations ready. Choose Run Pipeline to render new drafts.")
+
+    def _run_serif_ocr(self) -> None:
+        if self._worker or self.active_module_id != "serif":
+            return
+        if not self.decisions:
+            QMessageBox.information(self, "Local OCR", "Choose Run Pipeline first to identify missing Serif text.")
+            return
+        self._sync_config_from_fields()
+        config = deepcopy(self.config)
+        rows = list(self.decisions)
+        self._log("Checking unmapped Serif banners for missing JP text…")
+        self._start_worker("serif_ocr", lambda: run_serif_ocr(config, decisions=rows))
+
+    def _finish_serif_ocr(self, result: OcrResult) -> None:
+        self._log(result.summary())
+        for label, issues in (("Suspect", result.suspects), ("Failed", result.failures)):
+            for filename, reason in issues.items():
+                self._log(f"{label} {filename}: {reason}")
+        for dec in self.decisions:
+            update = result.updates.get(dec.filename)
+            if not update:
+                continue
+            dec.source_text_jp = update["jp_text"]
+            dec.target_text_en = update["en_text"]
+            if dec.target_text_en:
+                dec.mapping_status = "MAPPED"
+                dec.bucket = BUCKET_MISSING_MASTER
+                dec.text_source = "serif_dictionary"
+                dec.proposal = "Run Pipeline to render the matched translation."
+            dec.reason = result.suspects.get(dec.filename) or dec.proposal
+        self._update_badges_and_table()
+        if result.transcribed:
+            self._invalidate_tl()
+            self._log("Dictionary updated. Run Pipeline to refresh reports and drafts.")
+        if result.failures:
+            self.progress_bar.setFormat("Local OCR completed with failures")
+            QMessageBox.warning(self, "Local OCR", result.summary() + "\nSee the log for failed items.")
+
+    def _run_pipeline_async(self) -> None:
+        if self._syncing_jp:
+            return
+        self._sync_config_from_fields()
+        mod_id = self.active_module_id
+        module = self.registry.get(mod_id)
+        report = module.preflight(self.config)
+        if not report.ok:
+            QMessageBox.warning(
+                self,
+                "Preflight Missing Required Paths",
+                "Fix missing required sources/folders before running:\n\n" + "\n".join(report.summary_lines()),
+            )
+            return
+
+        apply_stage = self.chk_apply_stage.isChecked()
+        recolor = self.chk_recolor.isChecked()
+        render_drafts = mod_id == "caravan" or self.chk_drafts.isChecked()
+        embed = self.chk_embed_html.isChecked()
+        cfg = self.config
+
+        self._log(f"Starting {module.display_name} pipeline...")
+        self._start_worker(
+            "run",
+            lambda: module.run(
+                cfg,
+                apply_stage=apply_stage,
+                recolor=recolor,
+                render_drafts=render_drafts,
+                embed_images=embed,
+            ),
+        )
+
+    def _run_validate_async(self) -> None:
+        self._sync_config_from_fields()
+        module = self.registry.get(self.active_module_id)
+        cfg = self.config
+        self._log(f"Running fail-fast QA validation ({module.module_id})...")
+        self._start_worker("validate", lambda: module.validate(cfg, check_git_clean=True))
+
+    def _promote_caravan(self, selected: list[TriageDecision]) -> None:
+        if not selected:
+            QMessageBox.information(self, "Caravan", "No visible drafts to promote.")
+            return
+        self._sync_config_from_fields()
+        module = self.registry.get("caravan")
+        assert isinstance(module, CaravanTextureModule)
+        cfg = deepcopy(self.config)
+        lines = "\n".join(f"{d.texture_id:06d} · {d.target_text_en}" for d in selected)
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle("Approve Caravan drafts")
+        prompt.setText(f"Promote {len(selected)} reviewed draft(s) to {cfg.active_en_path}?")
+        prompt.setInformativeText(lines if len(selected) <= 20 else "Expand Details for all selected IDs.")
+        if len(selected) > 20:
+            prompt.setDetailedText(lines)
+        prompt.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        prompt.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if prompt.exec() == QMessageBox.StandardButton.Yes:
+            self._start_worker("promote", lambda: module.approve_reviewed(cfg, selected))
+
+    def _run_promote_all_async(self) -> None:
+        if self.active_module_id == "caravan":
+            self._promote_caravan([d for d in self._filtered_decisions if d.draft_rendered])
+            return
+        self._sync_config_from_fields()
+        is_serif = self.active_module_id == "serif"
+        body = (
+            "Promote reviewed Serif files?\n\n"
+            "• Staged_Exact_Match/ → Global/ (add only)\n"
+            "• Unwrapped_Review/ and Squeezed_Review/ → Re_Fit/<Character>/\n"
+            "• Draft_Rendered/ → Re_Image/<Character>/\n"
+            "• Existing files, Crunchyroll/ and Manual/ remain untouched."
+            if is_serif
+            else "Promote staged assets into active provenance folders?\n\n"
+            "• Staged_Exact_Match/  → Global/ (STRICT ADD-ONLY)\n"
+            "• Needs_Review_Recolored/ → Re_Color/\n"
+            "• Draft_Rendered/ → Re_Image/\n"
+            "• Manual/ remains strictly read-only."
+        )
+        reply = QMessageBox.question(self, "Confirm Promotion", body)
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        module = self.registry.get(self.active_module_id)
+        cfg = self.config
+        self._log(f"Promoting approved {module.module_id} assets...")
+        self._start_worker(
+            "promote",
+            lambda: module.promote(cfg, apply_changes=True, fan_out=(not is_serif)),
+        )
+
+    def _run_export_html_async(self, embed: bool) -> None:
+        if self._syncing_jp:
+            return
+        self._sync_config_from_fields()
+        module = self.registry.get(self.active_module_id)
+        cfg = self.config
+        report = module.preflight(cfg)
+        if not report.ok:
+            QMessageBox.warning(self, f"Invalid {module.display_name} inputs", "\n".join(report.summary_lines()))
+            return
+        label = "Self-Contained Base64 HTML" if embed else "Lightweight Relative HTML"
+        self._log(f"Exporting {label} ({module.module_id})...")
+        self._start_worker("preview", lambda: module.build_previews(cfg, embed_images=embed))
+
+    def _on_worker_success(self, task_name: str, result: object) -> None:
+        self.progress_bar.setRange(0, 1)
+        self.progress_bar.setValue(1)
+        self.progress_bar.setFormat(f"Completed: {task_name}")
+        self._set_action_buttons_enabled(True)
+
+        if task_name in {"serif_ocr", "tl_ocr"} and isinstance(result, OcrResult):
+            self._finish_serif_ocr(result)
+            if task_name == "tl_ocr":
+                self._request_tl(offer_ocr=False)
+        elif task_name == "tl_export" and isinstance(result, TranslationRequest):
+            self._log(result.summary())
+            if result.prompt:
+                show_request(self, result)
+            else:
+                QMessageBox.information(self, "Request Translation", result.summary())
+        elif task_name == "tl_preview":
+            self._confirm_tl_csv(*result)
+        elif task_name == "tl_import" and isinstance(result, ImportResult):
+            self._finish_tl_import(result)
+        elif task_name in {"name_qc", "serif_qc"} and isinstance(result, dict):
+            mod_key = "serif" if task_name == "serif_qc" else "name"
+            self.qc_rows = result["rows"]
+            self.qc_gallery_path = Path(result["gallery"])
+            self.qc_sheets_dir = Path(result["sheets_dir"]) if result.get("sheets_dir") else None
+            self._qc_cache[mod_key] = {
+                "rows": list(self.qc_rows),
+                "gallery": self.qc_gallery_path,
+                "sheets_dir": self.qc_sheets_dir,
+            }
+            self.btn_qc_open_html.setEnabled(self.qc_gallery_path.is_file())
+            self.btn_qc_open_sheets.setEnabled(bool(self.qc_sheets_dir and self.qc_sheets_dir.is_dir()))
+            self._fill_qc_table()
+            label = "Serif QC" if mod_key == "serif" else "Name QC"
+            self._log(
+                f"{label} generated: {result['rendered']}/{result['total']} candidate(s), "
+                f"HTML: {result['gallery']}"
+            )
+            extra = (
+                f" Missing-glyph items: {result.get('missing_glyph_items', 0)}. "
+                f"Contact sheets: {len(result.get('sheets') or [])}."
+                if mod_key == "serif"
+                else ""
+            )
+            self._show_report_dialog(
+                f"{label} ready", self.qc_gallery_path,
+                f"Rendered {result['rendered']} of {result['total']} QC items. "
+                f"Archived run: {result['run_id']}.{extra} Original files unchanged.",
+            )
+        elif task_name == "run" and isinstance(result, RunResult):
+            self._stale_galleries.discard(result.module_id)
+            self.decisions = result.decisions
+            if result.module_id == "caravan":
+                stats = Counter(d.mapping_status for d in self.decisions)
+                self._log(f"Caravan · {len(self.decisions)} JP names · {dict(stats)}")
+                self._log(f"Coverage: {result.reports['coverage_report']}")
+                for decision in self.decisions:
+                    if decision.mapping_status in {"CONFLICT", "UNMAPPED_JP_NAME", "SKIPPED"}:
+                        self._log(f"{decision.filename} · {decision.reason}")
+                self.search_input.clear()
+                self._set_bucket_filter("DRAFT_RENDERED" if stats["DRAFT"] else "ALL")
+            self.preview_meta_lbl.setText("Select a texture row to inspect JP and English previews.")
+            self.name_gallery_path = Path(result.reports["gallery"])
+            self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
+            self._update_badges_and_table()
+            invalid = next((d for d in self.decisions if d.mapping_status == "INVALID_PNG"), None)
+            if invalid and invalid.jp_path:
+                self.jp_bar.inspect_failure(self.config, invalid.jp_path)
+            is_serif = result.module_id == "serif"
+            self._log(
+                f"Run complete ({result.module_id}, {result.schema_kind}) — {len(result.decisions)} textures scanned, "
+                f"{result.unmapped_count} unmapped. Gallery: {result.reports['gallery']}"
+            )
+            if len(result.decisions) == 0 and result.calibration_summary:
+                self._log(f"[WARN] {result.calibration_summary}")
+            if result.module_id == "caravan":
+                if self.table.rowCount():
+                    self.table.setCurrentCell(0, 0)
+                self._on_row_selected()
+                return
+            if result.unmapped_count > 0:
+                if is_serif:
+                    QMessageBox.information(
+                        self,
+                        "Unmapped Serif Lines Detected",
+                        f"{result.unmapped_count} Serif banner(s) have no EN translation mapped and were "
+                        "safely skipped from rendering.\n\nChoose Run Local OCR for missing JP, filter by 'Unmapped Text' and click "
+                        "'Add / Edit EN Serif Text…', or fill reports/unmapped_serifs.csv.",
+                    )
+                else:
+                    QMessageBox.warning(
+                        self,
+                        "Unmapped JP Character Names Detected",
+                        f"{result.unmapped_count} unit(s) in master.db could not be mapped to English and were "
+                        "safely skipped from draft rendering.\n\nFilter by 'Unmapped JP' and click "
+                        "'Add JP → EN Override…' to map them.",
+                    )
+        elif task_name == "validate" and isinstance(result, ValidationSummary):
+            if self.active_module_id == "caravan":
+                self._log(f"Caravan validation passed · {result.bucket_counts}")
+                return
+            self._log(
+                f"QA PASSED — unique={result.unique_active_filenames}, va_parity={result.va_parity_checked}, "
+                f"exact={result.staged_exact_count}, recolor={result.staged_recolor_count}, "
+                f"drafts={result.draft_rendered_count}, unmapped={result.unmapped_jp_count}"
+            )
+            QMessageBox.information(self, "QA Validation Passed", "All Quria safety and QA checks passed!")
+        elif task_name == "promote" and isinstance(result, PromoteResult):
+            if self.active_module_id == "caravan":
+                installed = {target.name: target for _, target in result.promoted_caravan}
+                skipped = {path.name: reason for path, reason in result.skipped}
+                for d in self.decisions:
+                    if d.filename in installed:
+                        d.active_en_path = installed[d.filename]
+                        d.mapping_status, d.bucket = "INSTALLED", BUCKET_EXISTING
+                        d.reason = f"Promoted to {d.active_en_path}"
+                    elif d.filename in skipped:
+                        d.mapping_status, d.bucket = "SKIPPED", BUCKET_SPECIAL_STYLE
+                        d.reason = skipped[d.filename]
+                    else:
+                        continue
+                    d.draft_rendered = False
+                    self._log(f"{d.filename} · {d.reason}")
+                self._log(f"Caravan · promoted {len(installed)} · skipped {len(skipped)}")
+                self._update_badges_and_table()
+                self.refresh_preflight()
+                return
+            self._log(
+                f"Promote complete — Global(add-only)={len(result.promoted_global)}, "
+                f"Re_Color={len(result.promoted_recolor)}, Re_Fit={len(result.promoted_refit)}, "
+                f"Re_Image={len(result.promoted_reimage)}, "
+                f"fan_out={len(result.fanned_out)}, skipped={len(result.skipped)}"
+            )
+            self.refresh_preflight()
+        elif task_name == "preview" and isinstance(result, dict):
+            self._stale_galleries.discard(self.active_module_id)
+            self.name_gallery_path = Path(result["gallery"])
+            self.btn_open_name_html.setEnabled(self.name_gallery_path.is_file())
+            self._log(f"Exported gallery HTML: {self.name_gallery_path}")
+            self._show_report_dialog("Gallery Exported", self.name_gallery_path,
+                                     "Pipeline review gallery is ready.")
+

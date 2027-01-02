@@ -1,0 +1,299 @@
+def write_serif_qc_contact_sheets(
+    rows: list[dict[str, str]],
+    sheets_dir: Path,
+    *,
+    cards_per_sheet: int = 6,
+) -> list[Path]:
+    """Write 1-column 1:1 native-resolution stacked checkerboard PNG contact sheets."""
+    if not PIL_AVAILABLE:
+        raise RuntimeError("Pillow is required to build Serif QC contact sheets.")
+
+    sheets_dir.mkdir(parents=True, exist_ok=True)
+    rendered_rows = [
+        r for r in rows
+        if r.get("candidate_path") and Path(r["candidate_path"]).is_file()
+    ]
+    if not rendered_rows:
+        return []
+
+    slot_w = 1024
+    outer = 18
+    gap = 14
+    card_w = slot_w + 24
+    title_font = _load_ui_font(15)
+    detail_font = _load_ui_font(12)
+    label_font = _load_ui_font(11)
+    outputs: list[Path] = []
+
+    def _card_strips(row: dict[str, str]) -> list[tuple[str, Path]]:
+        strips: list[tuple[str, Path]] = []
+        jp_p = Path(row["jp_snapshot"]) if row.get("jp_snapshot") else None
+        if jp_p is not None and jp_p.is_file():
+            strips.append(("JP Datamine", jp_p))
+        if row.get("entry_kind") == ENTRY_PAIRED:
+            ref_p = Path(row["reference_snapshot"]) if row.get("reference_snapshot") else None
+            if ref_p is not None and ref_p.is_file():
+                strips.append((f"Official EN ({row.get('reference_origin', '')})", ref_p))
+        cand_p = Path(row["candidate_path"])
+        strips.append(("Quria Candidate", cand_p))
+        return strips
+
+    def _render_native_strip(path: Path) -> Image.Image:
+        with Image.open(path) as im:
+            rgba = im.convert("RGBA")
+        # Keep 512x64 and 1024x64 strictly 1:1 native pixels; scale down only if oversized.
+        if rgba.width > slot_w or rgba.height > 96:
+            rgba.thumbnail((slot_w, 96), Image.Resampling.LANCZOS)
+        slot_h = max(64, rgba.height)
+        board = _make_checkerboard((slot_w, slot_h))
+        dx = (slot_w - rgba.width) // 2
+        dy = (slot_h - rgba.height) // 2
+        board.alpha_composite(rgba, (dx, dy))
+        return board.convert("RGB")
+
+    for page_idx, start in enumerate(range(0, len(rendered_rows), cards_per_sheet), start=1):
+        page_rows = rendered_rows[start : start + cards_per_sheet]
+        prepared: list[tuple[dict[str, str], list[tuple[str, Image.Image]]]] = []
+        total_h = outer * 2 + max(0, len(page_rows) - 1) * gap
+        for row in page_rows:
+            rendered_strips = [(lbl, _render_native_strip(p)) for lbl, p in _card_strips(row)]
+            card_h = 62 + sum(18 + img.height + 8 for _, img in rendered_strips)
+            prepared.append((row, rendered_strips))
+            total_h += card_h
+
+        sheet = Image.new("RGB", (outer * 2 + card_w, total_h), (21, 26, 36))
+        draw = ImageDraw.Draw(sheet)
+        cur_y = outer
+
+        for row, strips in prepared:
+            card_h = 62 + sum(18 + img.height + 8 for _, img in strips)
+            draw.rounded_rectangle(
+                (outer, cur_y, outer + card_w, cur_y + card_h),
+                radius=10,
+                fill=(30, 37, 50),
+                outline=(74, 86, 108),
+                width=1,
+            )
+            squash_pct = f"{float(row.get('scale_x') or 1.0) * 100:.1f}%"
+            height_pct = f"{float(row.get('height_ratio') or 1.0) * 100:.1f}%"
+            fb_text = row.get("fallback_fonts") or "none"
+            miss_text = row.get("missing_glyphs") or "0"
+            title = (
+                f"[{row['entry_kind']}] {row['qc_key']} | {row.get('character') or 'Serif'} | "
+                f"{row['dimensions']} | Squash {squash_pct} | Height {height_pct} | "
+                f"Ink {row.get('ink_fill_pct', '-')}% | FB: {fb_text} | Missing: {miss_text}"
+            )
+            en_line = row.get("en_text") or ""
+            typography.draw_ui_text_with_fallback(
+                sheet, draw, (outer + 12, cur_y + 10), title[:140], title_font, (244, 200, 106), max_width=slot_w
+            )
+            typography.draw_ui_text_with_fallback(
+                sheet, draw, (outer + 12, cur_y + 32), en_line[:145], detail_font, (219, 228, 240), max_width=slot_w
+            )
+
+            strip_y = cur_y + 56
+            for lbl, img in strips:
+                draw.text((outer + 12, strip_y), lbl[:80], font=label_font, fill=(185, 197, 213))
+                sheet.paste(img, (outer + 12, strip_y + 16))
+                draw.rectangle(
+                    (outer + 12, strip_y + 16, outer + 12 + img.width - 1, strip_y + 16 + img.height - 1),
+                    outline=(96, 110, 134),
+                    width=1,
+                )
+                strip_y += 16 + img.height + 10
+            cur_y += card_h + gap
+
+        out_path = sheets_dir / f"serif_qc_sheet_{page_idx:03d}.png"
+        sheet.save(out_path, format="PNG", optimize=True)
+        outputs.append(out_path)
+
+    return outputs
+
+
+def render_serif_qc_html(
+    rows: list[dict[str, str]],
+    gallery_path: Path,
+    *,
+    embed_images: bool = False,
+    choices: Optional[dict[str, str]] = None,
+    sheet_paths: Optional[list[Path]] = None,
+) -> Path:
+    """Build a compact, filterable stacked Serif QC comparison report."""
+    choices = choices or {}
+    cards: list[str] = []
+
+    for row in rows:
+        qc_key = row["qc_key"]
+        entry_kind = row["entry_kind"]
+        status = row["status"]
+        selection = choices.get(qc_key, row.get("selection", "KEEP"))
+        squash_f = float(row.get("scale_x") or 1.0)
+        height_f = float(row.get("height_ratio") or 1.0)
+        has_fb = bool((row.get("fallback_fonts") or "").strip())
+        has_missing = bool((row.get("missing_glyphs") or "").strip())
+        search = (
+            f"{qc_key} {entry_kind} {row.get('filename', '')} {row.get('character', '')} "
+            f"{row.get('en_text', '')} {row.get('jp_text', '')} {row.get('text_source', '')} {status}"
+        ).lower()
+
+        jp_p = Path(row["jp_snapshot"]) if row.get("jp_snapshot") else None
+        ref_p = Path(row["reference_snapshot"]) if row.get("reference_snapshot") else None
+        cand_p = Path(row["candidate_path"]) if row.get("candidate_path") else None
+
+        jp_src = _image_source(jp_p, gallery_path, embed_images) if jp_p and jp_p.is_file() else ""
+        ref_src = _image_source(ref_p, gallery_path, embed_images) if ref_p and ref_p.is_file() else ""
+        cand_src = _image_source(cand_p, gallery_path, embed_images) if cand_p and cand_p.is_file() else ""
+
+        strips_html = ""
+        if jp_src:
+            strips_html += (
+                '<section><h3>JP Datamine</h3>'
+                f'<div class="image"><img src="{html.escape(jp_src, quote=True)}" alt="JP Datamine" loading="lazy"></div></section>'
+            )
+        if entry_kind == ENTRY_PAIRED and ref_src:
+            origin = row.get("reference_origin", "")
+            ref_lbl = f"Official EN ({origin}) — {row.get('reference_dimensions', '')}"
+            strips_html += (
+                f'<section><h3>{html.escape(ref_lbl)}</h3>'
+                f'<div class="image"><img src="{html.escape(ref_src, quote=True)}" alt="Official EN" loading="lazy"></div></section>'
+            )
+        cand_img = (
+            f'<img src="{html.escape(cand_src, quote=True)}" alt="Quria candidate" loading="lazy">'
+            if cand_src
+            else f'<p class="empty">Not generated: {html.escape(status)}</p>'
+        )
+        strips_html += f'<section><h3>Quria Synthetic Candidate ({html.escape(row.get("dimensions", ""))})</h3><div class="image">{cand_img}</div></section>'
+
+        metrics_parts = [
+            f"Squash: <strong>{squash_f * 100:.1f}%</strong>",
+            f"Height: <strong>{height_f * 100:.1f}%</strong>",
+            f"Size px: <strong>{html.escape(row.get('font_size') or '-')}</strong>",
+            f"Candidate Ink: <strong>{html.escape(row.get('ink_fill_pct') or '-')}%</strong>",
+        ]
+        if row.get("ref_ink_fill_pct"):
+            metrics_parts.append(f"Official Ink: <strong>{html.escape(row['ref_ink_fill_pct'])}%</strong>")
+        if row.get("jp_ink_fill_pct"):
+            metrics_parts.append(f"JP Ink: <strong>{html.escape(row['jp_ink_fill_pct'])}%</strong>")
+        if row.get("alpha_iou_pct"):
+            metrics_parts.append(f"Alpha IoU: <strong>{html.escape(row['alpha_iou_pct'])}%</strong>")
+            metrics_parts.append(f"Pixel MAE: <strong>{html.escape(row['pixel_mae_pct'])}%</strong>")
+        elif row.get("metrics_note"):
+            metrics_parts.append(f"Note: <code>{html.escape(row['metrics_note'])}</code>")
+        if has_fb:
+            metrics_parts.append(
+                f"Fallback: <code>{html.escape(row['fallback_fonts'])}</code> ({html.escape(row.get('fallback_glyphs', ''))})"
+            )
+        if has_missing:
+            metrics_parts.append(f'<span class="warn">Missing glyphs: {html.escape(row["missing_glyphs"])}</span>')
+
+        disabled = " disabled" if not cand_src else ""
+        var_desc = f" ({row['variant_label']})" if row.get("variant_label") else ""
+        cards.append(
+            f'<article class="card" data-key="{html.escape(qc_key, quote=True)}" '
+            f'data-filename="{html.escape(row.get("filename", ""), quote=True)}" '
+            f'data-kind="{html.escape(entry_kind, quote=True)}" '
+            f'data-fb="{1 if has_fb else 0}" data-squashed="{1 if squash_f < 0.70 else 0}" '
+            f'data-missing="{1 if has_missing else 0}" data-search="{html.escape(search, quote=True)}">'
+            f'<div class="card-header"><div><span class="pill {html.escape(entry_kind)}">{html.escape(entry_kind)}</span> '
+            f'<strong>{html.escape(qc_key)}</strong> — {html.escape(row.get("character") or "Serif")}{html.escape(var_desc)}</div>'
+            f'<span class="status">{html.escape(status)}</span></div>'
+            f'<div class="meta">EN: <code>{html.escape(row.get("en_text") or "(missing)")}</code>'
+            f' • Source: <code>{html.escape(row.get("text_source") or "unmapped")}</code></div>'
+            f'<div class="stack">{strips_html}</div>'
+            f'<p class="metrics">{" | ".join(metrics_parts)}</p>'
+            f'<div class="decision"><label>Decision: <select data-choice="{html.escape(qc_key, quote=True)}"{disabled}>'
+            f'<option value="KEEP"{" selected" if selection == "KEEP" else ""}>Keep official</option>'
+            f'<option value="PROPOSE_QURIA"{" selected" if selection == "PROPOSE_QURIA" else ""}>Propose Quria replacement</option>'
+            f'</select></label><small>Review only; active provenance folders untouched.</small></div></article>'
+        )
+
+    sheets_links = ""
+    if sheet_paths:
+        links = " ".join(
+            f'<a href="{html.escape(_rel_url(p, gallery_path.parent), quote=True)}">{html.escape(p.name)}</a>'
+            for p in sheet_paths
+            if p.is_file()
+        )
+        if links:
+            sheets_links = f'<p class="sheets">Contact sheets (1:1 native): {links}</p>'
+
+    run_id = rows[0].get("run_id", "") if rows else ""
+    run_info = f"<p>Benchmark run: <code>{html.escape(run_id)}</code></p>" if run_id else ""
+
+    html_doc = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quria Serif QC — Calibration &amp; Comparison</title>
+<style>
+:root{{color-scheme:dark;font-family:system-ui,Segoe UI,sans-serif;background:#121925;color:#edf2fc}}
+body{{margin:0 auto;max-width:1360px;padding:22px}}
+h1{{color:#f4d189;margin:0}}p{{color:#b5bfd0}}a{{color:#f4d189}}
+.toolbar{{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0;align-items:center}}
+input,button,select{{background:#202b3c;color:#f0f4fb;border:1px solid #536079;border-radius:7px;padding:8px 10px}}
+input{{width:min(420px,95%)}}button{{cursor:pointer}}button.active{{background:#493b20;border-color:#d4a756}}
+#export{{background:#493b20;border-color:#92713c}}#count{{color:#f4d189;margin-left:auto}}
+.cards{{display:grid;grid-template-columns:1fr;gap:16px}}
+.card[hidden]{{display:none}}.card{{background:#1c2533;border:1px solid #35445e;border-radius:12px;padding:14px}}
+.card-header{{display:flex;justify-content:space-between;gap:12px;align-items:center}}
+.pill{{display:inline-block;padding:2px 7px;border-radius:5px;font-size:11px;font-weight:700}}
+.PAIRED_OFFICIAL{{background:#14532d;color:#86efac}}.SYNTHETIC_PROBE{{background:#4c1d59;color:#f5b8db}}.UNPAIRED_OFFICIAL{{background:#7c2d12;color:#fdba74}}
+.status{{font-size:12px;color:#f4d189}}.meta{{margin:8px 0 12px;color:#b9c5d7;font-size:13px}}
+.meta code{{color:#eef4ff;background:#141b27;padding:2px 6px;border-radius:4px}}
+.stack{{display:flex;flex-direction:column;gap:10px}}
+h3{{font-size:12px;color:#e7c27f;margin:0 0 4px}}
+.image{{min-height:64px;display:flex;align-items:center;justify-content:center;overflow-x:auto;padding:6px;border-radius:6px;
+background-color:#202b38;background-image:linear-gradient(45deg,#364253 25%,transparent 25%),linear-gradient(-45deg,#364253 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#364253 75%),linear-gradient(-45deg,transparent 75%,#364253 75%);background-size:20px 20px;background-position:0 0,0 10px,10px -10px,-10px 0}}
+.image img{{max-width:100%;height:auto}}.metrics{{font-size:12px;margin:10px 0 6px}}.warn{{color:#fca5a5;font-weight:700}}
+.decision{{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px}}
+small{{color:#a9b5c8}}
+</style></head><body>
+<h1>Quria Serif QC</h1>
+<p>Stacked calibration comparison: JP Datamine, Official Crunchyroll/Global EN (when paired), and Quria synthetic rendering. Non-destructive review only.</p>
+{run_info}{sheets_links}
+<div class="toolbar">
+  <button type="button" class="flt active" data-flt="ALL">All</button>
+  <button type="button" class="flt" data-flt="PAIRED_OFFICIAL">Paired Official</button>
+  <button type="button" class="flt" data-flt="SYNTHETIC_PROBE">Synthetic Probes</button>
+  <button type="button" class="flt" data-flt="FALLBACK">Fallback Used</button>
+  <button type="button" class="flt" data-flt="SQUASH">Squashed &lt;70%</button>
+  <button type="button" class="flt" data-flt="MISSING">Missing Glyphs</button>
+  <input id="search" type="search" placeholder="Search key, unit ID, character, text, or status">
+  <span id="count"></span>
+  <button id="export" type="button">Download Serif QC selections CSV</button>
+</div>
+<div class="cards" id="cards">
+{"".join(cards)}
+</div>
+<p>Generated by Quria v{html.escape(__version__)} — {html.escape(APP_BRANDING)}</p>
+<script>
+const cards=[...document.querySelectorAll(".card")];
+const flts=[...document.querySelectorAll(".flt")];
+const search=document.getElementById("search");
+let mode="ALL";
+function apply(){{
+  const q=search.value.trim().toLowerCase();
+  let shown=0;
+  for(const c of cards){{
+    let ok=!q||c.dataset.search.includes(q);
+    if(mode==="PAIRED_OFFICIAL"||mode==="SYNTHETIC_PROBE")ok=ok&&c.dataset.kind===mode;
+    else if(mode==="FALLBACK")ok=ok&&c.dataset.fb==="1";
+    else if(mode==="SQUASH")ok=ok&&c.dataset.squashed==="1";
+    else if(mode==="MISSING")ok=ok&&c.dataset.missing==="1";
+    c.hidden=!ok;if(ok)shown++;
+  }}
+  document.getElementById("count").textContent=shown+" / "+cards.length+" shown";
+}}
+for(const b of flts){{b.addEventListener("click",()=>{{flts.forEach(x=>x.classList.remove("active"));b.classList.add("active");mode=b.dataset.flt;apply()}})}}
+search.addEventListener("input",apply);apply();
+document.getElementById("export").addEventListener("click",()=>{{
+  const data=[["qc_key","filename","selection"],...cards.map(c=>[c.dataset.key,c.dataset.filename,c.querySelector("select").value])];
+  const csv=data.map(r=>r.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(",")).join("\\r\\n");
+  const blob=new Blob([csv],{{type:"text/csv;charset=utf-8"}}),url=URL.createObjectURL(blob);
+  const a=document.createElement("a");a.href=url;a.download="quria_serif_qc_selections.csv";a.click();URL.revokeObjectURL(url);
+}});
+</script></body></html>"""
+
+    gallery_path.parent.mkdir(parents=True, exist_ok=True)
+    gallery_path.write_text(html_doc, encoding="utf-8")
+    return gallery_path
+
+

@@ -1,0 +1,541 @@
+    def _build_pipeline_workspace(self) -> QWidget:
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(8)
+
+        # Action Toolbar
+        actions = QGridLayout()
+        self.btn_preflight = QPushButton("Preflight Check")
+        self.btn_preflight.clicked.connect(self.refresh_preflight)
+
+        self.btn_run = QPushButton("▶ Run Pipeline")
+        self.btn_run.setObjectName("PrimaryBtn")
+        self.btn_run.clicked.connect(self._run_pipeline_async)
+
+        self.btn_validate = QPushButton("QA Validate")
+        self.btn_validate.clicked.connect(self._run_validate_async)
+
+        self.btn_promote_all = QPushButton("Promote All Approved")
+        self.btn_promote_all.setObjectName("PinkBtn")
+        self.btn_promote_all.clicked.connect(self._run_promote_all_async)
+
+        self.btn_export_html = QPushButton("Export Self-Contained HTML")
+        self.btn_export_html.setObjectName("PrimaryBtn")
+        self.btn_export_html.clicked.connect(lambda: self._run_export_html_async(embed=True))
+
+        self.btn_export_light_html = QPushButton("Rebuild Relative HTML")
+        self.btn_export_light_html.clicked.connect(lambda: self._run_export_html_async(embed=False))
+
+        self.btn_open_name_html = QPushButton("Open Gallery")
+        self.btn_open_name_html.setEnabled(False)
+        self.btn_open_name_html.clicked.connect(lambda: self._open_report(self.name_gallery_path))
+        self.btn_run_quality_control = QPushButton("Run Quality Control (QC)")
+        self.btn_run_quality_control.setObjectName("PrimaryBtn")
+        self.btn_run_quality_control.setToolTip("Render every original Global Name + VA from scratch and generate comparison HTML.")
+        self.btn_run_quality_control.clicked.connect(self._run_quality_control_all)
+        for index, btn in enumerate((
+            self.btn_preflight, self.btn_run, self.btn_validate, self.btn_promote_all,
+            self.btn_export_html, self.btn_export_light_html, self.btn_open_name_html,
+            self.btn_run_quality_control,
+        )):
+            actions.addWidget(btn, index // 4, index % 4)
+        layout.addLayout(actions)
+
+        mode_row = QHBoxLayout()
+        self.mode_label = QLabel("Classification:")
+        mode_row.addWidget(self.mode_label)
+        self.reference_mode_combo = QComboBox()
+        self.reference_mode_combo.addItem("Auto (Global source)", "auto")
+        self.reference_mode_combo.addItem("Reference audit (all IDs)", "reference")
+        self.reference_mode_combo.addItem("Incremental (missing only)", "incremental")
+        self.reference_mode_combo.setToolTip("Reference audit classifies all JP IDs; Existing is only used in incremental mode.")
+        self.reference_mode_combo.currentIndexChanged.connect(self._on_config_edited)
+        mode_row.addWidget(self.reference_mode_combo)
+        self.reference_status_lbl = QLabel("")
+        self.reference_status_lbl.setWordWrap(True)
+        mode_row.addWidget(self.reference_status_lbl, 1)
+        self.btn_serif_ocr = QPushButton("Run Local OCR")
+        self.btn_serif_ocr.setToolTip("Transcribe all unmapped banners missing JP into the Serif dictionary.")
+        self.btn_serif_ocr.clicked.connect(self._run_serif_ocr)
+        mode_row.addWidget(self.btn_serif_ocr)
+        layout.addLayout(mode_row)
+
+        self.tl_bar = QWidget()
+        tl_row = QHBoxLayout(self.tl_bar)
+        tl_row.setContentsMargins(0, 0, 0, 0)
+        self.btn_tl_request = QPushButton("Request Translation (GitHub MCP)")
+        self.btn_tl_request.clicked.connect(lambda: self._request_tl())
+        self.btn_tl_check = QPushButton("Check GitHub TL")
+        self.btn_tl_check.clicked.connect(self._check_tl)
+        self.btn_tl_import = QPushButton()
+        self.btn_tl_import.setObjectName("PrimaryBtn")
+        self.btn_tl_import.clicked.connect(self._import_tl)
+        self.btn_tl_import.hide()
+        self.btn_tl_local = QPushButton("Import CSV…")
+        self.btn_tl_local.clicked.connect(self._pick_tl_csv)
+        self.tl_status = QLabel()
+        self.tl_status.setWordWrap(True)
+        for btn in (self.btn_tl_request, self.btn_tl_check, self.btn_tl_local, self.btn_tl_import):
+            tl_row.addWidget(btn)
+        tl_row.addWidget(self.tl_status, 1)
+        layout.addWidget(self.tl_bar)
+
+        # Triage Summary Badges + Search
+        self.badges_row = QGridLayout()
+        self.badge_buttons: dict[str, SummaryBadgeButton] = {}
+        for key, label in (
+            ("ALL", "All"),
+            (BUCKET_EXACT_MATCH, "Exact Match"),
+            (BUCKET_NEEDS_RECOLOR, "Needs Recolor"),
+            ("DRAFT_RENDERED", "Drafts"),
+            (BUCKET_MISSING_MASTER, "Missing Master"),
+            ("UNMAPPED_JP", "Unmapped JP"),
+            (BUCKET_SPECIAL_STYLE, "None / skipped"),
+            (BUCKET_EXISTING, "Existing"),
+            ("PADDED", "Padded"),
+            ("DIMENSION_MISMATCH", "Dim Mismatch"),
+            ("TWO_LINE", "Suspected two-line"),
+            ("SQUEEZE", "Squeezed"),
+            ("OVER_LIMIT_PROPOSAL", "Over-limit"),
+        ):
+            btn = SummaryBadgeButton(key, label, self._set_bucket_filter)
+            if key == "OVER_LIMIT_PROPOSAL":
+                btn.setStyleSheet("QPushButton { color: #ffffff; background: #991b1b; border: 1px solid #ef4444; }")
+            self.badge_buttons[key] = btn
+
+        self.badge_buttons["ALL"].set_active(True)
+        self.search_input = QLineEdit()
+        self.search_input.setAcceptDrops(False)
+        self.search_input.setPlaceholderText("Filter ID, EN/JP name, VA, folder...")
+        self.search_input.setMinimumWidth(120)
+        self.search_input.textChanged.connect(self._apply_table_filter)
+        mode_row.addWidget(self.search_input, 1)
+        layout.addLayout(self.badges_row)
+
+        # Vertical Splitter: Triage Table | Live Checkerboard Preview
+        vsplit = QSplitter(Qt.Orientation.Vertical)
+
+        self.table = QTableWidget(0, 9)
+        self.table.setHorizontalHeaderLabels(
+            ["ID", "Recipe", "EN Name", "JP Name", "Style", "Size", "VA (EN)", "Folder", "Active EN"]
+        )
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.itemSelectionChanged.connect(self._on_row_selected)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._pipeline_menu)
+        vsplit.addWidget(self.table)
+
+        # Checkerboard Preview Pane (Horizontal in Name mode, Stacked Wide in Serif mode)
+        self.preview_group = QGroupBox("Live Side-by-Side Checkerboard Preview (JP vs EN)")
+        prev_l = QVBoxLayout(self.preview_group)
+
+        meta_row = QHBoxLayout()
+        self.preview_meta_lbl = QLabel("Select a texture row to inspect JP vs EN transparency, glow, and metadata.")
+        self.preview_meta_lbl.setWordWrap(True)
+        self.preview_meta_lbl.setStyleSheet(f"color: {COLOR_MUTED};")
+        meta_row.addWidget(self.preview_meta_lbl, 1)
+
+        for zoom_label, mode in (("Fit", "fit"), ("1x", "1x"), ("2x", "2x")):
+            zbtn = QPushButton(zoom_label)
+            zbtn.setFixedWidth(40)
+            zbtn.clicked.connect(lambda _=False, m=mode: self._set_preview_zoom(m))
+            meta_row.addWidget(zbtn)
+        prev_l.addLayout(meta_row)
+
+        compare_scroll = QScrollArea()
+        compare_scroll.setWidgetResizable(True)
+        compare_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        compare_container = QWidget()
+        self.compare_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, compare_container)
+        self.compare_layout.setContentsMargins(0, 0, 0, 0)
+        self.compare_layout.setSpacing(6)
+
+        def _make_preview_slot(title_text: str, placeholder: str, color: str) -> tuple[QWidget, QLabel, CheckerboardImageWidget]:
+            slot = QWidget()
+            slot_l = QVBoxLayout(slot)
+            slot_l.setContentsMargins(0, 0, 0, 0)
+            slot_l.setSpacing(3)
+            lbl = QLabel(title_text)
+            lbl.setStyleSheet(f"color: {color}; font-weight: 600;")
+            viewer = CheckerboardImageWidget(placeholder)
+            slot_l.addWidget(lbl)
+            slot_l.addWidget(viewer, 1)
+            return slot, lbl, viewer
+
+        self.jp_preview_slot, self.jp_preview_title, self.preview_jp = _make_preview_slot(
+            "JP Datamine Source", "No JP preview", COLOR_MUTED
+        )
+        self.ref_preview_slot, self.ref_preview_title, self.preview_ref = _make_preview_slot(
+            "Global Datamine", "No Global Datamine", COLOR_PINK
+        )
+        self.existing_preview_slot, self.existing_preview_title, self.preview_existing = _make_preview_slot(
+            "Existing", "No Existing patch", "#93c5fd"
+        )
+        self.en_preview_slot, self.en_preview_title, self.preview_en = _make_preview_slot(
+            "EN Staged / Reference", "No EN asset yet", COLOR_GOLD
+        )
+        self.ref_preview_slot.hide()
+        self.existing_preview_slot.hide()
+
+        self.compare_layout.addWidget(self.jp_preview_slot, 1)
+        self.compare_layout.addWidget(self.ref_preview_slot, 1)
+        self.compare_layout.addWidget(self.existing_preview_slot, 1)
+        self.compare_layout.addWidget(self.en_preview_slot, 1)
+        compare_scroll.setWidget(compare_container)
+        prev_l.addWidget(compare_scroll, 1)
+
+        review_btns = QHBoxLayout()
+        self.btn_approve_one = QPushButton("Approve & Promote Selected")
+        self.btn_approve_one.setObjectName("PrimaryBtn")
+        self.btn_approve_one.setEnabled(False)
+        self.btn_approve_one.clicked.connect(self._approve_selected_item)
+
+        self.btn_reject_one = QPushButton("Reject Staged File")
+        self.btn_reject_one.setEnabled(False)
+        self.btn_reject_one.clicked.connect(self._reject_selected_item)
+
+        self.btn_add_override = QPushButton("Add JP → EN Override…")
+        self.btn_add_override.setObjectName("PinkBtn")
+        self.btn_add_override.setEnabled(False)
+        self.btn_add_override.clicked.connect(self._add_override_for_selected)
+
+        review_btns.addWidget(self.btn_approve_one)
+        review_btns.addWidget(self.btn_reject_one)
+        review_btns.addWidget(self.btn_add_override)
+        review_btns.addStretch(1)
+        prev_l.addLayout(review_btns)
+
+        vsplit.addWidget(self.preview_group)
+        vsplit.setSizes([340, 290])
+        layout.addWidget(vsplit, 1)
+        return panel
+
+    def _build_qc_workspace(self) -> QWidget:
+        """Independent official-vs-Quria Name/VA or Serif calibration comparison, never a promotion."""
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        self.qc_notice_lbl = QLabel(
+            "RENDERER BENCHMARK: independently generate Name + VA for the same original Global IDs "
+            "and compare at identical dimensions. No exact-copy or recolor, no pipeline required. "
+            "Repeat after renderer changes; each completed run is saved for comparison. "
+            "Repository Global is used only as a labelled fallback. No active assets are modified."
+        )
+        self.qc_notice_lbl.setWordWrap(True)
+        layout.addWidget(self.qc_notice_lbl)
+
+        controls = QHBoxLayout()
+        self.qc_id_filter = QLineEdit()
+        self.qc_id_filter.setAcceptDrops(False)
+        self.qc_id_filter.setPlaceholderText("Optional IDs, e.g. 1070,1182; blank = all official")
+        self.qc_id_filter.textChanged.connect(self._refresh_cli_strip)
+        self.btn_qc_generate = QPushButton("Generate / Regenerate QC + HTML")
+        self.btn_qc_generate.setObjectName("PrimaryBtn")
+        self.btn_qc_generate.clicked.connect(self._generate_qc_async)
+        controls.addWidget(self.qc_id_filter, 1)
+        controls.addWidget(self.btn_qc_generate)
+        self.btn_qc_open_html = QPushButton("Open QC HTML")
+        self.btn_qc_open_html.setEnabled(False)
+        self.btn_qc_open_html.clicked.connect(self._open_qc_html)
+        controls.addWidget(self.btn_qc_open_html)
+        self.btn_qc_open_sheets = QPushButton("Open Contact Sheets")
+        self.btn_qc_open_sheets.setEnabled(False)
+        self.btn_qc_open_sheets.setVisible(False)
+        self.btn_qc_open_sheets.clicked.connect(self._open_qc_sheets)
+        controls.addWidget(self.btn_qc_open_sheets)
+        self.btn_qc_history = QPushButton("QC History")
+        self.btn_qc_history.clicked.connect(self._open_qc_history)
+        controls.addWidget(self.btn_qc_history)
+        layout.addLayout(controls)
+
+        self.qc_table = QTableWidget(0, 8)
+        self.qc_table.setHorizontalHeaderLabels(["ID", "Name", "VA", "Style", "Status", "Decision", "Alpha IoU %", "Pixel MAE %"])
+        self.qc_table.setAlternatingRowColors(True)
+        self.qc_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.qc_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.qc_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.qc_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.qc_table.itemSelectionChanged.connect(self._on_qc_row_selected)
+        self.qc_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.qc_table.customContextMenuRequested.connect(self._qc_menu)
+
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.addWidget(self.qc_table)
+        self.qc_previews_group = QGroupBox("Same-ID comparison (transparent checkerboard)")
+        preview_layout = QVBoxLayout(self.qc_previews_group)
+        self.qc_preview_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+
+        self.qc_jp_slot = QWidget()
+        jp_l = QVBoxLayout(self.qc_jp_slot)
+        jp_l.setContentsMargins(0, 0, 0, 0)
+        self.qc_jp_label = QLabel("JP Datamine")
+        jp_l.addWidget(self.qc_jp_label)
+        self.qc_jp_preview = CheckerboardImageWidget("No JP Datamine")
+        jp_l.addWidget(self.qc_jp_preview, 1)
+        self.qc_jp_slot.hide()
+
+        self.qc_official_slot = QWidget()
+        left = QVBoxLayout(self.qc_official_slot)
+        left.setContentsMargins(0, 0, 0, 0)
+        self.qc_reference_label = QLabel("Original Global / labelled fallback")
+        left.addWidget(self.qc_reference_label)
+        self.qc_official_preview = CheckerboardImageWidget("Select a QC row")
+        left.addWidget(self.qc_official_preview, 1)
+
+        self.qc_candidate_slot = QWidget()
+        right = QVBoxLayout(self.qc_candidate_slot)
+        right.setContentsMargins(0, 0, 0, 0)
+        self.qc_candidate_label = QLabel("Quria freshly rendered candidate")
+        right.addWidget(self.qc_candidate_label)
+        self.qc_candidate_preview = CheckerboardImageWidget("Generate QC first")
+        right.addWidget(self.qc_candidate_preview, 1)
+
+        self.qc_preview_layout.addWidget(self.qc_jp_slot, 1)
+        self.qc_preview_layout.addWidget(self.qc_official_slot, 1)
+        self.qc_preview_layout.addWidget(self.qc_candidate_slot, 1)
+        preview_layout.addLayout(self.qc_preview_layout, 1)
+
+        actions = QHBoxLayout()
+        self.btn_qc_keep = QPushButton("Keep Official")
+        self.btn_qc_keep.clicked.connect(lambda: self._set_qc_choice("KEEP"))
+        self.btn_qc_propose = QPushButton("Propose Quria Replacement")
+        self.btn_qc_propose.setObjectName("PinkBtn")
+        self.btn_qc_propose.clicked.connect(lambda: self._set_qc_choice("PROPOSE_QURIA"))
+        self.btn_qc_keep.setEnabled(False)
+        self.btn_qc_propose.setEnabled(False)
+        actions.addWidget(self.btn_qc_keep)
+        actions.addWidget(self.btn_qc_propose)
+        actions.addStretch(1)
+        preview_layout.addLayout(actions)
+        self.qc_status_lbl = QLabel("QC has not been generated.")
+        preview_layout.addWidget(self.qc_status_lbl)
+        split.addWidget(self.qc_previews_group)
+        split.setSizes([300, 300])
+        layout.addWidget(split, 1)
+        return panel
+
+    def _run_quality_control_all(self) -> None:
+        self.name_tabs.setCurrentIndex(1)
+        self.qc_id_filter.clear()
+        self._generate_qc_async()
+
+    def _open_qc_history(self) -> None:
+        root = self.config.work_path_for(self.active_module_id) / "reports" / "QC" / "runs"
+        if not root.is_dir():
+            QMessageBox.information(self, "QC History", "Generate a QC run first.")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(root.resolve())))
+
+    def _open_qc_sheets(self) -> None:
+        if self.qc_sheets_dir is None or not self.qc_sheets_dir.is_dir():
+            QMessageBox.information(self, "Contact Sheets", "Generate Serif QC first.")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.qc_sheets_dir.resolve())))
+
+    def _generate_qc_async(self) -> None:
+        if self._syncing_jp:
+            return
+        self._sync_config_from_fields()
+        raw = self.qc_id_filter.text().strip()
+        cfg = deepcopy(self.config)
+        embed_images = self.chk_embed_html.isChecked()
+        self.btn_qc_keep.setEnabled(False)
+        self.btn_qc_propose.setEnabled(False)
+
+        if self.active_module_id == "serif":
+            tokens = parse_serif_qc_filters(raw)
+            module = self.registry.get("serif")
+            assert isinstance(module, SerifTextureModule)
+            self._start_worker(
+                "serif_qc",
+                lambda: build_serif_qc(
+                    cfg,
+                    module._resolve_inputs(
+                        cfg,
+                        allow_network=True,
+                        require_jp=False,
+                        require_db=False,
+                    ),
+                    qc_ids=tokens or None,
+                    embed_images=embed_images,
+                ),
+            )
+            return
+
+        ids = None
+        if raw:
+            try:
+                ids = {int(token.strip()) for token in raw.split(",")}
+                if not ids or any(value <= 0 for value in ids):
+                    raise ValueError()
+            except ValueError:
+                QMessageBox.warning(self, "QC ID filter", "Enter comma-separated positive numeric IDs.")
+                return
+        module = self.registry.get("name")
+        assert isinstance(module, NameTextureModule)
+        self._start_worker(
+            "name_qc",
+            lambda: build_name_qc(
+                cfg,
+                module._resolve_inputs(cfg, allow_network=True, require_jp=False),
+                texture_ids=ids,
+                embed_images=embed_images,
+            ),
+        )
+
+    def _open_report(self, path: Optional[Path]) -> None:
+        if path is None or not path.is_file():
+            QMessageBox.warning(self, "HTML unavailable", "Generate the report first.")
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))):
+            QMessageBox.warning(self, "Open HTML failed", f"Open this file manually:\n{path}")
+
+    def _show_report_dialog(self, title: str, path: Path, detail: str) -> None:
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(title)
+        dialog.setIcon(QMessageBox.Icon.Information)
+        dialog.setText(detail)
+        dialog.setInformativeText(str(path))
+        open_button = dialog.addButton("Open HTML", QMessageBox.ButtonRole.AcceptRole)
+        dialog.addButton(QMessageBox.StandardButton.Close)
+        dialog.setDefaultButton(open_button)
+        dialog.exec()
+        if dialog.clickedButton() == open_button:
+            self._open_report(path)
+
+    def _open_qc_html(self) -> None:
+        self._open_report(self.qc_gallery_path)
+
+    def _fill_qc_table(self) -> None:
+        is_serif = self.active_module_id == "serif"
+        self.qc_table.setRowCount(len(self.qc_rows))
+        if is_serif:
+            for i, record in enumerate(self.qc_rows):
+                squash_disp = f"{float(record['scale_x']) * 100:.1f}%" if record.get("scale_x") else ""
+                height_disp = f"{float(record['height_ratio']) * 100:.1f}%" if record.get("height_ratio") else ""
+                glyph_disp = (
+                    f"MISSING:{record['missing_glyphs']}"
+                    if record.get("missing_glyphs")
+                    else (f"FB:{record['fallback_fonts']}" if record.get("fallback_fonts") else "OK")
+                )
+                iou_mae = (
+                    f"{record['alpha_iou_pct']}% / {record['pixel_mae_pct']}%"
+                    if record.get("alpha_iou_pct")
+                    else (record.get("metrics_note") or "")
+                )
+                for j, value in enumerate((
+                    record.get("qc_key", ""),
+                    record.get("entry_kind", ""),
+                    record.get("character", ""),
+                    record.get("dimensions", ""),
+                    record.get("text_source", ""),
+                    squash_disp,
+                    height_disp,
+                    glyph_disp,
+                    record.get("status", ""),
+                    record.get("selection", ""),
+                    iou_mae,
+                )):
+                    self.qc_table.setItem(i, j, QTableWidgetItem(value))
+            self.qc_status_lbl.setText(
+                f"{len(self.qc_rows)} Serif QC item(s); inspect stacked native strips & contact sheets."
+            )
+        else:
+            for i, record in enumerate(self.qc_rows):
+                for j, value in enumerate((
+                    record["texture_id"], record["display_name"], record["voice_en"],
+                    record["target_style"], record["status"], record["selection"],
+                    record.get("alpha_iou_pct", ""), record.get("pixel_mae_pct", ""),
+                )):
+                    self.qc_table.setItem(i, j, QTableWidgetItem(value))
+            self.qc_status_lbl.setText(f"{len(self.qc_rows)} reference IDs; metrics describe differences, not visual approval.")
+        if self.qc_rows:
+            self.qc_table.selectRow(0)
+            self._on_qc_row_selected()
+        else:
+            self._on_qc_row_selected()
+
+    def _qc_menu(self, pos: QPoint) -> None:
+        row = self.qc_table.rowAt(pos.y())
+        if not 0 <= row < len(self.qc_rows):
+            return
+        record = self.qc_rows[row]
+
+        def source(*keys: str) -> Path | None:
+            for key in keys:
+                if record.get(key) and Path(record[key]).is_file():
+                    return Path(record[key])
+            return None
+
+        menu = file_menu(self.qc_table, [
+            ("JP Source", source("jp_path", "jp_snapshot")),
+            ("Original EN", source("reference_path", "reference_snapshot")),
+            ("Generated Candidate", source("candidate_path")),
+        ])
+        show_file_menu(menu, self.qc_table.viewport().mapToGlobal(pos))
+
+    def _on_qc_row_selected(self) -> None:
+        is_serif = self.active_module_id == "serif"
+        row = self.qc_table.currentRow()
+        if not (0 <= row < len(self.qc_rows)):
+            self.qc_jp_preview.set_image_path(None)
+            self.qc_jp_slot.hide()
+            self.qc_official_preview.set_image_path(None)
+            self.qc_candidate_preview.set_image_path(None)
+            self.qc_official_slot.setVisible(not is_serif)
+            self.btn_qc_keep.setEnabled(False)
+            self.btn_qc_propose.setEnabled(False)
+            return
+        record = self.qc_rows[row]
+        candidate = Path(record["candidate_path"]) if record.get("candidate_path") else None
+        if is_serif:
+            jp_snap = Path(record["jp_snapshot"]) if record.get("jp_snapshot") else None
+            if jp_snap is not None and jp_snap.is_file():
+                self.qc_jp_label.setText(f"JP Datamine ({record.get('dimensions', '')})")
+                if not self.qc_jp_preview.set_image_path(jp_snap) and record.get("jp_path"):
+                    self.jp_bar.inspect_failure(self.config, Path(record["jp_path"]))
+                self.qc_jp_slot.show()
+            else:
+                self.qc_jp_preview.set_image_path(None)
+                self.qc_jp_slot.hide()
+
+            ref_snap = Path(record["reference_snapshot"]) if record.get("reference_snapshot") else None
+            if record.get("entry_kind") == "PAIRED_OFFICIAL" and ref_snap is not None and ref_snap.is_file():
+                self.qc_reference_label.setText(
+                    f"Official EN ({record.get('reference_origin', '')}) — {record.get('reference_dimensions', '')}"
+                )
+                self.qc_official_preview.set_image_path(ref_snap)
+                self.qc_official_slot.show()
+            else:
+                self.qc_official_preview.set_image_path(None)
+                self.qc_official_slot.hide()
+
+            self.qc_candidate_label.setText(
+                f"Quria Synthetic Candidate ({record.get('dimensions', '')}) • "
+                f"Ink {record.get('ink_fill_pct', '-')}% • {record.get('en_text', '')[:70]}"
+            )
+            self.qc_candidate_preview.set_image_path(candidate)
+            self.btn_qc_keep.setEnabled(True)
+            self.btn_qc_propose.setEnabled(bool(candidate and candidate.is_file()))
+            return
+
+        self.qc_jp_preview.set_image_path(None)
+        self.qc_jp_slot.hide()
+        self.qc_official_slot.show()
+        reference = Path(record.get("reference_snapshot") or record["reference_path"])
+        self.qc_reference_label.setText("Original Global datamine" if record.get("reference_origin") == "EXTERNAL_GLOBAL"
+                                        else "Repository Global fallback (may be edited)")
+        self.qc_official_preview.set_image_path(reference)
+        self.qc_candidate_label.setText("Quria freshly rendered candidate")
+        self.qc_candidate_preview.set_image_path(candidate)
+        self.btn_qc_keep.setEnabled(True)
+        self.btn_qc_propose.setEnabled(record["status"] == "RENDERED")
+

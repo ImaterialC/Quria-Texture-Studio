@@ -1,0 +1,424 @@
+"""Movable path & CDN configuration schema, loader, and preflight validator."""
+
+from __future__ import annotations
+
+import importlib.resources as importlib_resources
+import json
+import os
+import re
+from dataclasses import asdict, dataclass, field, fields, replace
+from pathlib import Path
+from typing import Any, Optional
+
+from quria.core.module_paths import (
+    datamine_root,
+    resolve_en_module,
+    resolve_jp_module,
+    translation_repo_root,
+)
+from quria.core.name_paths import NAME_RE, SERIF_RE, name_root_issue
+
+PREFER_MODES = ("local_then_cdn", "cdn_then_local", "local_only", "cdn_only")
+_SKIP_WALK_DIRS = frozenset({".git", "__pycache__", ".venv", "venv", "_work", "cache", "node_modules"})
+
+
+@dataclass
+class SourceSpec:
+    """Configurable local path and/or CDN URL for a single input asset."""
+
+    local_path: str = ""
+    cdn_url: str = ""
+    prefer: str = "local_then_cdn"
+
+    def normalized_prefer(self) -> str:
+        val = (self.prefer or "local_then_cdn").strip().lower()
+        return val if val in PREFER_MODES else "local_then_cdn"
+
+    def resolved_local_path(self, base_dir: Path) -> Optional[Path]:
+        raw = (self.local_path or "").strip()
+        if not raw:
+            return None
+        p = Path(raw).expanduser()
+        return p.resolve() if p.is_absolute() else (base_dir / p).resolve()
+
+
+@dataclass
+class SourcesConfig:
+    """All movable data and dictionary inputs."""
+
+    master_db: SourceSpec = field(default_factory=SourceSpec)
+    jp_textures: SourceSpec = field(default_factory=SourceSpec)
+    global_datamine_root: str = ""
+    serif_reference_root: str = ""
+    name_dictionary: SourceSpec = field(default_factory=SourceSpec)
+    va_dictionary: SourceSpec = field(default_factory=SourceSpec)
+    unit_names_fallback: SourceSpec = field(default_factory=SourceSpec)
+    name_overrides: str = "name_overrides.json"
+    font_path: str = ""
+    serif_font_path: str = ""
+    serif_dictionary: SourceSpec = field(default_factory=SourceSpec)
+    character_text_dir: SourceSpec = field(default_factory=SourceSpec)
+    serif_overrides: str = "serif_overrides.json"
+    serif_qc_samples: str = ""
+    caravan_db_path: str = ""
+    caravan_font_path: str = ""
+
+
+@dataclass
+class OutputsConfig:
+    """Movable active EN tree, provenance subdirs, and staging work directory."""
+
+    active_en_dir: str = ""
+    global_subdir: str = "Global"
+    recolor_subdir: str = "Re_Color"
+    refit_subdir: str = "Re_Fit"
+    reimage_subdir: str = "Re_Image"
+    manual_subdir: str = "Manual"
+    work_dir: str = "_work/quria_name"
+
+
+@dataclass
+class PipelineOptions:
+    """Behavioral pipeline defaults."""
+
+    pad_canvas: bool = True
+    strict_palette: bool = False
+    reference_mode: str = "auto"  # auto | incremental | reference
+    include_excluded_dirs: bool = False
+    embed_gallery_images: bool = True
+    excluded_draft_ids: list[int] = field(default_factory=lambda: [1185])
+    excluded_release_dirs: list[str] = field(
+        default_factory=lambda: ["New folder", "[Dump]", "Template"]
+    )
+
+
+@dataclass
+class KyoukaSyncConfig:
+    """External launcher settings. Source locations stay in SourcesConfig."""
+
+    root: str = ""
+    python: str = "py"
+    python_args: list[str] = field(default_factory=lambda: ["-3.12"])
+
+    @classmethod
+    def parse(cls, raw: Any) -> KyoukaSyncConfig:
+        if not isinstance(raw, dict):
+            raise ValueError("kyouka_sync must be an object")
+        root = raw.get("root", "")
+        executable = raw.get("python", "py")
+        if not isinstance(root, str) or not isinstance(executable, str) or not executable.strip():
+            raise ValueError("Invalid kyouka_sync root or python")
+        args = raw.get("python_args", ["-3.12"] if executable == "py" else [])
+        if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+            raise ValueError("kyouka_sync.python_args must be a list of strings")
+        return cls(root, executable, args.copy())
+
+
+@dataclass
+class GitHubTLConfig:
+    """Portable GitHub locations only. Credentials are resolved at upload time."""
+
+    enabled: bool = False
+    repo: str = "ImaterialC/A"
+    branch: str = "main"
+    path_prefix: str = "Quria/SerifTL"
+    glossary_repo: str = "ImaterialC/PriconneRe-TL"
+    glossary_path: str = "docs/glossary/glossary.json"
+
+    @classmethod
+    def parse(cls, raw: Any) -> GitHubTLConfig:
+        if not isinstance(raw, dict):
+            raise ValueError("github_tl must be an object")
+        cfg = cls(**{f.name: raw[f.name] for f in fields(cls) if f.name in raw})
+        cfg.validate()
+        return cfg
+
+    def validate(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ValueError("github_tl.enabled must be a boolean")
+        for key in ("repo", "glossary_repo"):
+            value = getattr(self, key)
+            pattern = r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+"
+            if not isinstance(value, str) or not re.fullmatch(pattern, value) or value.split("/")[1] in {".", ".."}:
+                raise ValueError(f"github_tl.{key} must be owner/name")
+        for key in ("branch", "path_prefix", "glossary_path"):
+            value = getattr(self, key)
+            if not isinstance(value, str) or any(
+                not re.fullmatch(r"[A-Za-z0-9_.-]+", part) or part in {".", ".."}
+                for part in value.split("/")
+            ):
+                raise ValueError(f"Invalid github_tl.{key}. Use clean slash-separated components.")
+        if (self.branch.startswith("-") or ".." in self.branch or self.branch == "HEAD"
+                or any(p.startswith(".") or p.endswith((".", ".lock")) for p in self.branch.split("/"))):
+            raise ValueError("Invalid github_tl.branch")
+
+
+@dataclass
+class SerifOcrConfig:
+    """Optional local Manga OCR interpreter, resolved relative to config.json."""
+
+    engine: str = "auto"
+    python: str = ""
+    python_args: list[str] = field(default_factory=list)
+
+    @classmethod
+    def parse(cls, raw: Any) -> SerifOcrConfig:
+        if not isinstance(raw, dict):
+            raise ValueError("ocr must be an object")
+        engine = raw.get("engine", "auto")
+        if engine not in ("auto", "manga_ocr"):
+            raise ValueError("ocr.engine must be auto or manga_ocr")
+        python = raw.get("python", "")
+        args = raw.get("python_args", [])
+        if not isinstance(python, str) or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            raise ValueError("ocr.python must be a string and ocr.python_args a list of strings")
+        return cls(engine, python.strip(), args.copy())
+
+
+@dataclass
+class QuriaConfig:
+    """Top-level Quria Texture Studio configuration."""
+
+    schema_version: int = 1
+    active_module: str = "name"
+    sources: SourcesConfig = field(default_factory=SourcesConfig)
+    outputs: OutputsConfig = field(default_factory=OutputsConfig)
+    options: PipelineOptions = field(default_factory=PipelineOptions)
+    config_path: Path | None = field(default=None, repr=False, compare=False)
+
+    kyouka_sync: KyoukaSyncConfig = field(default_factory=KyoukaSyncConfig)
+    ocr: SerifOcrConfig = field(default_factory=SerifOcrConfig)
+    github_tl: GitHubTLConfig = field(default_factory=GitHubTLConfig)
+
+    @property
+    def serif_dictionary_path(self) -> Path | None:
+        spec = self.sources.serif_dictionary
+        if spec.local_path.strip() or spec.cdn_url.strip():
+            return spec.resolved_local_path(self.base_dir)
+        return (self.work_path_for("serif") / "serif_dictionary.csv").resolve()
+
+    @property
+    def base_dir(self) -> Path:
+        if self.config_path is not None:
+            return self.config_path.resolve().parent
+        return Path.cwd().resolve()
+
+    def resolve_path(self, raw: str) -> Optional[Path]:
+        cleaned = (raw or "").strip()
+        if not cleaned:
+            return None
+        path = Path(cleaned).expanduser()
+        return path.resolve() if path.is_absolute() else (self.base_dir / path).resolve()
+
+    def normalize_shared_roots(self) -> None:
+        """Migrate only recognized legacy canonical paths; do not write the config file."""
+        for obj, attr, normalize in (
+            (self.sources.jp_textures, "local_path", datamine_root),
+            (self.outputs, "active_en_dir", translation_repo_root),
+        ):
+            raw = getattr(obj, attr)
+            path = self.resolve_path(raw)
+            if path is not None and normalize(path) != path:
+                root = normalize(path)
+                try:
+                    relative = root.relative_to(self.base_dir).as_posix()
+                except ValueError:
+                    relative = str(root)
+                setattr(obj, attr, relative if not Path(raw).is_absolute() else str(root))
+
+    def jp_source_for(self, module_id: str) -> SourceSpec:
+        spec = self.sources.jp_textures
+        local = spec.resolved_local_path(self.base_dir)
+        if local is None:
+            return replace(spec)
+        return replace(spec, local_path=str(resolve_jp_module(local, module_id)))
+
+    @property
+    def global_name_reference_path(self) -> Optional[Path]:
+        """Resolve an original EN unit root or standalone Name folder."""
+        root = self.resolve_path(self.sources.global_datamine_root)
+        if root is None:
+            return None
+        if (root / "name").is_dir():
+            return root / "name"
+        if (root / "a" / "unit").is_dir():
+            return root / "a" / "unit" / "name"
+        # Do not treat a Serif-only reference archive (e.g. reference/crunchyroll/)
+        # as an external Name datamine root.
+        is_serif_only = (
+            root.name.casefold() == "serif"
+            or (root / "serif").is_dir()
+            or (
+                root.is_dir()
+                and any(p.is_file() and SERIF_RE.fullmatch(p.name) for p in root.iterdir())
+                and not any(p.is_file() and NAME_RE.fullmatch(p.name) for p in root.rglob("*"))
+            )
+        )
+        if is_serif_only:
+            return None
+        return root
+
+    @staticmethod
+    def _resolve_serif_reference_dir(root: Optional[Path]) -> Optional[Path]:
+        if root is None:
+            return None
+        for sub in ("serif", "a/unit/serif"):
+            if (root / sub).is_dir():
+                return root / sub
+        if root.name.casefold() == "serif" or (
+            root.is_dir() and any(p.is_file() and SERIF_RE.fullmatch(p.name) for p in root.iterdir())
+        ):
+            return root
+        return root / "serif"
+
+    @property
+    def global_serif_reference_path(self) -> Optional[Path]:
+        explicit = self.resolve_path(self.sources.serif_reference_root)
+        if explicit is not None:
+            return self._resolve_serif_reference_dir(explicit)
+        return self._resolve_serif_reference_dir(self.resolve_path(self.sources.global_datamine_root))
+
+    @property
+    def has_crunchyroll_serif_reference(self) -> bool:
+        """True when active Serif EN root contains a read-only Crunchyroll/ folder with Serif PNGs."""
+        en_dir = self.active_en_path_for("serif")
+        if en_dir is None or not en_dir.is_dir():
+            return False
+        crunchy_dir = en_dir / "Crunchyroll"
+        if not crunchy_dir.is_dir():
+            return False
+        return any(p.is_file() and SERIF_RE.fullmatch(p.name) for p in crunchy_dir.rglob("*.png"))
+
+    def reference_audit_for(self, module_id: Optional[str] = None) -> bool:
+        """Return whether Reference Audit mode is active for the specified module."""
+        if (module_id or self.active_module or "").strip().lower() == "caravan":
+            return False
+        mode = (self.options.reference_mode or "auto").strip().lower()
+        if mode == "reference":
+            return True
+        if mode == "incremental":
+            return False
+        mod = (module_id or self.active_module or "name").strip().lower()
+        if mod == "serif":
+            ext_root = self.global_serif_reference_path
+            has_ext_serif = bool(
+                ext_root is not None
+                and ext_root.is_dir()
+                and any(p.is_file() and SERIF_RE.fullmatch(p.name) for p in ext_root.rglob("*.png"))
+            )
+            return (
+                bool(self.sources.serif_reference_root.strip())
+                or has_ext_serif
+                or self.has_crunchyroll_serif_reference
+            )
+        return self.global_name_reference_path is not None
+
+    @property
+    def reference_audit(self) -> bool:
+        return self.reference_audit_for(self.active_module)
+
+    @property
+    def active_en_path(self) -> Optional[Path]:
+        return self.active_en_path_for(self.active_module)
+
+    def active_en_path_for(self, module_id: str) -> Optional[Path]:
+        root = self.resolve_path(self.outputs.active_en_dir)
+        return resolve_en_module(root, module_id).resolve() if root is not None else None
+
+    @property
+    def work_path(self) -> Path:
+        return self.work_path_for(self.active_module)
+
+    def work_path_for(self, module_id: str) -> Path:
+        # Preserve the existing Name staging path; Serif and Caravan have distinct siblings.
+        name_work = self.resolve_path(self.outputs.work_dir) or (self.base_dir / "_work/quria_name").resolve()
+        module = module_id.strip().lower()
+        if module in {"serif", "caravan"}:
+            leaf = f"quria_{module}" if name_work.name.casefold() == "quria_name" else f"{name_work.name}_{module}"
+            return (name_work.parent / leaf).resolve()
+        return name_work
+
+    @property
+    def name_overrides_path(self) -> Optional[Path]:
+        return self.resolve_path(self.sources.name_overrides)
+
+    @property
+    def serif_overrides_path(self) -> Optional[Path]:
+        return self.resolve_path(self.sources.serif_overrides)
+
+    @property
+    def font_file_path(self) -> Optional[Path]:
+        return self.resolve_path(self.sources.font_path)
+
+    @property
+    def serif_font_file_path(self) -> Optional[Path]:
+        explicit = self.resolve_path(self.sources.serif_font_path)
+        return explicit if explicit is not None else self.font_file_path
+
+    @property
+    def serif_qc_samples_path(self) -> Optional[Path]:
+        return self.resolve_path(self.sources.serif_qc_samples)
+
+    def to_dict(self) -> dict[str, Any]:
+        payload = asdict(self)
+        payload.pop("config_path", None)
+        return payload
+
+
+@dataclass(frozen=True)
+class PreflightItem:
+    """Single preflight diagnostic check result."""
+
+    key: str
+    label: str
+    status: str  # OK, CDN_READY, WARNING, MISSING, PROTECTED
+    detail: str
+    path_or_url: str = ""
+    required: bool = True
+
+
+@dataclass(frozen=True)
+class PreflightReport:
+    """Structured preflight check result highlighting moved/missing paths cleanly."""
+
+    items: tuple[PreflightItem, ...]
+
+    @property
+    def ok(self) -> bool:
+        return all(
+            item.status in {"OK", "CDN_READY", "PROTECTED", "WARNING"}
+            for item in self.items
+            if item.required
+        )
+
+    @property
+    def missing_required(self) -> list[PreflightItem]:
+        return [
+            item
+            for item in self.items
+            if item.required and item.status == "MISSING"
+        ]
+
+    def summary_lines(self) -> list[str]:
+        lines: list[str] = []
+        for item in self.items:
+            tag = f"[{item.status}]"
+            lines.append(f"{tag:12s} {item.label}: {item.detail}")
+        return lines
+
+
+def _parse_source_spec(raw: Any) -> SourceSpec:
+    if isinstance(raw, str):
+        val = raw.strip()
+        if val.startswith(("http://", "https://")):
+            return SourceSpec(local_path="", cdn_url=val, prefer="cdn_only")
+        return SourceSpec(local_path=val, cdn_url="", prefer="local_then_cdn")
+    if isinstance(raw, dict):
+        return SourceSpec(
+            local_path=str(raw.get("local_path", "") or ""),
+            cdn_url=str(raw.get("cdn_url", "") or ""),
+            prefer=str(raw.get("prefer", "local_then_cdn") or "local_then_cdn"),
+        )
+    return SourceSpec()
+
+
